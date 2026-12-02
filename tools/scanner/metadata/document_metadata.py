@@ -557,6 +557,7 @@ def parse_embedded_metadata(file_path, file_format, is_remote=False, status_out=
     file_format = str(file_format or '').lower()
     if isinstance(status_out, dict):
         status_out['parsed'] = False
+        status_out.pop('error', None)
     if not file_path or file_format not in ('epub', 'pdf'):
         return {}
 
@@ -567,6 +568,8 @@ def parse_embedded_metadata(file_path, file_format, is_remote=False, status_out=
                 status_out['parsed'] = True
             return parsed
         except Exception as error:
+            if isinstance(status_out, dict):
+                status_out['error'] = str(error)[:300]
             print(f'[Scanner-Document] {file_format.upper()} metadata read failed ({os.path.basename(file_path)}): {error}')
             return {}
 
@@ -582,11 +585,17 @@ def parse_embedded_metadata(file_path, file_format, is_remote=False, status_out=
     worker.start()
     worker.join(_REMOTE_TIMEOUT_SECONDS)
     if worker.is_alive():
+        if isinstance(status_out, dict):
+            status_out['error'] = f'읽기 시간 초과 ({_REMOTE_TIMEOUT_SECONDS}초)'
         print(f'[Scanner-Document] {file_format.upper()} metadata read timed out ({_REMOTE_TIMEOUT_SECONDS}s): {os.path.basename(file_path)}')
         return {}
     if not result:
+        if isinstance(status_out, dict):
+            status_out['error'] = '읽기 결과가 없습니다'
         return {}
     if isinstance(result[0], Exception):
+        if isinstance(status_out, dict):
+            status_out['error'] = str(result[0])[:300]
         print(f'[Scanner-Document] {file_format.upper()} metadata read failed ({os.path.basename(file_path)}): {result[0]}')
         return {}
     if isinstance(status_out, dict):

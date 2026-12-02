@@ -236,6 +236,7 @@ def parse_comicinfo_from_cbz(file_path, is_remote=False, timeout=None, status_ou
     meta = _empty_meta()
     if isinstance(status_out, dict):
         status_out['parsed'] = False
+        status_out.pop('error', None)
     if not file_path or not str(file_path).lower().endswith(('.cbz', '.zip')):
         return meta
 
@@ -246,10 +247,14 @@ def parse_comicinfo_from_cbz(file_path, is_remote=False, timeout=None, status_ou
                 status_out['parsed'] = True
             return parsed
         except Exception as error:
+            if isinstance(status_out, dict):
+                status_out['error'] = str(error)[:300]
             print(f"[Scanner] ComicInfo.xml parsing error ({file_path}): {error}")
             return meta
 
     if _circuit_breaker.is_tripped():
+        if isinstance(status_out, dict):
+            status_out['error'] = '최근 원격 읽기 시간 초과로 재시도를 잠시 보류합니다'
         print(f"[Scanner-ComicInfo] ⚠️ 원격 ComicInfo 읽기 일시 중지(최근 VFS 시간 초과): {file_path}")
         return meta
 
@@ -273,16 +278,22 @@ def parse_comicinfo_from_cbz(file_path, is_remote=False, timeout=None, status_ou
 
     if worker.is_alive():
         _circuit_breaker.record_failure()
+        if isinstance(status_out, dict):
+            status_out['error'] = f'읽기 시간 초과 ({timeout_seconds:.1f}초)'
         print(f"[Scanner-ComicInfo] ⚠️ 원격 CBZ ComicInfo 읽기 시간 초과 ({timeout_seconds:.1f}s): {file_path}")
         return meta
 
     if not result:
         _circuit_breaker.record_failure()
+        if isinstance(status_out, dict):
+            status_out['error'] = '읽기 결과가 없습니다'
         return meta
 
     parsed = result[0]
     if isinstance(parsed, Exception):
         _circuit_breaker.record_failure()
+        if isinstance(status_out, dict):
+            status_out['error'] = str(parsed)[:300]
         print(f"[Scanner-ComicInfo] 원격 ComicInfo 파싱 실패(무시): {file_path}: {parsed}")
         return meta
 

@@ -19,6 +19,7 @@ import hashlib
 import os
 
 from services.problem_service import (
+    CODE_EMBEDDED_METADATA_READ,
     ProblemService,
     get_mass_missing_thresholds,
     make_group_key,
@@ -38,9 +39,10 @@ ERROR_TYPE_CODES = {
     'OffsetError': CODE_FILE_CORRUPT,
     'OffsetAnalysis': CODE_FILE_CORRUPT,
     'NoCover': CODE_COVER_MISSING,
+    'EmbeddedMetadataRead': CODE_EMBEDDED_METADATA_READ,
 }
 # 파일 단위로 다시 처리되면 해제되는 코드
-_FILE_ERROR_CODES = (CODE_FILE_CORRUPT, CODE_COVER_MISSING, CODE_UNKNOWN)
+_FILE_ERROR_CODES = (CODE_FILE_CORRUPT, CODE_COVER_MISSING, CODE_UNKNOWN, CODE_EMBEDDED_METADATA_READ)
 SCANNER_CODES = (CODE_FILE_MISSING, CODE_MASS_MISSING, CODE_REMOTE_UNAVAILABLE) + _FILE_ERROR_CODES
 
 _SOURCE = 'scanner'

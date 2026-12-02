@@ -36,6 +36,7 @@ TARGET_TYPES = ('book', 'series', 'library', 'system')
 CODE_UNKNOWN = 'unknown'
 CODE_SYSTEM_TASK_FAILED = 'system_task_failed'
 CODE_USER_REPORT = 'user_report'
+CODE_EMBEDDED_METADATA_READ = 'embedded_metadata_read'
 # 관리자가 카드에서 직접 [해결됨]으로 닫을 수 있는 코드 (스캐너 코드는 다음 스캔이 판단하므로 제외)
 ADMIN_RESOLVABLE_CODES = (CODE_USER_REPORT,)
 
@@ -52,6 +53,7 @@ CATALOG = {
     'remote_unavailable': {'severity': SEVERITY_ACTION_REQUIRED, 'actions': ['rescan'], 'grace_sec': 600},
     'file_corrupt': {'severity': SEVERITY_NOTICE, 'actions': ['rescan']},
     'cover_missing': {'severity': SEVERITY_NOTICE, 'actions': ['rescan']},
+    CODE_EMBEDDED_METADATA_READ: {'severity': SEVERITY_NOTICE, 'actions': ['rescan']},
     'metadata_invalid': {'severity': SEVERITY_AUTO_FIXED, 'actions': ['auto_fix']},
     CODE_SYSTEM_TASK_FAILED: {'severity': SEVERITY_ACTION_REQUIRED, 'actions': []},
     # 일반 사용자가 뷰어 오류 자리에서 [관리자에게 알리기]를 누름 (5단계). 스캐너가 판단할 근거가 없어
@@ -221,6 +223,28 @@ class ProblemService:
             return False
 
     @staticmethod
+    def resolve_occurrence_if_unchanged(row_id, last_seen_ms):
+        """Resolve only the exact problem occurrence that was rechecked."""
+        try:
+            return ProblemRepository.resolve_occurrence_if_unchanged(
+                int(row_id), int(last_seen_ms), now_ms()
+            ) > 0
+        except Exception as e:
+            print(f"[ProblemService] conditional resolve failed ({row_id}): {e}")
+            return False
+
+    @staticmethod
+    def update_occurrence_message_if_unchanged(row_id, last_seen_ms, message):
+        """Refresh the cause without increasing the occurrence count."""
+        try:
+            return ProblemRepository.update_occurrence_message_if_unchanged(
+                int(row_id), int(last_seen_ms), _clip(message, _MESSAGE_MAX_LEN)
+            ) > 0
+        except Exception as e:
+            print(f"[ProblemService] problem detail refresh failed ({row_id}): {e}")
+            return False
+
+    @staticmethod
     def resolve_targets(db_type, target_type, target_ids, code=None):
         """여러 대상을 한꺼번에 해결 처리한다 (예: 스캔에서 정상 확인된 도서들, 영구 삭제된 도서들)."""
         try:
@@ -268,6 +292,11 @@ class ProblemService:
         except Exception as e:
             print(f"[ProblemService] list_cards failed: {e}")
             return []
+        try:
+            from services.embedded_metadata_problem_recheck import schedule_rechecks
+            schedule_rechecks()
+        except Exception as e:
+            print(f"[ProblemService] embedded metadata recheck scheduling failed: {e}")
         cards = []
         current_ms = now_ms()
         for g in groups:
@@ -276,6 +305,9 @@ class ProblemService:
             if muted and not include_muted:
                 continue
             entry = catalog_entry(g.get('code'))
+            if (g.get('code') == CODE_UNKNOWN and g.get('source') == 'scanner'
+                    and g.get('embedded_metadata_error')):
+                entry = catalog_entry(CODE_EMBEDDED_METADATA_READ)
             first_seen_ms = int(g.get('first_seen_ms') or 0)
             if entry['grace_sec'] and current_ms - first_seen_ms < entry['grace_sec'] * 1000:
                 continue

@@ -180,12 +180,15 @@ def _open_problems(db_type, book_id):
     out = []
     for r in rows:
         entry = catalog_entry(r.get('code'))
+        message = (r.get('message') or '')[:300]
+        if str(r.get('code') or '') == 'unknown' and message.startswith('EmbeddedMetadataRead:'):
+            entry = catalog_entry('embedded_metadata_read')
         out.append({
             'code': r.get('code'),
             'title_key': entry['title_key'],
             'severity': r.get('severity'),
             'occurrence_count': int(r.get('occurrence_count') or 0),
-            'message': (r.get('message') or '')[:300],
+            'message': message,
         })
     return out
 

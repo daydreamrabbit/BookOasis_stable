@@ -556,6 +556,7 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
                 embedded_metadata_checked = file_format in EMBEDDED_METADATA_FORMATS and (
                     is_remote and root.startswith(('gdrive:', 'gdrive://'))
                 )
+                embedded_metadata_error = None
                 if cancellation_requested():
                     print(f"[Scanner-Cancel] File skipped before metadata processing: '{filename}'")
                     return None
@@ -594,6 +595,7 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
                         else:
                             _merge_comicinfo_fallback(book_meta, comicinfo)
                         embedded_metadata_checked = bool(comicinfo_status.get('parsed'))
+                        embedded_metadata_error = comicinfo_status.get('error')
                         if comicinfo.get('author') and book_meta.get('author') == comicinfo['author']:
                             print(f"[Scanner-DEBUG-Task]     - ComicInfo.xml author fallback: {comicinfo['author']}")
                         if comicinfo.get('books_lv') and book_meta.get('books_lv') == comicinfo['books_lv']:
@@ -623,6 +625,7 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
                         full_path, file_format, is_remote=is_remote, status_out=embedded_status
                     )
                     embedded_metadata_checked = bool(embedded_status.get('parsed'))
+                    embedded_metadata_error = embedded_status.get('error') or embedded_metadata_error
                     if embedded_meta:
                         merge_embedded_metadata(book_meta, embedded_meta)
                         print(
@@ -678,9 +681,23 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
                     embedded_metadata_checked = bool(
                         epub_opf_read.get('parsed') or embedded_status.get('parsed')
                     )
+                    embedded_metadata_error = embedded_status.get('error') or embedded_metadata_error
                     if epub_embedded_meta:
                         merge_embedded_metadata(book_meta, epub_embedded_meta)
                         print(f"[Scanner-DEBUG-Task]     - EPUB embedded metadata loaded: {', '.join(sorted(epub_embedded_meta))}")
+
+                if (file_format in EMBEDDED_METADATA_FORMATS and not embedded_metadata_checked
+                        and not root.startswith(('gdrive:', 'gdrive://'))):
+                    if not any(e.get('file_path') == full_path and e.get('error_type') == 'EmbeddedMetadataRead' for e in errors):
+                        errors.append({
+                            'file_path': full_path,
+                            'filename': filename,
+                            'error_type': 'EmbeddedMetadataRead',
+                            'message': (
+                                f'내장 메타데이터 확인 실패: {embedded_metadata_error}'
+                                if embedded_metadata_error else '내장 메타데이터 확인 실패 또는 시간 초과'
+                            ),
+                        })
                 
                 # Save first successful cover as shared thumbnail for series folder regardless of source
                 if use_folder_cover and cover_image and not shared_cover_image:

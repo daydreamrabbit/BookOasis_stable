@@ -156,6 +156,61 @@ class ProblemRepository:
         return [dict(r) for r in rows]
 
     @staticmethod
+    def list_embedded_metadata_candidates(older_than_ms, limit=20, offset=0):
+        sql = (
+            "SELECT id, code, source, db_type, target_type, target_id, target_path, message, last_seen_ms "
+            "FROM problem_occurrences WHERE status = 'open' AND source = 'scanner' "
+            "AND target_type = 'book' AND code IN ('unknown', 'embedded_metadata_read') "
+            "AND message LIKE 'EmbeddedMetadataRead:%' AND last_seen_ms <= ? "
+            "ORDER BY last_seen_ms, id LIMIT ? OFFSET ?"
+        )
+        with database.connection('general') as conn:
+            cursor = conn.cursor()
+            cursor.execute(sql, (int(older_than_ms), int(limit), int(offset)))
+            rows = cursor.fetchall()
+        return [dict(r) for r in rows]
+
+    @staticmethod
+    def resolve_occurrence_if_unchanged(row_id, last_seen_ms, now_ms):
+        conn = database.get_connection('general')
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "UPDATE problem_occurrences SET status = 'resolved', resolved_ms = ? "
+                "WHERE id = ? AND status = 'open' AND last_seen_ms = ?",
+                (int(now_ms), int(row_id), int(last_seen_ms)),
+            )
+            changed = cursor.rowcount or 0
+            if changed:
+                cursor.execute(_CLEAR_EMPTY_GROUPS_SQL)
+            conn.commit()
+            return changed
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @staticmethod
+    def update_occurrence_message_if_unchanged(row_id, last_seen_ms, message):
+        conn = database.get_connection('general')
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "UPDATE problem_occurrences SET message = ? "
+                "WHERE id = ? AND status = 'open' AND last_seen_ms = ?",
+                (message, int(row_id), int(last_seen_ms)),
+            )
+            changed = cursor.rowcount or 0
+            conn.commit()
+            return changed
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @staticmethod
     def list_open_for_library(db_type, library_id, codes=None):
         """한 카테고리의 열린 행 (스캔 끝 정리/일괄 조치용)."""
         sql = "SELECT * FROM problem_occurrences WHERE status = 'open' AND db_type = ? AND library_id = ?"
@@ -209,6 +264,7 @@ class ProblemRepository:
                        {_SEVERITY_RANK_SQL} AS severity_rank,
                        COUNT(*) AS open_count,
                        MIN(o.first_seen_ms) AS first_seen_ms, MAX(o.last_seen_ms) AS last_seen_ms,
+                       MAX(CASE WHEN o.message LIKE 'EmbeddedMetadataRead:%' THEN 1 ELSE 0 END) AS embedded_metadata_error,
                        MAX(g.muted_ms) AS muted_ms, MAX(g.muted_count) AS muted_count
                 FROM problem_occurrences o
                 LEFT JOIN problem_groups g ON g.group_key = o.group_key

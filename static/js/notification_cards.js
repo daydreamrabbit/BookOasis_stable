@@ -89,8 +89,8 @@ function seriesItemsHtml(card, line, state) {
     }) : '';
     const diagnose = item.book_id && ['general', 'adult'].includes(card.db_type)
       ? button('diagnose', { 'db-type': card.db_type, 'book-id': item.book_id, title: label }) : '';
-    // 사용자 신고: 뷰어가 보낸 오류 문구를 이름 아래 한 줄로
-    const noteText = item.code === 'user_report' ? item.message : item.detail;
+    // 열린 문제의 저장 원인을 도서 이름 아래 한 줄로 표시한다.
+    const noteText = item.detail || item.message;
     const note = noteText ? `<span class="notify-card-book-note">${escapeActivityText(noteText)}</span>` : '';
     const plugin = item.plugin_action ? pluginActionButton(card, item.plugin_action, item) : '';
     return `<li class="notify-card-book"><span class="notify-card-book-name" title="${attr(item.target_path || '')}">${escapeActivityText(label)}${note}</span>${btn}${plugin}${diagnose}</li>`;

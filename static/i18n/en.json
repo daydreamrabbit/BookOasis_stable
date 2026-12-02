@@ -114,6 +114,10 @@
         "title": "File corrupted",
         "detail": "The file is damaged and cannot be opened."
       },
+      "embedded_metadata_read": {
+        "title": "Embedded metadata read failed",
+        "detail": "The file exists, but embedded EPUB, PDF, or CBZ metadata could not be read."
+      },
       "metadata_invalid": {
         "title": "Invalid book info",
         "detail": "Some of the book information is invalid."

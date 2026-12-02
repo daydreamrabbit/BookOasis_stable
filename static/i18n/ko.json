@@ -114,6 +114,10 @@
         "title": "파일 손상",
         "detail": "파일이 손상되어 열 수 없습니다."
       },
+      "embedded_metadata_read": {
+        "title": "내장 메타데이터 확인 실패",
+        "detail": "파일은 있지만 EPUB·PDF·CBZ 내장 정보를 읽지 못했습니다."
+      },
       "metadata_invalid": {
         "title": "도서 정보 이상",
         "detail": "도서 정보 일부가 비정상입니다."
