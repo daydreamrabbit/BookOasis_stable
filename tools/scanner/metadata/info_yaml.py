@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Read the flat info.yaml sidecar used by text novel folders."""
+import datetime
 import os
 
 import yaml
@@ -65,6 +66,23 @@ def _normalize_status(value):
         return text
     normalized = _normalize_key(text)
     return _STATUS_VALUES.get(normalized, '')
+
+
+def _date_from_parts(sources):
+    """Build an ISO date from separate year/month/day YAML fields."""
+    year_value = _get_value(sources, 'year')
+    if year_value is None:
+        return ''
+
+    month_value = _get_value(sources, 'month')
+    day_value = _get_value(sources, 'day')
+    try:
+        year = int(_as_text(year_value))
+        month = int(_as_text(month_value)) if month_value is not None else 1
+        day = int(_as_text(day_value)) if day_value is not None else 1
+        return datetime.date(year, month, day).isoformat()
+    except (TypeError, ValueError, OverflowError):
+        return ''
 
 
 def _empty_metadata():
@@ -150,7 +168,8 @@ def parse_info_yaml(folder_path, files=None, is_remote=False):
         _get_value(sources, 'summary', 'description', 'desc')
     ))
     meta['link'] = _as_text(_get_value(sources, 'source_url', 'web_link', 'link', 'url'))
-    meta['release_date'] = _as_text(_get_value(sources, 'release_date', 'published_at'))
+    release_date = _get_value(sources, 'release_date', 'published_at')
+    meta['release_date'] = _as_text(release_date) or _date_from_parts(sources)
     meta['genre'] = _as_text(_get_value(sources, 'genre', 'genres'))
     meta['tags'] = _as_text(_get_value(sources, 'tags', 'tag'))
     meta['books_lv'] = _as_text(_get_value(

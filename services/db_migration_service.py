@@ -1110,6 +1110,7 @@ def _seed_category_permissions(conn, cursor):
 BUILTIN_LIBRARY_KINDS = (
     ('manga', '만화'),
     ('novel', '소설'),
+    ('webnovel', '웹소설'),
     ('book', '도서'),
     ('manhwa', '웹툰'),
 )
@@ -1124,7 +1125,7 @@ BUILTIN_LIBRARY_KINDS_BY_SESSION = {
 
 
 def _seed_library_kinds(conn, cursor, db_type):
-    """세션별 기본 속성 종류를 심는다(도서: 만화/소설/도서/잡지, 오디오북: 음악). 코드 기준으로 멱등이며,
+    """세션별 기본 속성 종류를 심는다(도서: 만화/소설/웹소설/도서/웹툰, 오디오북: 음악). 코드 기준으로 멱등이며,
     관리자가 바꾼 이름은 덮어쓰지 않는다. 영상 세션은 빈 목록으로 시작한다."""
     builtin_kinds = BUILTIN_LIBRARY_KINDS_BY_SESSION.get(db_type)
     if not builtin_kinds:

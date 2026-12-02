@@ -50,7 +50,7 @@ COVER_ASPECT_RATIOS = ('4:3', '16:9', '1:1')
 class CategoryService:
     # 설치 직후 항상 제공되는 기본 작품 유형. 사용자 정의 유형과 기존 설치의
     # 레거시 유형은 아래 목록에 없더라도 library_kinds에 등록돼 있으면 허용한다.
-    LIBRARY_CONTENT_KINDS = {'manga', 'novel', 'book', 'manhwa'}
+    LIBRARY_CONTENT_KINDS = {'manga', 'novel', 'webnovel', 'book', 'manhwa'}
 
     @staticmethod
     def get_library_kinds(db_type):
