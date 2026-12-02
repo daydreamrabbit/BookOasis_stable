@@ -66,10 +66,12 @@ def _full_path_for(root, filename, gdrive_file_ids):
 
 
 _META_EXTENSIONS = ('.yaml', '.yml', '.json', '.xml')
+_FOLDER_YAML_METADATA_FILENAMES = {'info.yaml', 'kavita.yaml', 'kavita.yml'}
+_FOLDER_METADATA_FILENAMES = _FOLDER_YAML_METADATA_FILENAMES | {'info.xml'}
 
 
 def _stage_gdrive_metadata_folder(root, files, gdrive_file_ids):
-    """gdrive 폴더에 kavita.yaml/series.json/info.xml 등 메타데이터 파일이 있으면
+    """gdrive 폴더에 info.yaml/kavita.yaml/series.json/info.xml 등 메타데이터 파일이 있으면
     실제 내용을 로컬 스테이징 폴더로 받아와, merge_local_metadata()가 평소처럼
     os.path.join(folder_path, filename) + open()으로 읽을 수 있게 해준다.
 
@@ -244,8 +246,15 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
         return None
 
     # 1. Pre-check if metadata file exists
-    has_yaml = any(f.lower() == 'kavita.yaml' for f in files)
-    has_xml = any(f.lower() == 'info.xml' for f in files)
+    folder_metadata_files = [
+        filename for filename in files
+        if filename.lower() in _FOLDER_METADATA_FILENAMES
+    ]
+    has_yaml = any(
+        filename.lower() in ('kavita.yaml', 'kavita.yml')
+        for filename in files
+    )
+    has_info_yaml = any(filename.lower() == 'info.yaml' for filename in files)
     
     dir_mtime = None
     meta_mtime = None
@@ -257,13 +266,10 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
     else:
         try:
             dir_mtime = os.path.getmtime(root)
-            meta_mtimes_list = []
-            if has_yaml:
-                yaml_file = next(f for f in files if f.lower() == 'kavita.yaml')
-                meta_mtimes_list.append(os.path.getmtime(join_canonical(root, yaml_file)))
-            if has_xml:
-                xml_file = next(f for f in files if f.lower() == 'info.xml')
-                meta_mtimes_list.append(os.path.getmtime(join_canonical(root, xml_file)))
+            meta_mtimes_list = [
+                os.path.getmtime(join_canonical(root, filename))
+                for filename in folder_metadata_files
+            ]
             
             if meta_mtimes_list:
                 meta_mtime = max(meta_mtimes_list)
@@ -277,7 +283,7 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
     # the book itself has not changed. Remote metadata keeps its existing policy.
     cached_mtimes = (db_folder_mtimes or {}).get(root)
     meta_changed = bool(
-        (has_yaml or has_xml) and not is_remote and dir_mtime is not None
+        folder_metadata_files and not is_remote and dir_mtime is not None
         and meta_mtime and (
             not cached_mtimes
             or int(cached_mtimes[1] or 0) != int(meta_mtime)
@@ -431,7 +437,7 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
                 print(f"[Scanner-DEBUG-Task] 🖼️ Checking folder banner source during normal scan: '{root}'")
             elif folder_cover_recheck_needed:
                 print(f"[Scanner-DEBUG-Task] 🖼️ Applying changed shared cover to cached books: '{root}'")
-            elif not has_yaml and not has_xml:
+            elif not folder_metadata_files:
                 print(f"[Scanner-DEBUG-Task] ⚡ [Ultra-fast skip] All files unchanged (mtime/size match) - folder: '{root}'")
                 return None
             else:
@@ -475,7 +481,7 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
             # interpreting an unreadable remote source as intentional removal.
             banner_source_checked = False
             print(f"[Scanner-DEBUG-Task] ⚠️ Banner source probe failed ('{root}'): {banner_probe_error}")
-    if has_yaml and parser_warnings:
+    if (has_yaml or has_info_yaml) and parser_warnings:
         banner_source_checked = False
 
     meta_has_data = bool(

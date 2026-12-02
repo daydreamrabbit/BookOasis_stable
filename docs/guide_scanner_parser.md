@@ -15,7 +15,7 @@
 새로운 코드에서는 [tools/scanner/parser.py](../tools/scanner/parser.py) 를 공용 헬퍼처럼 직접 import해서 쓰지 마십시오.
 
 - 허용: [tools/scanner/metadata/__init__.py](../tools/scanner/metadata/__init__.py) 를 통한 공통 진입
-- 허용: [tools/scanner/metadata/info_xml.py](../tools/scanner/metadata/info_xml.py), [tools/scanner/metadata/kavita_yaml.py](../tools/scanner/metadata/kavita_yaml.py), [tools/scanner/metadata/series_json.py](../tools/scanner/metadata/series_json.py), [tools/scanner/metadata/comicinfo_xml.py](../tools/scanner/metadata/comicinfo_xml.py)
+- 허용: [tools/scanner/metadata/info_xml.py](../tools/scanner/metadata/info_xml.py), [tools/scanner/metadata/info_yaml.py](../tools/scanner/metadata/info_yaml.py), [tools/scanner/metadata/kavita_yaml.py](../tools/scanner/metadata/kavita_yaml.py), [tools/scanner/metadata/series_json.py](../tools/scanner/metadata/series_json.py), [tools/scanner/metadata/comicinfo_xml.py](../tools/scanner/metadata/comicinfo_xml.py)
 - 허용: `komga_yaml.py` 같은 새 폴더형 파서는 `tools/scanner/metadata/` 에 파일을 추가하면 자동 반영됨
 - 금지: 새 파서 코드에서 [tools/scanner/parser.py](../tools/scanner/parser.py) 의 함수에 의존하는 방식
 
@@ -69,19 +69,22 @@
 ### 1) `info_xml.py`
 `info.xml` 텍스트 메타를 담당합니다.
 
-### 2) `kavita_yaml.py`
+### 2) `info_yaml.py`
+일반 `info.yaml`의 제목·작가·ISBN·출판사·설명·장르·태그·연령등급·연재상태·출처 링크를 읽습니다. `number`와 `count`는 권수인지 회차수인지 구분할 수 없어 권 정보 필드에는 저장하지 않습니다.
+
+### 3) `kavita_yaml.py`
 `kavita.yaml` 텍스트 메타와 Base64 표지 맵을 담당합니다.
 
-### 3) `series_json.py`
+### 4) `series_json.py`
 웹툰용 `series.json` 메타와 원격 표지 URL을 담당합니다.
 
-### 4) `comicinfo_xml.py`
+### 5) `comicinfo_xml.py`
 CBZ/ZIP 내부의 `ComicInfo.xml` 메타를 담당합니다.
 
-### 5) `folder_image.py`
+### 6) `folder_image.py`
 `cover.jpg`, `folder.png` 같은 폴더 공용 이미지만 담당합니다.
 
-### 6) 새 포맷 예시: `komga_yaml.py`
+### 7) 새 포맷 예시: `komga_yaml.py`
 
 - 파일명: `komga_yaml.py`
 - 대상 파일명: `komga.yaml`
