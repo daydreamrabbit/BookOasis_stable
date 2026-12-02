@@ -51,7 +51,7 @@ def get_media_libraries():
         visible_group_ids = {library.get('group_id') for library in libraries if library.get('group_id') is not None}
         groups = [
             group for group in CategoryService.get_library_groups(db_type)
-            if group.get('id') in visible_group_ids
+            if role == 'admin' or group.get('id') in visible_group_ids
         ]
         try:
             kinds = CategoryService.get_library_kinds(db_type)
