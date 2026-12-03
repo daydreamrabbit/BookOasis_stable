@@ -101,6 +101,16 @@ class RatedPageTests(unittest.TestCase):
         self.assertEqual(len(repo.fetch('general', 1, 1, 18)), 1)
         self.assertEqual(repo.fetch('general', 1, 1, 15), [])
 
+    def test_adult_light_and_web_novels_raise_to_level_19(self):
+        self.add(1, 'Light', 'everyone', genre='라이트노벨')
+        self.conn.execute("UPDATE books SET tags='성인' WHERE id=1")
+        self.add(2, 'Web', 'everyone', genre='웹소설')
+        self.conn.execute("UPDATE books SET tags='성인' WHERE id=2")
+        self.assertEqual(repo.level_for_book('general', 1), 19)
+        self.assertEqual(repo.level_for_book('general', 2), 19)
+        self.assertEqual(repo.fetch('general', 1, 1, 18), [])
+        self.assertEqual(repo.fetch('general', 1, 1, 19)[0]['series_level'], 19)
+
     def test_unfavorited_high_rating_volume_blocks_entire_series(self):
         self.add(1,'A','everyone')
         self.add(2,'A','adult only 18+')

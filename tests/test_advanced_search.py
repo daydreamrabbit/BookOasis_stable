@@ -40,16 +40,18 @@ def test_adult_novel_and_manga_have_separate_rating_facets(db):
         [
             (7,1,'성인 라노벨','/adult-novel/1.cbz','everyone','라이트노벨','성인','작가','그림','Pub','0'),
             (8,1,'성인 만화','/adult-manga/1.cbz','r18','만화, 성인','성인망가','작가','그림','Pub','0'),
+            (9,1,'성인 웹소설','/adult-web-novel/1.cbz','everyone','웹소설','성인','작가','그림','Pub','0'),
         ],
     )
     c.commit();c.close()
 
     options=service.options('general',1,20,['1'])
-    assert {'19-light-novel','19-manga'} <= set(options['rating'])
+    assert {'19-light-novel','19-manga','19-web-novel'} <= set(options['rating'])
     assert names({'rating':['19-light-novel']},20)==['성인 라노벨']
     assert names({'rating':['19-manga']},20)==['성인 만화']
+    assert names({'rating':['19-web-novel']},20)==['성인 웹소설']
     # Legacy saved filters keep their previous combined level-19 meaning.
-    assert set(names({'rating':['19']},20))=={'성인 라노벨','성인 만화'}
+    assert set(names({'rating':['19']},20))=={'성인 라노벨','성인 만화','성인 웹소설'}
 
 def test_categories_and_permissions(db):
     assert names({'categories':['3']})==[]

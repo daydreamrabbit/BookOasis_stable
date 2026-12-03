@@ -86,7 +86,7 @@ test('level-19 facets distinguish adult light novels and retain legacy selection
   else if(url.pathname==='/api/media/libraries'){
    contentType='application/json';body=JSON.stringify({success:true,libraries:[{id:1,name:'일반'}]});
   }else if(url.pathname.endsWith('/options')){
-   contentType='application/json';body=JSON.stringify({success:true,options:{publisher:[],publication_status:[],genre:[],tags:[],rating:['19-light-novel','19-manga']}});
+   contentType='application/json';body=JSON.stringify({success:true,options:{publisher:[],publication_status:[],genre:[],tags:[],rating:['19-light-novel','19-manga','19-web-novel']}});
   }else{
    contentType='text/html';body='<div class="library-search-box"><input id="library-search"><button id="btn-advanced-search">상세검색</button></div><div id="advanced-search-active" hidden></div>';
   }
@@ -104,9 +104,10 @@ test('level-19 facets distinguish adult light novels and retain legacy selection
  await page.waitForFunction(()=>!document.querySelector('.advanced-submit').disabled);
  await page.locator('[data-field=rating] summary').click();
  const labels=await page.locator('[data-field=rating] .advanced-choice-list label').allTextContents();
- assert.deepEqual(labels,['성인라노벨','성인망가']);
- assert.equal(await page.locator('[data-field=rating] input:checked').count(),2);
+ assert.deepEqual(labels,['성인라노벨','성인망가','성인웹소설']);
+ assert.equal(await page.locator('[data-field=rating] input:checked').count(),3);
  await page.locator('[data-field=rating] label').filter({hasText:'성인망가'}).locator('input').uncheck();
+ await page.locator('[data-field=rating] label').filter({hasText:'성인웹소설'}).locator('input').uncheck();
  await page.locator('.advanced-submit').click();
  const call=await page.evaluate(()=>__calls.at(-1));
  assert.deepEqual(call.options.advancedSearch.rating,['19-light-novel']);

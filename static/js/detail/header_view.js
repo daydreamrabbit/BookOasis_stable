@@ -18,7 +18,9 @@ export function resolveContentRatingLabel(ratingLevel, genre = '', tags = '') {
     .split(',')
     .map((token) => token.trim().toLowerCase().replace(/\s+/g, '')));
   const isLightNovel = metadataTokens.some((token) => token.endsWith('라이트노벨') || token.endsWith('라노벨') || token.includes('lightnovel'));
+  const isWebNovel = metadataTokens.some((token) => token.endsWith('웹소설') || token.includes('webnovel') || token.includes('webfiction') || token.includes('onlinenovel') || token.endsWith('web小説') || token.endsWith('网络小说') || token.endsWith('網絡小說'));
   const hasAdultMarker = metadataTokens.some((token) => ['성인', 'adult', 'adultonly', 'r18', 'r18+'].includes(token));
+  if (normalizedLevel === 19 && isWebNovel && hasAdultMarker) return '성인웹소설';
   if (normalizedLevel === 19 && isLightNovel && hasAdultMarker) return '성인라노벨';
   return CONTENT_RATING_LABELS[normalizedLevel] || '등급 확인 필요';
 }

@@ -133,12 +133,8 @@ class ContentRatingService:
         return any(kw in combined for kw in keywords)
 
     @staticmethod
-    def is_adult_light_novel(genre, tags):
-        """Return whether metadata identifies an adult light novel.
-
-        This rule is shared with the rated-series SQL predicate and the detail
-        view: a light-novel token must appear together with an adult marker.
-        """
+    def _normalized_metadata_tokens(genre, tags):
+        """Normalize genre/tag values into the tokens used by rating facets."""
         metadata_tokens = []
         for value in (genre, tags):
             normalized = str(value or '').replace('，', ',')
@@ -146,7 +142,16 @@ class ContentRatingService:
                 ''.join(token.strip().lower().split())
                 for token in normalized.split(',')
             )
+        return metadata_tokens
 
+    @staticmethod
+    def is_adult_light_novel(genre, tags):
+        """Return whether metadata identifies an adult light novel.
+
+        A light-novel token must appear together with an adult marker. Keep
+        this rule in sync with the rated-series SQL predicate and detail badge.
+        """
+        metadata_tokens = ContentRatingService._normalized_metadata_tokens(genre, tags)
         is_light_novel = any(
             token.endswith('라이트노벨')
             or token.endswith('라노벨')
@@ -158,6 +163,26 @@ class ContentRatingService:
             for token in metadata_tokens
         )
         return bool(is_light_novel and has_adult_marker)
+
+    @staticmethod
+    def is_adult_web_novel(genre, tags):
+        """Return whether metadata identifies an adult web novel."""
+        metadata_tokens = ContentRatingService._normalized_metadata_tokens(genre, tags)
+        is_web_novel = any(
+            token.endswith('웹소설')
+            or 'webnovel' in token
+            or 'webfiction' in token
+            or 'onlinenovel' in token
+            or token.endswith('web小説')
+            or token.endswith('网络小说')
+            or token.endswith('網絡小說')
+            for token in metadata_tokens
+        )
+        has_adult_marker = any(
+            token in {'성인', 'adult', 'adultonly', 'r18', 'r18+'}
+            for token in metadata_tokens
+        )
+        return bool(is_web_novel and has_adult_marker)
 
     @staticmethod
     def compute_effective_level(books_lv, genre, tags, adult_keywords=None):
