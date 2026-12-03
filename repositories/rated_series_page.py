@@ -93,9 +93,12 @@ def _adult_light_novel_expression(conn, alias='b'):
         )
         return f"({adult_marker} AND {light_novel_marker})"
 
+    # SQLite scalar functions should return an integer predicate.
     conn.create_function(
         'bo_adult_light_novel', 2,
-        ContentRatingService.is_adult_light_novel,
+        lambda genre, tags: int(
+            ContentRatingService.is_adult_light_novel(genre, tags)
+        ),
     )
     return f"bo_adult_light_novel({alias}.genre,{alias}.tags)=1"
 

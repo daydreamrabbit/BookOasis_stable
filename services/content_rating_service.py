@@ -133,6 +133,33 @@ class ContentRatingService:
         return any(kw in combined for kw in keywords)
 
     @staticmethod
+    def is_adult_light_novel(genre, tags):
+        """Return whether metadata identifies an adult light novel.
+
+        This rule is shared with the rated-series SQL predicate and the detail
+        view: a light-novel token must appear together with an adult marker.
+        """
+        metadata_tokens = []
+        for value in (genre, tags):
+            normalized = str(value or '').replace('，', ',')
+            metadata_tokens.extend(
+                ''.join(token.strip().lower().split())
+                for token in normalized.split(',')
+            )
+
+        is_light_novel = any(
+            token.endswith('라이트노벨')
+            or token.endswith('라노벨')
+            or 'lightnovel' in token
+            for token in metadata_tokens
+        )
+        has_adult_marker = any(
+            token in {'성인', 'adult', 'adultonly', 'r18', 'r18+'}
+            for token in metadata_tokens
+        )
+        return bool(is_light_novel and has_adult_marker)
+
+    @staticmethod
     def compute_effective_level(books_lv, genre, tags, adult_keywords=None):
         """books_lv와 성인 장르/태그 키워드 매치 결과 중 더 높은 등급을 최종 등급으로 채택"""
         level = ContentRatingService.normalize_books_lv(books_lv)
