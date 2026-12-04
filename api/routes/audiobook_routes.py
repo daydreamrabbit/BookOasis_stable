@@ -2,6 +2,7 @@
 """
 audiobook_routes.py – 오디오북 전용 MP3 오디오 스트리밍 및 재생 진행도 API
 """
+from api.helpers.route_helpers import error_response
 import os
 import re
 import sqlite3
@@ -621,7 +622,7 @@ def audiobook_progress_api(aid):
                 'completed_track_count': completed_track_count,
             })
         except Exception as e:
-            return jsonify({'success': False, 'error': str(e)}), 500
+            return error_response(e)
     else:
         progress_row = AudiobookRepository.get_audiobook_progress(aid, user_id)
         return jsonify({'success': True, 'progress': progress_row})

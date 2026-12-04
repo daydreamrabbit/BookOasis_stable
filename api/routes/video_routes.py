@@ -2,6 +2,7 @@
 """
 video_routes.py – 영상 강좌 목록/커버/스트리밍/재생 진행도 API
 """
+from api.helpers.route_helpers import error_response
 import os
 import re
 import shlex
@@ -291,6 +292,11 @@ def list_videos_api():
 
     from repositories.video_repository import VideoRepository
     rows = VideoRepository.list_videos_by_library(library_id_int)
+    for row in rows:
+        folder_path = str(row.get('folder_path') or '')
+        if not row.get('folder_name') and folder_path:
+            row['folder_name'] = folder_path.replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]
+        row.pop('folder_path', None)
     return jsonify({'success': True, 'videos': rows})
 
 
@@ -307,6 +313,12 @@ def get_video_detail_api(vid):
         return jsonify({'success': False, 'error': 'Video not found'}), 404
 
     episodes = VideoRepository.get_video_episodes(vid)
+    if row.get('folder_path'):
+        normalized_folder = str(row['folder_path']).replace('\\', '/').rstrip('/')
+        row['folder_name'] = row.get('folder_name') or normalized_folder.rsplit('/', 1)[-1]
+        row.pop('folder_path', None)
+    from api.helpers.route_helpers import sanitize_book_locations
+    sanitize_book_locations(episodes)
     return jsonify({'success': True, 'meta': row, 'episodes': episodes})
 
 
@@ -523,7 +535,7 @@ def video_progress_api(vid):
                 'episode_is_completed': episode_is_completed,
             })
         except Exception as e:
-            return jsonify({'success': False, 'error': str(e)}), 500
+            return error_response(e)
     else:
         progress_row = VideoRepository.get_video_progress(vid, user_id)
         return jsonify({'success': True, 'progress': progress_row})

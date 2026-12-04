@@ -27,7 +27,12 @@ def _reply(body, status=200):
 
 
 def _kosync_user():
-    return kosync_service.authenticate(request.headers.get('x-auth-user'), request.headers.get('x-auth-key'))
+    username = request.headers.get('x-auth-user')
+    from utils import auth_throttle
+    auth_throttle.abort_if_blocked('kosync', username)
+    user = kosync_service.authenticate(username, request.headers.get('x-auth-key'))
+    auth_throttle.note_result(bool(user), 'kosync', username)
+    return user
 
 
 @kosync_bp.route('/kosync/users/create', methods=['POST'])

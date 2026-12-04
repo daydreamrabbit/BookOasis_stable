@@ -461,7 +461,7 @@ def _build_series_entries(db_type, rows, user_id=None):
             'content_rating_level': max((int(b['series_level']) if b.get('series_level') is not None else ContentRatingService.compute_effective_level(b.get('books_lv'), b.get('genre'), b.get('tags'), adult_keywords) for b in books), default=0) if db_type in ('general', 'adult') else 0,
             'publication_status': publication_status,
             'publication_status_label': {'0': '연재', '1': '휴재', '2': '완결'}.get(publication_status, '알 수 없음'),
-            'anchor_dir': comp_dir,
+            'anchor_dir': (str(comp_dir or '').replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]),
             '_source_series_name': representative.get('series_name') or '',
         })
 

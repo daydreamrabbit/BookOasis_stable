@@ -1,3 +1,4 @@
+from api.helpers.route_helpers import error_response
 # -*- coding: utf-8 -*-
 from flask import Blueprint, request, jsonify, session, redirect, url_for, render_template, g, send_file
 from functools import wraps
@@ -446,7 +447,7 @@ def change_password():
         for db_type in ['general', 'adult', 'audiobook', 'video']:
             UserRepository.update_password(db_type, user_id, new_hash)
     except Exception as e:
-        return jsonify({'success': False, 'error': _t('api.password_change_failed', error=str(e))}), 500
+        return error_response(e)
 
     session['is_default_password'] = 0
     return jsonify({'success': True, 'message': _t('api.password_changed_success')})
@@ -853,7 +854,7 @@ def add_user():
     except Exception as e:
         if 'UNIQUE' in str(e) or 'Duplicate entry' in str(e) or '1062' in str(e):
             return jsonify({'success': False, 'error': _t('api.username_exists')}), 409
-        return jsonify({'success': False, 'error': _t('api.add_user_failed', error=str(e))}), 500
+        return error_response(e)
         
     return jsonify({'success': True, 'message': _t('api.user_added_success')})
 
@@ -920,7 +921,7 @@ def reset_user_password(target_user_id):
         for db_type in ['general', 'adult', 'audiobook', 'video']:
             UserRepository.admin_reset_password(db_type, target_user_id, new_hash, set_default)
     except Exception as e:
-        return jsonify({'success': False, 'error': _t('api.password_change_failed', error=str(e))}), 500
+        return error_response(e)
 
     return jsonify({'success': True, 'message': _t('api.password_changed_success')})
 
@@ -930,4 +931,4 @@ def get_languages():
         langs = get_available_languages()
         return jsonify({'success': True, 'languages': langs})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)

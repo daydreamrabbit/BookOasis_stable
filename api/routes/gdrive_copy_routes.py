@@ -5,6 +5,7 @@ gdrive_copy_routes.py – 구글 드라이브 서버사이드 복사(2단계: �
 실험적 기능이라 DEVELOP=true 환경에서만 라우트 자체를 노출한다 (다른 gdrive 관련 기능이
 템플릿 레벨에서만 숨겨지는 것과 달리, 이 라우트는 OAuth 자격증명을 다루므로 서버 측에서도 가드).
 """
+from api.helpers.route_helpers import error_response
 import os
 from flask import Blueprint, request, jsonify
 from api.auth import admin_required
@@ -27,7 +28,7 @@ def get_gdrive_copy_remotes():
         remotes = list_writable_drive_remotes()
         return jsonify({'success': True, 'remotes': remotes})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @gdrive_copy_bp.route('/api/gdrive-copy/validate', methods=['POST'])
@@ -50,7 +51,7 @@ def validate_gdrive_copy_target():
         status_code = 200 if result.get('success') else 400
         return jsonify(result), status_code
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @gdrive_copy_bp.route('/api/gdrive-copy/detect-mount-root', methods=['POST'])
@@ -91,7 +92,7 @@ def detect_gdrive_copy_mount_root():
             '이 경우 "마운트 루트 직접 입력"에 실제 마운트 경로를 입력해 주세요.'
         )})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @gdrive_copy_bp.route('/api/gdrive-copy/start', methods=['POST'])
@@ -116,4 +117,4 @@ def start_gdrive_copy():
     except ValueError as e:
         return jsonify({'success': False, 'error': str(e)}), 400
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)

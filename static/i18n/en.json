@@ -295,6 +295,20 @@
     "remember_me": "Remember Me"
   },
   "settings": {
+    "gen_client_diag_label": "Viewer diagnostic log",
+    "gen_client_diag_1h": "1 hour",
+    "gen_client_diag_24h": "24 hours",
+    "gen_client_diag_7d": "7 days",
+    "gen_client_diag_on_btn": "Turn on",
+    "gen_client_diag_off_btn": "Turn off now",
+    "gen_client_diag_status_off": "Off",
+    "gen_client_diag_status_on": "On ({remaining} left)",
+    "gen_client_diag_minutes": "{n} min",
+    "gen_client_diag_hours": "{n} hr",
+    "gen_client_diag_turned_on": "Viewer diagnostic logging is on.",
+    "gen_client_diag_turned_off": "Viewer diagnostic logging is off.",
+    "gen_client_diag_fail": "Could not change diagnostic logging: {error}",
+    "gen_client_diag_desc": "While enabled, viewer state is written to logs/client_diag.log. Book text, titles and IDs are not recorded. Logging switches off automatically when the selected time ends.",
     "perm_audiobook_access_desc": "When off, the audiobook menu is hidden whatever the category permissions below say. Turn it on, then choose the categories below. (Takes effect when the user signs in again.)",
     "perm_video_access_desc": "When off, the video course menu is hidden whatever the category permissions below say. Turn it on, then choose the categories below. (Takes effect when the user signs in again.)",
     "perm_col_audiobook_access": "Audiobook menu allowed",
@@ -880,6 +894,8 @@
     "go_back": "Back to List"
   },
   "api": {
+    "err_invalid_db_type": "The library type is invalid.",
+    "err_internal": "An error occurred while processing the request.",
     "login_required": "Login required.",
     "default_pw_change_required": "You must change the default password.",
     "admin_required": "Admin privileges required.",

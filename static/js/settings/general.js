@@ -12,6 +12,7 @@ import { startCoverStorageMigration } from './cover_storage_settings.js';
 import { getTempShortcut, setTempShortcut, initShortcutRecorderEvents } from './shortcut_recorder.js';
 import { runVaapiCheck, triggerLazyScanNow } from './system_actions.js';
 import { loadHomeDashboardLayout } from '../dashboard.js?v=20260926-home-layout-type-cache-v1';
+import { initClientDiagDelegation, loadClientDiagState } from './client_diag_settings.js';
 
 function initGeneralDelegation() {
   if (window.__generalDelegationBound) return;
@@ -263,6 +264,9 @@ export async function loadGeneralSettings() {
     applyNonAdminGeneralSettingsMode();
     return;
   }
+
+  initClientDiagDelegation();
+  loadClientDiagState();
 
   try {
     const data = await api.fetchSystemSettings();

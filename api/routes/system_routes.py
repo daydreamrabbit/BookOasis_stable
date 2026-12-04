@@ -2,6 +2,7 @@
 """
 system_routes.py – 시스템 상태, 큐, 정보 조회 라우터
 """
+from api.helpers.route_helpers import error_response
 import os
 import re
 import json
@@ -325,7 +326,7 @@ def get_system_status():
         response.headers['Expires'] = '0'
         return response
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @system_bp.route('/api/system/db-pool-status', methods=['GET'])
 @admin_required
@@ -340,7 +341,7 @@ def get_db_pool_status():
             pools[db_type] = database.get_pool_stats(db_type)
         return jsonify({'success': True, 'pools': pools})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @system_bp.route('/api/media/system/queue', methods=['GET'])
 @admin_required
@@ -397,7 +398,7 @@ def get_system_queue_status():
         response.headers['Expires'] = '0'
         return response
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @system_bp.route('/api/media/system/queue/clear', methods=['POST'])
 @admin_required
@@ -408,7 +409,7 @@ def clear_system_queue():
         count = scanner_queue.clear_queue()
         return jsonify({'success': True, 'message': f'대기열 {count}건이 삭제되었습니다.'})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @system_bp.route('/api/media/system/queue/cancel', methods=['POST'])
 @admin_required
@@ -432,7 +433,7 @@ def cancel_system_queue_task():
 
         return jsonify({'success': False, 'error': '대기열에서 작업을 찾지 못했습니다.'}), 404
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 def _dashboard_version_order(version):
     match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:\.([a-z]))?', str(version or '').strip(), re.I)
@@ -656,16 +657,54 @@ def github_update_status():
 @system_bp.route('/api/client-log', methods=['POST'])
 @login_required
 def client_log():
-    """모바일 등 원격 디버깅용 - USB 연결 없이 클라이언트 콘솔 로그를 서버 로그 파일에 기록합니다."""
+    """관리자가 진단 로그를 켠 동안에만 별도 파일에 클라이언트 진단을 기록한다."""
+    from utils import client_diag_log
     try:
-        data = request.get_json(silent=True) or {}
-        tag = str(data.get('tag', 'client'))[:100]
-        message = str(data.get('message', ''))[:4000]
+        if not client_diag_log.is_enabled():
+            return '', 204
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return '', 204
+        lines = data.get('lines')
+        items = [line for line in lines[:20] if isinstance(line, dict)] if isinstance(lines, list) else [data]
         user_id = session.get('user_id', 'unknown')
-        print(f"[CLIENT-LOG:{tag}] (user={user_id}) {message}")
-        return jsonify({'success': True})
+        written = sum(
+            1 for item in items
+            if client_diag_log.write(user_id, item.get('tag', 'client'), item.get('message', ''))
+        )
+        return jsonify({'success': True, 'written': written})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
+
+
+@system_bp.route('/api/client-log/state', methods=['GET'])
+@login_required
+def client_log_state():
+    from utils import client_diag_log
+    status = client_diag_log.state()
+    response = jsonify({'success': True, 'enabled': status['enabled'], 'remaining_sec': status['remaining_sec']})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@system_bp.route('/api/admin/client-diag', methods=['GET', 'POST'])
+@admin_required
+def admin_client_diag():
+    from utils import client_diag_log
+    try:
+        if request.method == 'GET':
+            return jsonify({'success': True, **client_diag_log.state(force=True)})
+        data = request.get_json(silent=True) or {}
+        if data.get('off'):
+            status = client_diag_log.disable()
+        else:
+            try:
+                status = client_diag_log.enable(data.get('hours', 24))
+            except ValueError as err:
+                return jsonify({'success': False, 'error': str(err)}), 400
+        return jsonify({'success': True, **status})
+    except Exception as e:
+        return error_response(e)
 
 @system_bp.route('/api/webhook/scan', methods=['GET', 'POST'])
 def trigger_scan_via_webhook():
@@ -725,7 +764,7 @@ def trigger_scan_via_webhook():
         except FileNotFoundError as e:
             return jsonify({'success': False, 'error': str(e)}), 404
         except Exception as e:
-            return jsonify({'success': False, 'error': str(e)}), 500
+            return error_response(e)
 
     # 3. 백그라운드 스캔 대기열 주입 (스캐너 워커 필수 인자 포함)
     try:
@@ -754,7 +793,7 @@ def trigger_scan_via_webhook():
             'message': f'"{lib_name} ({db_type})" 스캔 작업이 대기열에 성공적으로 등록되었습니다.'
         })
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @system_bp.route('/api/webhook/system/db-engine', methods=['GET'])
 @webhook_token_required
@@ -772,4 +811,4 @@ def get_db_engine_webhook_api():
             'is_mariadb': is_mariadb
         })
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)

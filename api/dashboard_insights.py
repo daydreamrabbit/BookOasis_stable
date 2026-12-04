@@ -1,3 +1,4 @@
+from api.helpers.route_helpers import error_response
 # -*- coding: utf-8 -*-
 from flask import Blueprint, jsonify, request, session
 import datetime
@@ -216,7 +217,7 @@ def get_dashboard_insights():
         })
     except Exception as e:
         print(f"[Insights API Error] {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @dashboard_insights_bp.route('/api/dashboard/goal', methods=['POST'])
@@ -238,4 +239,4 @@ def save_reading_goal():
         return jsonify({'success': True, 'target_books': target_val})
     except Exception as e:
         print(f"[Goal API Error] {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)

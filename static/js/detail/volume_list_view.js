@@ -66,7 +66,7 @@ export function renderVolumeList(orderedBooks, safeSeriesName, actualLibraryId, 
     const isZipFormat = ['zip', 'cbz'].includes((book.file_format || '').toLowerCase());
     const filePathLower = (book.file_path || '').toLowerCase();
     const remoteKeywords = ['gdrive', 'rclone', 'vfs', 'google_drive', 'onedrive', 'sharepoint', 'nas_share', 'webdav'];
-    const isRemoteFile = remoteKeywords.some((keyword) => filePathLower.includes(keyword));
+    const isRemoteFile = book.is_remote_file === true || remoteKeywords.some((keyword) => filePathLower.includes(keyword));
     const noOffsets = isZipFormat && !isRemoteFile && (book.has_offsets === 0);
     const noCoverWarn = noCover && !isTextFormat;
     const noCoverInfo = noCover && isTextFormat;

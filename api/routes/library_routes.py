@@ -2,6 +2,7 @@
 """
 library_routes.py – 라이브러리(카테고리) CRUD 및 스케줄 관리 라우터
 """
+from api.helpers.route_helpers import error_response
 import sqlite3
 import threading
 from flask import Blueprint, request, jsonify
@@ -111,7 +112,7 @@ def add_library_kind():
         error_text = str(error)
         if 'UNIQUE' in error_text or 'Duplicate' in error_text or '1062' in error_text:
             return jsonify({'success': False, 'error': '같은 코드 또는 이름의 속성이 이미 있습니다.'}), 400
-        return jsonify({'success': False, 'error': error_text}), 500
+        return error_response(error)
 
 
 @library_bp.route('/api/media/library-kinds/edit', methods=['POST'])
@@ -125,7 +126,7 @@ def edit_library_kind():
     except ValueError as error:
         return jsonify({'success': False, 'error': str(error)}), 400
     except Exception as error:
-        return jsonify({'success': False, 'error': str(error)}), 500
+        return error_response(error)
 
 
 @library_bp.route('/api/media/library-kinds/delete', methods=['POST'])
@@ -139,7 +140,7 @@ def delete_library_kind():
     except ValueError as error:
         return jsonify({'success': False, 'error': str(error)}), 400
     except Exception as error:
-        return jsonify({'success': False, 'error': str(error)}), 500
+        return error_response(error)
 
 
 @library_bp.route('/api/media/library-groups/move', methods=['POST'])
@@ -153,7 +154,7 @@ def move_library_groups():
     except ValueError as error:
         return jsonify({'success': False, 'error': str(error)}), 400
     except Exception as error:
-        return jsonify({'success': False, 'error': str(error)}), 500
+        return error_response(error)
 
 
 @library_bp.route('/api/media/plugin-groups/assign', methods=['POST'])
@@ -167,7 +168,7 @@ def assign_plugin_groups():
     except ValueError as error:
         return jsonify({'success': False, 'error': str(error)}), 400
     except Exception as error:
-        return jsonify({'success': False, 'error': str(error)}), 500
+        return error_response(error)
 
 
 @library_bp.route('/api/media/libraries/move', methods=['POST'])
@@ -181,7 +182,7 @@ def move_media_libraries():
     except ValueError as error:
         return jsonify({'success': False, 'error': str(error)}), 400
     except Exception as error:
-        return jsonify({'success': False, 'error': str(error)}), 500
+        return error_response(error)
 
 def get_db_path_for_scan(db_type):
     """db_type에 대응하는 스캔 대상 데이터베이스 경로/식별자 반환 (MariaDB 모드 대응)"""
@@ -255,7 +256,7 @@ def add_media_library():
         err_str = str(e)
         if 'Duplicate entry' in err_str or 'UNIQUE constraint' in err_str or '1062' in err_str:
             return jsonify({'success': False, 'error': _t('api.err_library_name_exists')}), 400
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
     
     # 즉시 스캔 비동기 수행
     scan_queued = False
@@ -350,7 +351,7 @@ def edit_media_library():
         err_str = str(e)
         if 'Duplicate entry' in err_str or 'UNIQUE constraint' in err_str or '1062' in err_str:
             return jsonify({'success': False, 'error': _t('api.err_library_name_exists')}), 400
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
     
     # 즉시 스캔 비동기 수행 (경로가 변경된 경우에만)
     is_path_changed = False
@@ -391,7 +392,7 @@ def delete_media_library():
         SchedulerService.remove_job(db_type, int(library_id))
         return jsonify({'success': True, 'message': _t('api.msg_library_deleted')})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @library_bp.route('/api/media/libraries/schedules', methods=['GET'])
 @admin_required
@@ -409,7 +410,7 @@ def get_libraries_schedules():
         libraries = apply_running_scan_status(libraries, db_type, scanner_queue.get_queue_status())
         return jsonify({'success': True, 'libraries': libraries})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @library_bp.route('/api/media/libraries/<int:library_id>/schedule', methods=['POST'])
 @admin_required
@@ -451,7 +452,7 @@ def update_library_schedule(library_id):
         
         return jsonify({'success': True, 'message': _t('api.msg_schedule_updated')})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @library_bp.route('/api/media/libraries/<int:library_id>/schedule-enabled', methods=['POST'])
 @admin_required
@@ -475,7 +476,7 @@ def update_library_schedule_enabled(library_id):
 
         return jsonify({'success': True})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 def _format_library_row(r):
     """DB 행을 JSON 형식으로 변환"""
@@ -516,4 +517,4 @@ def move_media_library():
         return jsonify({'success': True, 'message': '카테고리가 안전하게 이동되었습니다.'})
     except Exception as e:
         print(f"[API ERROR] 카테고리 이관 실패: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)

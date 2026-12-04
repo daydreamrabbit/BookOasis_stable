@@ -1,6 +1,6 @@
 // static/js/video_player.js - 영상 강좌 재생 모달 (네이티브 <video controls> 기반, 최소 통합 스코프)
 // audio_player.js::openAudioPlayer()와 동일하게 공용 상세 API(/api/media/detail)를 직접 fetch해서 연다.
-import { remoteLog } from './remote_log.js';
+import { remoteLog, refreshDiagState } from './remote_log.js';
 
 let currentMeta = null;
 let currentEpisodes = [];
@@ -128,13 +128,12 @@ function renderPlayerModal(startTime = 0) {
     const err = videoEl.error;
     remoteLog('video-error', {
       code: err ? err.code : null,
-      message: err ? err.message : null,
-      src: videoEl.currentSrc,
+      message: err && err.message ? String(err.message).slice(0, 200) : null,
       networkState: videoEl.networkState,
       readyState: videoEl.readyState
     });
   });
-  videoEl.addEventListener('loadstart', () => remoteLog('video-loadstart', { src: videoEl.currentSrc }));
+  videoEl.addEventListener('loadstart', () => remoteLog('video-loadstart', {}));
   videoEl.addEventListener('loadedmetadata', () => remoteLog('video-loadedmetadata', { duration: videoEl.duration }));
   videoEl.addEventListener('canplay', () => remoteLog('video-canplay', {}), { once: true });
   videoEl.addEventListener('stalled', () => remoteLog('video-stalled', { currentTime: videoEl.currentTime }));
@@ -208,6 +207,7 @@ function playEpisodeAtIndex(index) {
 }
 
 export async function openVideoPlayer(videoId, episodeId = null, startTime = 0) {
+  refreshDiagState();
   try {
     const res = await fetch(`/api/media/detail?type=video&representative_book_id=${videoId}`);
     if (!res.ok) throw new Error('Video detail fetch failed');

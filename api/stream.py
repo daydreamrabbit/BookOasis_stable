@@ -2,6 +2,7 @@
 """
 stream.py – 만화/TXT/PDF 스트리밍 및 커버 이미지 서빙 라우터 (Controller Layer)
 """
+from api.helpers.route_helpers import error_response
 import os
 import re
 import mimetypes
@@ -193,7 +194,7 @@ def stream_comic_page():
     img_data, mime_type = result
 
     res = Response(img_data, mimetype=mime_type)
-    res.headers['Cache-Control'] = 'public, max-age=31536000'
+    res.headers['Cache-Control'] = 'private, max-age=31536000'
     return res
 
 @stream_bp.route('/api/media/txt', methods=['GET'])
@@ -218,7 +219,9 @@ def get_txt_content():
 
     content, error = StreamService.get_txt_content(file_path)
     if error:
-        return jsonify({'error': error}), 404 if error == 'File not found' else 500
+        if error == 'File not found':
+            return jsonify({'error': error}), 404
+        return error_response(RuntimeError(error), include_success=False)
 
     return Response(content, mimetype='text/plain; charset=utf-8')
 
@@ -244,7 +247,9 @@ def get_epub_content():
 
     data, error = StreamService.get_epub_content(file_path, book_id, db_type)
     if error:
-        return jsonify({'error': error}), 404 if error == 'File not found' else 500
+        if error == 'File not found':
+            return jsonify({'error': error}), 404
+        return error_response(RuntimeError(error), include_success=False)
 
     return jsonify(data)
 
@@ -270,7 +275,9 @@ def get_epub_meta_api():
 
     data, error = StreamService.get_epub_meta(file_path, book_id, db_type)
     if error:
-        return jsonify({'error': error}), 404 if error == 'File not found' else 500
+        if error == 'File not found':
+            return jsonify({'error': error}), 404
+        return error_response(RuntimeError(error), include_success=False)
 
     return jsonify(data)
 
@@ -297,7 +304,9 @@ def get_epub_chapter_api():
 
     data, error = StreamService.get_epub_chapter(file_path, book_id, db_type, chapter_idx)
     if error:
-        return jsonify({'error': error}), 404 if error == 'File not found' else 500
+        if error == 'File not found':
+            return jsonify({'error': error}), 404
+        return error_response(RuntimeError(error), include_success=False)
 
     return jsonify(data)
 
@@ -338,7 +347,9 @@ def get_epub_chapters_batch_api():
 
     chapters, error = StreamService.get_epub_chapters_batch(file_path, book_id, db_type, indices)
     if error:
-        return jsonify({'error': error}), 404 if error == 'File not found' else 500
+        if error == 'File not found':
+            return jsonify({'error': error}), 404
+        return error_response(RuntimeError(error), include_success=False)
 
     return jsonify({'success': True, 'chapters': chapters})
 
@@ -365,7 +376,9 @@ def get_epub_image():
 
     data, mime, error = StreamService.extract_epub_resource(file_path, resource_path)
     if error:
-        return jsonify({'error': error}), 404 if error == 'Resource not found' else 500
+        if error == 'Resource not found':
+            return jsonify({'error': error}), 404
+        return error_response(RuntimeError(error), include_success=False)
 
     from utils.safe_media import book_resource_response
     return book_resource_response(data, mime)
@@ -411,7 +424,7 @@ def get_pdf_range():
         try:
             return stream_file_safely(file_path, mimetype=mime)
         except OSError as e:
-            return jsonify({'error': str(e)}), 500
+            return error_response(e, include_success=False)
 
     size = os.path.getsize(file_path)
     byte1, byte2 = 0, None
@@ -434,7 +447,7 @@ def get_pdf_range():
         rv.headers['Content-Length'] = str(length)
         return rv
     except Exception as e:
-        return jsonify({'error': str(e)}), 500
+        return error_response(e, include_success=False)
 
 @stream_bp.route('/covers/<path:filename>', methods=['GET'])
 def get_cover_image(filename):
@@ -594,7 +607,7 @@ def save_viewer_progress():
         return jsonify({'success': True})
     except Exception as e:
         print(f"[Progress API Error] {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @stream_bp.route('/api/media/progress-state', methods=['GET'])
 @login_required
@@ -619,7 +632,7 @@ def get_viewer_progress_state():
         return jsonify({'success': True, 'state': state})
     except Exception as e:
         print(f"[Progress State API Error] {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @stream_bp.route('/api/media/unread', methods=['POST'])
 @login_required
@@ -657,7 +670,7 @@ def mark_book_as_unread():
         return jsonify({'success': True, 'affected_count': affected_count, 'scope': scope})
     except Exception as e:
         print(f"[Unread API Error] {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @stream_bp.route('/api/media/read', methods=['POST'])
 @login_required
@@ -693,7 +706,7 @@ def mark_book_as_read():
         return jsonify({'success': True, 'affected_count': affected_count, 'scope': scope})
     except Exception as e:
         print(f"[Read API Error] {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @stream_bp.route('/api/media/series/complete', methods=['POST'])
 @login_required
@@ -734,7 +747,7 @@ def mark_series_as_completed():
         return jsonify({'success': True, 'updated_count': int(updated_count)})
     except Exception as e:
         print(f"[Series Complete API Error] {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @stream_bp.route('/api/media/preload-next-book', methods=['POST'])
 @login_required
@@ -770,4 +783,4 @@ def preload_next_book_api():
 
     except Exception as e:
         print(f"[Preload API Error] {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)

@@ -3,6 +3,8 @@ import { createTxtPaginationEngine } from './viewer/txt_pagination_engine.js';
 import { state } from './state.js';
 import { getEpubImageLayout, rememberEpubImageSize, resolveEpubImageSpread, getEpubImages, getEpubImageSheets, epubImageSheetSignature } from './viewer/epub_image_layout.js';
 import { viewerStorage } from './viewer/storage.js';
+import { txtDiagSnapshot } from './viewer/diag_snapshot.js';
+import { isDiagKnownOff, refreshDiagState, remoteLog } from './remote_log.js';
 
 // Route all storage access through a wrapper for safer future refactors.
 const localStorage = viewerStorage;
@@ -22,6 +24,7 @@ let txtPendingRestoreTimer = null;
 let txtRestoreToastAt = 0;
 let txtRenderGeneration = 0;
 let txtSessionGeneration = 0;
+let txtDiagOpenId = '';
 let epubImagePairAnchor = null;
 const epubChapterFetchInFlight = new Map();
 const epubChapterRetryState = new Map();
@@ -1019,6 +1022,8 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
   if (txtContentLoading) contentArea.textContent = '현재 로딩중입니다.';
   pane.style.display = 'block';
   epubChapterRetryState.clear();
+  txtDiagOpenId = Math.random().toString(36).slice(2, 8);
+  refreshDiagState().then(() => requestAnimationFrame(() => emitTxtDiag('open')));
 
   loadAnnotationsForBook(bookId, state.currentLibraryType).then(() => {
     if (!isCurrentSession()) return;
@@ -1608,7 +1613,26 @@ function persistTxtProgressSnapshot() {
 
 import { getViewerSettings } from './viewer_settings.js';
 
+function emitTxtDiag(event) {
+  if (isDiagKnownOff()) return;
+  const wrapper = document.getElementById('txt-scroll-wrapper');
+  const contentArea = document.getElementById('txt-content-area');
+  remoteLog('txt-layout', txtDiagSnapshot(event, {
+    win: window,
+    doc: document,
+    wrapper,
+    contentArea,
+    storage: localStorage,
+    fmt: state.currentViewerFormat,
+    chunkIdx: currentChunkIdx,
+    chunkCount: txtChunks.length,
+    open: txtDiagOpenId,
+    settings: getViewerSettings(),
+  }));
+}
+
 export function logActiveViewportText() {
+  emitTxtDiag('turn');
   try {
     const anchor = getTxtAnchorInfo();
     if (anchor && anchor.anchorText) {

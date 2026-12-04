@@ -639,7 +639,19 @@ class MariaDBConnectionPool:
 
 _mariadb_pools = {'general': None, 'adult': None, 'audiobook': None, 'video': None}
 
+VALID_DB_TYPES = ('general', 'adult', 'audiobook', 'video')
+
+
+class InvalidDbTypeError(ValueError):
+    """Raised when an API-supplied media database type is outside the supported set."""
+
+
+def _check_db_type(db_type):
+    if db_type not in VALID_DB_TYPES:
+        raise InvalidDbTypeError(f"unknown db_type: {str(db_type)[:40]!r}")
+
 def get_mariadb_connection(db_type='general'):
+    _check_db_type(db_type)
     pool_size = _get_pool_size_raw()
     global _mariadb_pools
     with _pools_lock:
@@ -653,6 +665,7 @@ def get_mariadb_connection(db_type='general'):
 
 def get_connection(db_type='general', wait_timeout=30.0):
     """데이터베이스 연결 반환 (SQLite 커넥션 풀 또는 MariaDB 커넥션 풀 지원)"""
+    _check_db_type(db_type)
     engine = os.environ.get('DB_ENGINE', os.environ.get('DBMS', 'sqlite')).lower()
     if engine in ('mariadb', 'mysql'):
         return get_mariadb_connection(db_type)

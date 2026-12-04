@@ -14,6 +14,7 @@ app_opds.py – 타치요미(Tachiyomi/Mihon) 등 비표준 OPDS 클라이언트
   - /app-opds/recently-added: 신규 추가 도서
   - /app-opds/recently-read : 최근 읽은 도서
 """
+from api.helpers.route_helpers import error_response
 import hashlib
 import os
 import re
@@ -198,6 +199,26 @@ def _require_app_opds_auth(db_type: str = None):
     return None
 
 
+def _content_refused(db_type, book_id, current_user):
+    """앱 OPDS 미디어에도 웹 뷰어와 같은 콘텐츠 등급을 적용한다."""
+    if db_type not in ('general', 'adult'):
+        return None
+    from api.opds_common.permissions import refusal
+    refused = refusal(
+        db_type, book_id, current_user,
+        need_download=False, check_category=False,
+    )
+    if not refused:
+        return None
+    print(
+        f"[APP-OPDS] 등급 검사 거부 book={db_type}/{book_id} "
+        f"user_id={current_user.get('id')} reason={refused[0]}"
+    )
+    if refused[0] == 'not_found':
+        return jsonify({'error': _t('api.err_book_not_found')}), 404
+    return jsonify({'error': _t('api.err_no_rating_access')}), 403
+
+
 def _enrich_books_for_app_opds(books_list, db_type: str, is_adult_prefix: bool):
     return enrich_books_for_app_opds(books_list, db_type, is_adult_prefix)
 
@@ -277,6 +298,9 @@ def app_opds_stream_compat():
     except (ValueError, TypeError):
         return jsonify({'error': _t('api.err_book_id_required')}), 400
 
+    refused = _content_refused(db_type, book_id, current_user)
+    if refused:
+        return refused
     result = viewer_get_stream_page(db_type, book_id, page_idx, user_id=user_id, role=role)
     if result['status'] == 'book_not_found':
         return jsonify({'error': _t('api.err_book_not_found')}), 404
@@ -284,7 +308,7 @@ def app_opds_stream_compat():
         return jsonify({'error': _t('api.err_extract_page')}), 400
 
     res = Response(result['img_data'], mimetype=result['mime_type'])
-    res.headers['Cache-Control'] = 'public, max-age=31536000'
+    res.headers['Cache-Control'] = 'private, max-age=31536000'
     return res
 
 
@@ -304,13 +328,16 @@ def app_opds_txt_compat():
     if not book_id:
         return jsonify({'error': _t('api.err_book_id_required')}), 400
 
+    refused = _content_refused(db_type, book_id, current_user)
+    if refused:
+        return refused
     result = viewer_get_txt_content(db_type, book_id, user_id=user_id, role=role)
     if result['status'] == 'book_not_found':
         return jsonify({'error': _t('api.err_book_not_found')}), 404
     if result['status'] == 'file_not_found':
         return jsonify({'error': _t('api.err_file_not_found')}), 404
     if result['status'] == 'error':
-        return jsonify({'error': result.get('error', 'Unknown error')}), 500
+        return error_response(RuntimeError(result.get('error') or 'unknown'), include_success=False)
     return Response(result['content'], mimetype='text/plain; charset=utf-8')
 
 
@@ -330,6 +357,9 @@ def app_opds_pdf_compat():
     if not book_id:
         return jsonify({'error': _t('api.err_book_id_required')}), 400
 
+    refused = _content_refused(db_type, book_id, current_user)
+    if refused:
+        return refused
     source = viewer_get_pdf_source(db_type, book_id, user_id=user_id, role=role)
     if source['status'] == 'book_not_found':
         return jsonify({'error': _t('api.err_book_not_found')}), 404
@@ -344,7 +374,7 @@ def app_opds_pdf_compat():
         try:
             return stream_file_safely(file_path, mimetype=mime)
         except OSError as e:
-            return jsonify({'error': str(e)}), 500
+            return error_response(e, include_success=False)
 
     size = os.path.getsize(file_path)
     byte1, byte2 = 0, None
@@ -367,7 +397,7 @@ def app_opds_pdf_compat():
         rv.headers['Content-Length'] = str(length)
         return rv
     except Exception as e:
-        return jsonify({'error': str(e)}), 500
+        return error_response(e, include_success=False)
 
 
 @app_opds_bp.route('/app-opds/api/media/progress-state', methods=['GET'])
@@ -390,7 +420,7 @@ def app_opds_progress_state_compat():
         return jsonify({'success': True, 'state': result['state']})
     except Exception as e:
         print(f"[App-OPDS Progress State API Error] {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @app_opds_bp.route('/app-opds/api/media/progress', methods=['POST'])
@@ -416,7 +446,7 @@ def app_opds_progress_compat():
         return jsonify({'success': True})
     except Exception as e:
         print(f"[App-OPDS Progress API Error] {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @app_opds_bp.route('/app-opds/api/media/unread', methods=['POST'])
@@ -438,7 +468,7 @@ def app_opds_unread_compat():
         return jsonify({'success': True})
     except Exception as e:
         print(f"[App-OPDS Unread API Error] {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @app_opds_bp.route('/app-opds/api/media/preload-next-book', methods=['POST'])
@@ -464,7 +494,7 @@ def app_opds_preload_next_book_compat():
         return jsonify({'success': True, 'preloaded_book_id': result['preloaded_book_id']})
     except Exception as e:
         print(f"[App-OPDS Preload API Error] {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @app_opds_bp.route('/app-opds/login', methods=['POST', 'GET'])

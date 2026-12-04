@@ -1,3 +1,4 @@
+from api.helpers.route_helpers import error_response
 # -*- coding: utf-8 -*-
 from flask import Blueprint, request, jsonify, session
 from api.auth import admin_required
@@ -126,7 +127,7 @@ def get_permissions():
             }
         })
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 def _apply_single_permission_change(change):
     """change 1건({user_id, library_id, has_access, target_db})을 실제로 반영한다.
@@ -175,7 +176,7 @@ def update_permission():
     except ValueError as e:
         return jsonify({'success': False, 'error': str(e)}), 400
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @permission_bp.route('/api/admin/permissions/bulk-update', methods=['POST'])
@@ -207,7 +208,7 @@ def copy_permissions_from_user():
     try:
         categories, permissions = _fetch_library_permissions(target_db, include_plugins=(target_db == 'general'))
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
     source_perms = permissions.get(str(source_user_id), {})
     changes = []
@@ -247,7 +248,7 @@ def update_adult_permission():
             session['has_adult_access'] = has_adult_access
         return jsonify({'success': True, 'message': '성인 도서 접근 권한이 변경되었습니다.'})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @permission_bp.route('/api/admin/permissions/update-download', methods=['POST'])
@@ -269,7 +270,7 @@ def update_download_permission():
             session['has_download_access'] = has_download_access
         return jsonify({'success': True, 'message': '파일 다운로드 접근 권한이 변경되었습니다.'})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @permission_bp.route('/api/admin/permissions/update-content-rating', methods=['POST'])
@@ -299,7 +300,7 @@ def update_content_rating_permission():
             session['content_rating_max'] = content_rating_max
         return jsonify({'success': True, 'message': '콘텐츠 등급 권한이 변경되었습니다.'})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @permission_bp.route('/api/admin/permissions/update-audiobook', methods=['POST'])
@@ -321,7 +322,7 @@ def update_audiobook_permission():
             session['has_audiobook_access'] = has_audiobook_access
         return jsonify({'success': True, 'message': '오디오북 접근 권한이 변경되었습니다.'})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 
 @permission_bp.route('/api/admin/permissions/update-video', methods=['POST'])
@@ -342,4 +343,4 @@ def update_video_permission():
             session['has_video_access'] = has_video_access
         return jsonify({'success': True, 'message': '영상 강좌 접근 권한이 변경되었습니다.'})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)

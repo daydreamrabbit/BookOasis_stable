@@ -1,3 +1,4 @@
+from api.helpers.route_helpers import error_response
 from flask import Blueprint, request, jsonify
 from services.trash_service import TrashService
 from api.auth import admin_required
@@ -35,9 +36,10 @@ def get_trash_books():
         return jsonify(success=False,error='올바른 카테고리가 필요합니다.'),400
     except Exception as e:
         print(f"[API ERROR] Failed to fetch trash books: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @trash_bp.route('/api/admin/trash/restore', methods=['POST'])
+@admin_required
 def restore_trash_books():
     """휴지통 내부 선택 도서 복구"""
     data = request.get_json() or {}
@@ -55,9 +57,10 @@ def restore_trash_books():
             return jsonify({'success': False, 'error': '도서 복구 처리에 실패했습니다.'}), 500
     except Exception as e:
         print(f"[API ERROR] Failed to restore books: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @trash_bp.route('/api/admin/trash/empty', methods=['POST'])
+@admin_required
 def empty_trash_books():
     """휴지통 비우기 (일괄 또는 선택 영구 삭제)"""
     data = request.get_json() or {}
@@ -74,4 +77,4 @@ def empty_trash_books():
             return jsonify({'success': False, 'error': '휴지통 비우기 처리에 실패했습니다.'}), 500
     except Exception as e:
         print(f"[API ERROR] Failed to empty trash: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)

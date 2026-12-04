@@ -2,6 +2,7 @@
 from flask import Blueprint, jsonify, request, session
 
 from services.image_drawing_service import ImageDrawingService
+from api.helpers.route_helpers import error_response
 
 
 image_drawing_bp = Blueprint("image_drawings", __name__)
@@ -28,7 +29,7 @@ def get_book_drawings(book_id):
         drawings = ImageDrawingService.get_book_drawings(_db_type(), book_id, user_id)
         return jsonify({"success": True, "drawings": drawings})
     except Exception as exc:
-        return jsonify({"error": str(exc)}), 400
+        return error_response(exc, status=400, include_success=False)
 
 
 @image_drawing_bp.route("/api/v1/books/<int:book_id>/drawings", methods=["PUT"])
@@ -47,7 +48,7 @@ def save_book_drawing(book_id):
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
-        return jsonify({"error": str(exc)}), 500
+        return error_response(exc, include_success=False)
 
 
 @image_drawing_bp.route("/api/v1/books/<int:book_id>/drawings", methods=["DELETE"])
@@ -66,4 +67,4 @@ def delete_book_drawing(book_id):
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
-        return jsonify({"error": str(exc)}), 500
+        return error_response(exc, include_success=False)

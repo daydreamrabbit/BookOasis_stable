@@ -295,6 +295,20 @@
     "remember_me": "자동 로그인"
   },
   "settings": {
+    "gen_client_diag_label": "뷰어 진단 로그",
+    "gen_client_diag_1h": "1시간",
+    "gen_client_diag_24h": "24시간",
+    "gen_client_diag_7d": "7일",
+    "gen_client_diag_on_btn": "켜기",
+    "gen_client_diag_off_btn": "지금 끄기",
+    "gen_client_diag_status_off": "꺼져 있음",
+    "gen_client_diag_status_on": "켜져 있음 ({remaining} 남음)",
+    "gen_client_diag_minutes": "{n}분",
+    "gen_client_diag_hours": "{n}시간",
+    "gen_client_diag_turned_on": "뷰어 진단 로그를 켰습니다.",
+    "gen_client_diag_turned_off": "뷰어 진단 로그를 껐습니다.",
+    "gen_client_diag_fail": "진단 로그 설정에 실패했습니다: {error}",
+    "gen_client_diag_desc": "켜 둔 동안 뷰어 상태를 logs/client_diag.log에 기록합니다. 책 본문·제목·번호는 기록하지 않습니다. 시간이 지나면 자동으로 꺼집니다.",
     "perm_audiobook_access_desc": "끄면 아래 카테고리 권한과 상관없이 오디오북 메뉴가 보이지 않습니다. 켠 뒤 볼 카테고리를 아래에서 고르세요. (사용자가 다시 로그인하면 반영)",
     "perm_video_access_desc": "끄면 아래 카테고리 권한과 상관없이 영상 강좌 메뉴가 보이지 않습니다. 켠 뒤 볼 카테고리를 아래에서 고르세요. (사용자가 다시 로그인하면 반영)",
     "perm_col_audiobook_access": "오디오북 메뉴 사용 허용",
@@ -880,6 +894,8 @@
     "go_back": "목록으로 돌아가기"
   },
   "api": {
+    "err_invalid_db_type": "도서관 유형이 올바르지 않습니다.",
+    "err_internal": "요청을 처리하는 중 오류가 발생했습니다.",
     "login_required": "로그인이 필요합니다.",
     "default_pw_change_required": "초기 비밀번호를 변경해야 합니다.",
     "admin_required": "관리자 권한이 필요합니다.",

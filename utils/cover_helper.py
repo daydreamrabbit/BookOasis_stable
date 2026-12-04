@@ -2,6 +2,8 @@
 import os
 import hashlib
 
+REMOTE_POSTER_MAX_BYTES = 10 * 1024 * 1024
+
 
 def _poster_cache_paths(poster_source, category, library_id):
     from services.cover_storage_service import get_covers_dir
@@ -86,16 +88,26 @@ def get_or_cache_remote_poster_webp(poster_source, category, library_id=None, ti
 
     img_data = None
     if is_remote:
+        from services.ssrf_guard import (
+            SSRFBlockedError,
+            fetch_public_url_with_redirect_revalidation,
+            read_capped,
+        )
+        response = None
         try:
-            import requests
-        except Exception:
+            response = fetch_public_url_with_redirect_revalidation(
+                poster_source, method='GET', timeout=timeout)
+            if response.ok:
+                img_data = read_capped(response, REMOTE_POSTER_MAX_BYTES)
+        except SSRFBlockedError as err:
+            print(f"[Cover-Cache] Remote poster blocked (host={err.host or 'unknown'}): {err.reason}")
             return None
-        try:
-            resp = requests.get(poster_source, timeout=timeout)
-            if resp.ok and resp.content:
-                img_data = resp.content
-        except Exception:
+        except Exception as err:
+            print(f"[Cover-Cache] Remote poster fetch failed ({type(err).__name__})")
             return None
+        finally:
+            if response is not None:
+                response.close()
     else:
         if signature is None:
             return None

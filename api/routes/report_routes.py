@@ -2,6 +2,7 @@
 """
 report_routes.py – 스캔 에러 리포트 조회 라우터
 """
+from api.helpers.route_helpers import error_response
 import os
 import json
 import re
@@ -61,7 +62,7 @@ def get_library_reports(library_id):
     except ValueError as e:
         return jsonify({'success': False, 'error': str(e)}), 400
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @report_bp.route('/api/media/libraries/reports/view', methods=['GET'])
 @admin_required
@@ -87,7 +88,7 @@ def view_report_detail():
     except ValueError as e:
         return jsonify({'success': False, 'error': str(e)}), 400
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 def _parse_report_timestamp(filename):
     """리포트 파일명에서 타임스탬프 파싱"""

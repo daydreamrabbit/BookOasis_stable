@@ -24,6 +24,11 @@ class BookInfoService:
     @staticmethod
     def get_card_summary(db_type, book_id=None, series_name=None, library_id=None):
         """그리드 카드 '...' 정보 팝업용: 시리즈면 도서 수/전체 용량 합산, 단일 도서면 그 파일의 경로/용량만 반환"""
+        def folder_label(path):
+            normalized = str(path or '').replace('\\', '/').rstrip('/')
+            parent = normalized.rsplit('/', 1)[0] if '/' in normalized else ''
+            return parent.rsplit('/', 1)[-1] if parent else ''
+
         series_name = str(series_name or '').strip()
         if series_name:
             row = BookRepository.get_card_summary_by_series(db_type, series_name, library_id)
@@ -31,7 +36,7 @@ class BookInfoService:
                 return None
             return {
                 'title': series_name,
-                'physical_path': os.path.dirname(row.get('sample_path') or ''),
+                'physical_path': folder_label(row.get('sample_path')),
                 'book_count': int(row.get('book_count') or 0),
                 'total_size': int(row.get('total_size') or 0),
             }
@@ -43,7 +48,7 @@ class BookInfoService:
             return None
         return {
             'title': row.get('title') or '',
-            'physical_path': row.get('file_path') or '',
+            'physical_path': folder_label(row.get('file_path')),
             'book_count': 1,
             'total_size': int(row.get('file_size') or 0),
         }

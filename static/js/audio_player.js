@@ -7,7 +7,7 @@ import { registerAudioPlayerPublicApi } from './audio_player_modules/public_api.
 import { createChapterDrawer } from './audio_player_modules/chapter_drawer.js';
 import { getTrackCoverImage } from './audio_player_modules/track_cover.js';
 import { createLyricsPanel } from './audio_player_modules/lyrics_panel.js';
-import { remoteLog } from './remote_log.js';
+import { remoteLog, refreshDiagState } from './remote_log.js';
 import { formatClockDuration } from './utils/time.js';
 
 let audioInstance = null;
@@ -413,6 +413,7 @@ export function expandAudioPlayerModal() {
 export function openAudioPlayerModal(audioData, targetTrackId = null, startTime = 0, options = {}) {
   const modal = document.getElementById('audio-player-modal');
   if (!modal) return;
+  refreshDiagState();
 
   const requestedViewMode = options.viewMode || currentAudioPlayerViewMode || 'full';
   const isMiniTrackSwitch = (currentAudioPlayerViewMode === 'mini' && requestedViewMode === 'mini');
@@ -608,7 +609,7 @@ function initAudioEvents() {
     setPlayButtonLoading(false);
     remoteLog('audio-error', {
       code: audioInstance.error ? audioInstance.error.code : null,
-      message: audioInstance.error ? audioInstance.error.message : null,
+      message: audioInstance.error && audioInstance.error.message ? String(audioInstance.error.message).slice(0, 200) : null,
       hidden: document.visibilityState
     });
   };
@@ -968,9 +969,9 @@ initAudioLifecycleAndShortcuts({
   }
 });
 
-// 화면 잠금 중에는 콘솔을 볼 수 없으므로, 재생 중일 때 주기적으로 상태를 서버 로그로
+// 화면 잠금 중에는 콘솔을 볼 수 없으므로, 재생 중일 때 주기적으로 상태를 진단 로그로
 // 흘려보내 currentTime이 실제로 멈추는 시점/paused로 바뀌는 시점을 추적한다.
-// 잠금 중이 아닐 때는 굳이 로그를 남기지 않는다(디버깅 목적 외 트래픽 방지).
+// 진단 로그가 꺼져 있으면 원격 전송은 하지 않는다. 간격을 늘려 로그 용량도 제한한다.
 setInterval(() => {
   if (document.visibilityState !== 'hidden') return;
   if (!audioInstance) return;
@@ -980,4 +981,4 @@ setInterval(() => {
     readyState: audioInstance.readyState,
     networkState: audioInstance.networkState
   });
-}, 5000);
+}, 30000);

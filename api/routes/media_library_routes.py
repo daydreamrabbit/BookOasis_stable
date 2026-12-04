@@ -1,3 +1,4 @@
+from api.helpers.route_helpers import error_response
 # -*- coding: utf-8 -*-
 import sqlite3
 import time
@@ -72,7 +73,7 @@ def get_media_libraries():
             })
         return jsonify({'success': False, 'error': msg}), 500
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @media_library_routes_bp.route('/api/media/list', methods=['GET'])
 @login_required
@@ -126,10 +127,13 @@ def get_media_list():
         print(f"[API-PROFILE] GET /api/media/list (type={db_type}, lib={library_id}, page={page}) -> TOTAL HTTP RESPONSE: {(t_end - t_start)*1000:.1f}ms")
         return jsonify({'success': True, 'series': series_list, 'has_more': has_more})
     except Exception as e:
-        err_msg = str(e)
-        if 'malformed' in err_msg.lower() or 'locked' in err_msg.lower():
-            err_msg = '스캔 작업으로 데이터베이스가 잠시 바쁩니다. 잠시 후 다시 시도해 주세요.'
-        return jsonify({'success': False, 'error': err_msg}), 500
+        err_msg = str(e).lower()
+        if 'malformed' in err_msg or 'locked' in err_msg:
+            return jsonify({
+                'success': False,
+                'error': '스캔 작업으로 데이터베이스가 잠시 바쁩니다. 잠시 후 다시 시도해 주세요.'
+            }), 500
+        return error_response(e)
 
 @media_library_routes_bp.route('/api/media/list/selection-range', methods=['GET'])
 @login_required
@@ -208,7 +212,7 @@ def get_media_list_jump_position():
             f"(type={db_type}, lib={library_id}, char={target_char}) -> "
             f"{(time.perf_counter() - t_start) * 1000:.1f}ms: {e}"
         )
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @media_library_routes_bp.route('/api/media/list-totals', methods=['GET'])
 @login_required
@@ -235,7 +239,7 @@ def get_media_list_totals():
         )
         return jsonify({'success': True, **totals})
     except Exception as error:
-        return jsonify({'success': False, 'error': str(error)}), 500
+        return error_response(error)
 
 @media_library_routes_bp.route('/api/media/all-list', methods=['GET'])
 @login_required
@@ -261,7 +265,7 @@ def get_media_all_list():
         print(f"[API-PROFILE] GET /api/media/all-list (type={db_type}, lib={library_id}) -> TOTAL HTTP RESPONSE: {(t_end - t_start)*1000:.1f}ms")
         return jsonify({'success': True, 'series': series_list})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @media_library_routes_bp.route('/api/media/detail', methods=['GET'])
 @login_required
@@ -286,9 +290,11 @@ def get_media_detail():
             representative_book_id=representative_book_id,
             content_rating_max=session.get('content_rating_max', 18),
         )
+        from api.helpers.route_helpers import sanitize_book_locations
+        sanitize_book_locations(books_list)
         return jsonify({'success': True, 'meta': meta, 'books': books_list})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @media_library_routes_bp.route('/api/media/card-info', methods=['GET'])
 @login_required
@@ -316,7 +322,7 @@ def get_media_card_info():
             return jsonify({'success': False, 'error': '정보를 찾을 수 없습니다.'}), 404
         return jsonify({'success': True, **info})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @media_library_routes_bp.route('/api/media/tags', methods=['GET'])
 @login_required
@@ -331,7 +337,7 @@ def get_media_tags():
         tags = LibraryService.get_media_tags(db_type, library_id, session.get('content_rating_max', 18), user_id=session.get('user_id'))
         return jsonify({'success': True, 'tags': tags})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @media_library_routes_bp.route('/api/media/genres', methods=['GET'])
 @login_required
@@ -346,7 +352,7 @@ def get_media_genres():
         genres = LibraryService.get_media_genres(db_type, library_id, session.get('content_rating_max', 18), user_id=session.get('user_id'))
         return jsonify({'success': True, 'genres': genres})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @media_library_routes_bp.route('/api/media/history', methods=['GET'])
 @login_required
@@ -365,7 +371,7 @@ def get_media_history():
         history = SeriesService.annotate_recent_additions(db_type, history)
         return jsonify({'success': True, 'books': history})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @media_library_routes_bp.route('/api/media/recommendations', methods=['GET'])
 @login_required
@@ -389,7 +395,7 @@ def get_smart_recommendations():
         )
         return jsonify({'success': True, **data})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @media_library_routes_bp.route('/api/media/recently-added', methods=['GET'])
 @login_required
@@ -410,7 +416,7 @@ def get_media_recently_added():
         books = SeriesService.annotate_recent_additions(db_type, books)
         return jsonify({'success': True, 'books': books})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return error_response(e)
 
 @media_library_routes_bp.route('/api/category/test-gdrive-links', methods=['POST'])
 @login_required

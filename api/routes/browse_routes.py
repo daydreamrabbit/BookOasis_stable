@@ -5,6 +5,7 @@ browse_routes.py – 경로 탐색 라우터 (로컬 파일시스템)
 import os
 from flask import Blueprint, request, jsonify
 from api.auth import admin_required
+from api.helpers.route_helpers import error_response
 
 browse_bp = Blueprint('browse', __name__)
 MAX_BROWSE_PATH_LENGTH = 1024
@@ -24,7 +25,7 @@ def browse_paths():
         return _browse_local(path)
         
     except Exception as e:
-        return jsonify({'success': False, 'error': f'예상치 못한 오류: {str(e)}'}), 500
+        return error_response(e)
 
 
 def _norm_abs(path_value):
