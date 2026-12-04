@@ -224,14 +224,19 @@ class CategoryService:
         CategoryRepository.assign_plugin_groups(db_type, normalized)
 
     @staticmethod
-    def get_libraries(db_type, user_id=None, role=None):
+    def get_libraries(db_type, user_id=None, role=None, content_rating_max=None):
         if user_id:
             rows = CategoryRepository.get_libraries_by_user_permissions(db_type, user_id)
         else:
             rows = CategoryRepository.get_all_libraries(db_type)
 
         from services.series_service import SeriesService
-        totals_by_library = SeriesService.get_library_totals_bulk(db_type)
+        totals_by_library = SeriesService.get_library_totals_bulk(
+            db_type,
+            user_id=user_id,
+            content_rating_max=content_rating_max,
+            library_ids=[row['id'] for row in rows],
+        )
         kind_names = {kind['code']: kind['name'] for kind in CategoryRepository.get_library_kinds(db_type)}
         trash_counts = None
         if role == 'admin':

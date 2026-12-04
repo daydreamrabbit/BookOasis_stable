@@ -143,10 +143,42 @@ def favicon():
     return send_from_directory(os.path.join(current_app.static_folder, 'images'),
                                'icon-192.png', mimetype='image/png', max_age=86400)
 
+def _refresh_session_permission_flags():
+    """Refresh cached access flags so admin changes apply on the user's next page load."""
+    raw_user_id = session.get('user_id')
+    try:
+        user_id = int(raw_user_id)
+    except (TypeError, ValueError):
+        return
+    try:
+        placeholder = '%s' if database.is_mariadb_mode() else '?'
+        with database.connection('general') as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                'SELECT has_adult_access, has_audiobook_access, has_video_access, '
+                'has_download_access, content_rating_max FROM users WHERE id = '
+                + placeholder,
+                (user_id,),
+            )
+            row = cursor.fetchone()
+        if not row:
+            return
+        row = dict(row)
+        for key in ('has_adult_access', 'has_audiobook_access',
+                    'has_video_access', 'has_download_access'):
+            if row.get(key) is not None:
+                session[key] = int(row[key] or 0)
+        if row.get('content_rating_max') is not None:
+            session['content_rating_max'] = int(row['content_rating_max'])
+    except Exception as error:
+        print(f'[Index] 사용자 권한 새로고침 실패: {error}')
+
+
 @system_bp.route('/', methods=['GET'])
 @system_bp.route('/media-library', methods=['GET'])
 @login_required
 def index():
+    _refresh_session_permission_flags()
     _refresh_content_rating_session()
     settings = {}
     view_log_enabled = os.environ.get('VIEW_LOG', 'false').lower() == 'true'

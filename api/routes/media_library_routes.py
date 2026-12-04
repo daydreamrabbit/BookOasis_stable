@@ -48,7 +48,9 @@ def get_media_libraries():
     try:
         user_id = session.get('user_id')
         role = session.get('role')
-        libraries = CategoryService.get_libraries(db_type, user_id=user_id, role=role)
+        libraries = CategoryService.get_libraries(
+            db_type, user_id=user_id, role=role,
+            content_rating_max=session.get('content_rating_max', 18))
         visible_group_ids = {library.get('group_id') for library in libraries if library.get('group_id') is not None}
         groups = [
             group for group in CategoryService.get_library_groups(db_type)

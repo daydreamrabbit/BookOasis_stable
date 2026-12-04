@@ -75,29 +75,62 @@ def _has_pending_delete_column(conn, db_type):
     return exists
 
 
+def _metadata_tokens_expression(alias='b'):
+    return (
+        f"CONCAT(',',REPLACE(REPLACE(LOWER(CONCAT(COALESCE({alias}.genre,''),',',"
+        f"COALESCE({alias}.tags,''))),' ',''),'，',','),',')"
+    )
+
+
+def _adult_marker_expression(metadata_tokens):
+    return "(" + ' OR '.join(
+        f"INSTR({metadata_tokens},'{marker}')>0"
+        for marker in (',성인,', ',adult,', ',adultonly,', ',r18,', ',r18+,')
+    ) + ")"
+
+
 def _adult_light_novel_expression(conn, alias='b'):
     """Return a SQL predicate matching the shared adult-light-novel rule."""
+    metadata_tokens = _metadata_tokens_expression(alias)
     if database.is_mariadb_mode():
-        metadata_tokens = (
-            f"CONCAT(',',REPLACE(REPLACE(LOWER(CONCAT(COALESCE({alias}.genre,''),',',"
-            f"COALESCE({alias}.tags,''))),' ',''),'，',','),',')"
-        )
-        adult_marker = "(" + ' OR '.join(
-            f"INSTR({metadata_tokens},'{marker}')>0"
-            for marker in (',성인,', ',adult,', ',adultonly,', ',r18,', ',r18+,')
-        ) + ")"
         light_novel_marker = (
             f"(INSTR({metadata_tokens},'라이트노벨,')>0 "
             f"OR INSTR({metadata_tokens},'라노벨,')>0 "
             f"OR INSTR({metadata_tokens},'lightnovel')>0)"
         )
-        return f"({adult_marker} AND {light_novel_marker})"
+        return f"({_adult_marker_expression(metadata_tokens)} AND {light_novel_marker})"
 
     conn.create_function(
         'bo_adult_light_novel', 2,
-        ContentRatingService.is_adult_light_novel,
+        lambda genre, tags: int(
+            ContentRatingService.is_adult_light_novel(genre, tags)
+        ),
     )
     return f"bo_adult_light_novel({alias}.genre,{alias}.tags)=1"
+
+
+def _adult_web_novel_expression(conn, alias='b'):
+    """Return a SQL predicate matching the shared adult-web-novel rule."""
+    metadata_tokens = _metadata_tokens_expression(alias)
+    if database.is_mariadb_mode():
+        web_novel_marker = (
+            f"(INSTR({metadata_tokens},'웹소설,')>0 "
+            f"OR INSTR({metadata_tokens},'webnovel')>0 "
+            f"OR INSTR({metadata_tokens},'webfiction')>0 "
+            f"OR INSTR({metadata_tokens},'onlinenovel')>0 "
+            f"OR INSTR({metadata_tokens},'web小説,')>0 "
+            f"OR INSTR({metadata_tokens},'网络小说,')>0 "
+            f"OR INSTR({metadata_tokens},'網絡小說,')>0)"
+        )
+        return f"({_adult_marker_expression(metadata_tokens)} AND {web_novel_marker})"
+
+    conn.create_function(
+        'bo_adult_web_novel', 2,
+        lambda genre, tags: int(
+            ContentRatingService.is_adult_web_novel(genre, tags)
+        ),
+    )
+    return f"bo_adult_web_novel({alias}.genre,{alias}.tags)=1"
 
 
 def _rating_expressions(conn, keywords=None):
@@ -111,9 +144,10 @@ def _rating_expressions(conn, keywords=None):
             params.append(key)
         normalized = "LOWER(REGEXP_REPLACE(COALESCE(b.books_lv,''), '^[[:space:]]+|[[:space:]]+$', ''))"
         level = "CASE WHEN b.books_lv IS NULL OR b.books_lv='' THEN 0 ELSE CASE " + normalized + ' ' + ' '.join(cases) + ' ELSE 20 END END'
-        # Keep rating calculation and the advanced-search facet on one rule.
+        # Keep rating calculation and the advanced-search facets on one rule.
         adult_light_novel = _adult_light_novel_expression(conn)
-        level = f"GREATEST(({level}),CASE WHEN {adult_light_novel} THEN 19 ELSE 0 END)"
+        adult_web_novel = _adult_web_novel_expression(conn)
+        level = f"GREATEST(({level}),CASE WHEN ({adult_light_novel} OR {adult_web_novel}) THEN 19 ELSE 0 END)"
         keyword_conditions = []
         for keyword in keywords:
             keyword_conditions.append("INSTR(CAST(LOWER(CONCAT(COALESCE(b.genre,''),' ',COALESCE(b.tags,''))) AS BINARY), CAST(? AS BINARY)) > 0")
@@ -130,7 +164,9 @@ def _rating_expressions(conn, keywords=None):
         conn.create_function('bo_dir', 2, _dir)
         conn.create_function('bo_sort', 1, _sort)
         adult_light_novel = _adult_light_novel_expression(conn)
-        level = 'bo_rating(b.books_lv,b.genre,b.tags)'
+        adult_web_novel = _adult_web_novel_expression(conn)
+        base_level = 'bo_rating(b.books_lv,b.genre,b.tags)'
+        level = f"MAX(({base_level}), CASE WHEN ({adult_light_novel} OR {adult_web_novel}) THEN 19 ELSE 0 END)"
         directory = 'bo_dir(b.file_path,b.file_format)'
     return level, directory, params
 
@@ -138,6 +174,7 @@ def _rating_expressions(conn, keywords=None):
 def _query(conn, library_id, user_id, rating, series_scope=None, library_ids=None, read_filter='', db_type=None):
     level, directory, params = _rating_expressions(conn)
     adult_light_novel = _adult_light_novel_expression(conn)
+    adult_web_novel = _adult_web_novel_expression(conn)
     where = ['(b.is_deleted=0 OR b.is_deleted IS NULL)']
     if _has_pending_delete_column(conn, db_type):
         where.append('NOT EXISTS(SELECT 1 FROM libraries lifecycle WHERE lifecycle.id=b.library_id AND COALESCE(lifecycle.pending_delete,0)<>0)')
@@ -163,6 +200,7 @@ def _query(conn, library_id, user_id, rating, series_scope=None, library_ids=Non
                b.books_lv,b.publication_status,b.series_alias,b.metadata_locked,
                b.document_volume_index,b.document_number,({level}) AS effective_level,
                {adult_light_novel} AS adult_light_novel,
+               {adult_web_novel} AS adult_web_novel,
                CASE WHEN COALESCE(p.is_completed,0)=1 OR (COALESCE(b.total_pages,0)>0 AND COALESCE(p.pages_read,0)>=b.total_pages) THEN 1 ELSE 0 END AS completed,
                COALESCE(p.pages_read,0) AS pages_read,
                CASE WHEN EXISTS(SELECT 1 FROM user_favorites f WHERE f.book_id=b.id AND f.user_id={safe_user}) THEN 1 ELSE 0 END AS favorite
@@ -171,6 +209,7 @@ def _query(conn, library_id, user_id, rating, series_scope=None, library_ids=Non
     ), scoped AS (
         SELECT raw_books.*,MAX(effective_level) OVER(PARTITION BY library_id,group_name,group_dir) AS series_level,
             MAX(adult_light_novel) OVER(PARTITION BY library_id,group_name,group_dir) AS series_is_adult_light_novel,
+            MAX(adult_web_novel) OVER(PARTITION BY library_id,group_name,group_dir) AS series_is_adult_web_novel,
             MIN(completed) OVER(PARTITION BY library_id,group_name,group_dir) AS series_completed FROM raw_books
     ), eligible AS (
         SELECT * FROM scoped {'WHERE favorite=1' if library_id == 'favorite' else ''}
@@ -181,6 +220,7 @@ def _query(conn, library_id, user_id, rating, series_scope=None, library_ids=Non
                MIN(series_completed) AS all_completed, MAX(CASE WHEN completed=1 OR pages_read>0 THEN 1 ELSE 0 END) AS has_progress,
                MAX(favorite) AS is_favorite,MAX(series_level) AS series_level,
                MAX(series_is_adult_light_novel) AS series_is_adult_light_novel,
+               MAX(series_is_adult_web_novel) AS series_is_adult_web_novel,
                {series_cover_id_sql('eligible', database.is_mariadb_mode(), fallback=False)} AS cover_id,
                {','.join(f"MIN(CASE WHEN {field} IS NOT NULL AND {field}<>'' THEN id END) AS {field}_id" for field in ('author','genre','tags','books_lv','publication_status','series_alias'))}
         FROM eligible GROUP BY library_id,group_name,group_dir HAVING MAX(series_level)<=?{read_condition}
@@ -273,6 +313,32 @@ def fetch(db_type, library_id, user_id, rating, *, limit=31, offset=0, sort='asc
         finally:
             conn.close()
 
+
+
+def fetch_library_totals_bulk(db_type, user_id, rating, library_ids):
+    """Return sidebar totals after applying the same series rating rule as lists."""
+    safe_ids = sorted({int(value) for value in (library_ids or []) if str(value).isdigit()})
+    if not safe_ids:
+        return {}
+    conn = database.get_connection(db_type)
+    try:
+        sql, params = _query(
+            conn, 'all', user_id, int(rating),
+            library_ids=safe_ids, db_type=db_type)
+        sql += """SELECT library_id, COUNT(*) AS series_count,
+                         COALESCE(SUM(series_book_count), 0) AS book_count
+                  FROM grouped GROUP BY library_id"""
+        cursor = conn.cursor()
+        cursor.execute(sql, tuple(params))
+        return {
+            int(row['library_id']): {
+                'series_count': int(row['series_count'] or 0),
+                'book_count': int(row['book_count'] or 0),
+            }
+            for row in cursor.fetchall() if row['library_id'] is not None
+        }
+    finally:
+        conn.close()
 
 def level_for_book(db_type, book_id):
     """Resolve the same series boundary used by lists, also for direct links."""

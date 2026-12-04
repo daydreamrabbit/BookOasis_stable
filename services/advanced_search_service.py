@@ -28,7 +28,7 @@ def normalize(raw):
         result[key] = list(dict.fromkeys(str(v).strip()[:200] for v in values if str(v).strip()))
     if any(not v.isdigit() or int(v) < 1 for v in result['categories']):
         raise ValueError('카테고리 ID가 올바르지 않습니다.')
-    if any(v not in ('0', '15', '18', '19', '20', '19-manga', '19-light-novel') for v in result['rating']):
+    if any(v not in ('0', '15', '18', '19', '20', '19-manga', '19-light-novel', '19-web-novel') for v in result['rating']):
         raise ValueError('연령등급이 올바르지 않습니다.')
     if any(v not in ('0', '1', '2', 'missing', 'unknown', 'short') for v in result['publication_status']):
         raise ValueError('연재상태가 올바르지 않습니다.')
@@ -103,14 +103,16 @@ def filtered_query(conn, library_id, user_id, rating, filters):
         params.extend(map(int, filters['categories']))
     if filters['rating']:
         rating_terms = []
-        numeric = [value for value in filters['rating'] if value not in ('19-manga', '19-light-novel')]
+        numeric = [value for value in filters['rating'] if value not in ('19-manga', '19-light-novel', '19-web-novel')]
         if numeric:
             rating_terms.append('g.series_level IN (' + ','.join('?' for _ in numeric) + ')')
             params.extend(map(int, numeric))
         if '19-light-novel' in filters['rating']:
             rating_terms.append('(g.series_level=19 AND g.series_is_adult_light_novel=1)')
+        if '19-web-novel' in filters['rating']:
+            rating_terms.append('(g.series_level=19 AND g.series_is_adult_web_novel=1)')
         if '19-manga' in filters['rating']:
-            rating_terms.append('(g.series_level=19 AND COALESCE(g.series_is_adult_light_novel,0)=0)')
+            rating_terms.append('(g.series_level=19 AND COALESCE(g.series_is_adult_light_novel,0)=0 AND COALESCE(g.series_is_adult_web_novel,0)=0)')
         terms.append('(' + ' OR '.join(rating_terms) + ')')
     scope = 's.library_id=g.library_id AND s.group_name=g.group_name AND s.group_dir=g.group_dir'
     def exists(condition):
@@ -235,6 +237,7 @@ def _compute_options(db_type, user_id, rating, categories):
         # directory and maximum-rating rules while scanning only needed fields.
         level, directory, params = rated._rating_expressions(conn)
         adult_light_novel = rated._adult_light_novel_expression(conn)
+        adult_web_novel = rated._adult_web_novel_expression(conn)
         where = ['(b.is_deleted=0 OR b.is_deleted IS NULL)']
         if rated._has_pending_delete_column(conn, db_type):
             where.append('NOT EXISTS(SELECT 1 FROM libraries lifecycle WHERE lifecycle.id=b.library_id AND COALESCE(lifecycle.pending_delete,0)<>0)')
@@ -248,15 +251,18 @@ def _compute_options(db_type, user_id, rating, categories):
                    {directory} AS group_dir,b.publisher,b.genre,b.tags,b.publication_status,
                    b.document_volume_index,b.document_number,b.document_volume_count,
                    b.file_path,b.metadata_title,b.title,b.series_name,{level} AS effective_level,
-                   {adult_light_novel} AS adult_light_novel
+                   {adult_light_novel} AS adult_light_novel,
+                   {adult_web_novel} AS adult_web_novel
             FROM books b WHERE {' AND '.join(where)}
         ), scoped AS (
             SELECT raw_books.*,MAX(effective_level) OVER(PARTITION BY library_id,group_name,group_dir) AS series_level,
-                   MAX(adult_light_novel) OVER(PARTITION BY library_id,group_name,group_dir) AS series_is_adult_light_novel
+                   MAX(adult_light_novel) OVER(PARTITION BY library_id,group_name,group_dir) AS series_is_adult_light_novel,
+                   MAX(adult_web_novel) OVER(PARTITION BY library_id,group_name,group_dir) AS series_is_adult_web_novel
             FROM raw_books
         ), grouped AS (
             SELECT library_id,group_name,group_dir,MIN(id) AS representative_id,COUNT(*) AS series_book_count,
                    MAX(series_level) AS series_level,MAX(series_is_adult_light_novel) AS series_is_adult_light_novel,
+                   MAX(series_is_adult_web_novel) AS series_is_adult_web_novel,
                    MIN(CASE WHEN publication_status IS NOT NULL AND publication_status<>'' THEN id END) AS publication_status_id
             FROM scoped GROUP BY library_id,group_name,group_dir HAVING MAX(series_level)<=?
         ), filtered AS (SELECT g.* FROM grouped g) '''
@@ -265,7 +271,7 @@ def _compute_options(db_type, user_id, rating, categories):
         join = ' FROM filtered g JOIN scoped s ON s.library_id=g.library_id AND s.group_name=g.group_name AND s.group_dir=g.group_dir JOIN books m ON m.id=s.id'
         result = {field:set() for field in FIELDS}
         cur = conn.cursor()
-        cur.execute(sql + 'SELECT DISTINCT m.publisher,ss.status AS publication_status,m.genre,m.tags,g.series_level AS rating,g.series_is_adult_light_novel AS series_is_adult_light_novel' + join + ' JOIN search_status ss ON ss.representative_id=g.representative_id', tuple(params))
+        cur.execute(sql + 'SELECT DISTINCT m.publisher,ss.status AS publication_status,m.genre,m.tags,g.series_level AS rating,g.series_is_adult_light_novel AS series_is_adult_light_novel,g.series_is_adult_web_novel AS series_is_adult_web_novel' + join + ' JOIN search_status ss ON ss.representative_id=g.representative_id', tuple(params))
         while True:
             rows = cur.fetchmany(500)
             if not rows:
@@ -275,7 +281,12 @@ def _compute_options(db_type, user_id, rating, categories):
                     value = row[field]
                     if value is not None and str(value).strip():
                         if field == 'rating' and int(value) == 19:
-                            value = '19-light-novel' if row['series_is_adult_light_novel'] else '19-manga'
+                            if row['series_is_adult_light_novel']:
+                                value = '19-light-novel'
+                            elif row['series_is_adult_web_novel']:
+                                value = '19-web-novel'
+                            else:
+                                value = '19-manga'
                         result[field].update([v for v in tokens(value) if v.casefold() not in excluded[field]] if field in ('genre','tags') else [str(value)])
         return {field:sorted(values,key=str.casefold) for field,values in result.items()}
     finally:

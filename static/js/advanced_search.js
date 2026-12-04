@@ -2,7 +2,7 @@ import {state} from './state.js';
 import {closeLibrarySearchPreview} from './library_search_preview.js?rev=20260921-search-preview-v1';
 
 const names={categories:'카테고리',series:'시리즈명',author:'글 작가',cover_artist:'그림 작가',publisher:'출판사',publication_status:'연재상태',genre:'장르',tags:'태그',rating:'연령등급'};
-const ratings={'0':'전체이용가','15':'15세이상','18':'18세이상(성인)','19':'성인망가·성인라노벨','19-manga':'성인망가','19-light-novel':'성인라노벨','20':'포르노'};
+const ratings={'0':'전체이용가','15':'15세이상','18':'18세이상(성인)','19':'성인망가·성인라노벨·성인웹소설','19-manga':'성인망가','19-light-novel':'성인라노벨','19-web-novel':'성인웹소설','20':'포르노'};
 const statuses={'0':'연재','1':'휴재','2':'완결','missing':'누락','unknown':'알 수 없음','short':'단편'};
 const empty=()=>({categories:[],series:'',author:'',cover_artist:'',publisher:[],publication_status:[],genre:[],tags:[],rating:[],genre_mode:'and',tags_mode:'and'});
 const copy=value=>JSON.parse(JSON.stringify(value));
@@ -57,7 +57,7 @@ async function open(){
   closeLibrarySearchPreview();draft={...empty(),...copy(state.advancedSearch||{}),series:state.advancedSearch?.series??document.getElementById('library-search').value};
   // Older saved searches used one combined level-19 value. Preserve its
   // meaning while exposing separate adult manga and adult light novel facets.
-  draft.rating=[...new Set((Array.isArray(draft.rating)?draft.rating:[]).flatMap(value=>String(value)==='19'?['19-manga','19-light-novel']:[String(value)]))];
+  draft.rating=[...new Set((Array.isArray(draft.rating)?draft.rating:[]).flatMap(value=>String(value)==='19'?['19-manga','19-light-novel','19-web-novel']:[String(value)]))];
   // Keep explicit advanced scopes (including "all"); otherwise inherit the
   // category currently being browsed, never virtual home/history/favorite IDs.
   if(!state.advancedSearch&&/^[1-9]\d*$/.test(String(state.currentLibraryId))){

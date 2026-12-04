@@ -1321,11 +1321,16 @@ class SeriesService:
         return totals
 
     @staticmethod
-    def get_library_totals_bulk(db_type):
-        """사이드바에 모든 라이브러리의 시리즈 수/도서 권수 뱃지를 한 번에 채우기 위한
-        일괄 조회 - 라이브러리마다 개별 요청을 보내면 사이드바 로드 시 왕복이 카테고리
-        수만큼 쌓여 느려지므로, 리포지토리에서 GROUP BY로 한 번에 가져온다."""
+    def get_library_totals_bulk(db_type, user_id=None, content_rating_max=None, library_ids=None):
+        """사이드바에 표시할 라이브러리별 개수. 등급 제한 사용자는 노출 가능한 작품만 집계한다."""
         try:
+            if db_type in ('general', 'adult') and content_rating_max is not None:
+                max_level = _normalize_content_rating_max(content_rating_max)
+                from services.content_rating_service import LEVEL_PORN
+                if max_level is not None and max_level < LEVEL_PORN:
+                    from repositories import rated_series_page
+                    return rated_series_page.fetch_library_totals_bulk(
+                        db_type, user_id, max_level, library_ids)
             return SeriesRepository.fetch_library_totals_bulk(db_type)
         except Exception:
             return {}
