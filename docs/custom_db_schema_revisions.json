@@ -1,5 +1,5 @@
 {
-  "current_revision": "custom-20261025.1",
+  "current_revision": "custom-20261205.1",
   "revisions": [
     {
       "schema_revision": "custom-20261025.1",
@@ -55,6 +55,20 @@
       "history_note": "이력은 기존 커스텀 DB 관련 코드의 커밋 참조이며, 개별 컬럼의 도입 시점을 새로 추정한 것이 아니다.",
       "runtime_image_at_baseline": "sha256:c62e03056021cf0123b69fccf6b070d0cc18a52f72d584fb2485861a88197afa",
       "sqlite_note": "기존 SQLite 지원 코드도 유지한다. 이 지문은 현재 운영 중인 MariaDB의 구조를 기록한 것이다."
+    },
+    {
+      "schema_revision": "custom-20261205.1",
+      "recorded_date": "2026-12-05",
+      "application_release": "3.2.4.a",
+      "kind": "custom-performance-index-migration",
+      "previous_revision": "custom-20261025.1",
+      "database_changes_in_this_release": [
+        "SQLite and MariaDB general/adult books databases: add idx_books_library_created (library_id, created_at) for home recent-added queries."
+      ],
+      "migration_source": "services/db_migration_service.py",
+      "runtime_migration_status": "Migration code is included; the server database was not changed or verified during this GitHub release preparation.",
+      "schema_fingerprints": null,
+      "fingerprint_status": "Capture read-only MariaDB fingerprints after the server applies the migration."
     }
   ]
 }
