@@ -773,7 +773,13 @@ def run_book_context_menu_plugin_action_api():
         if not isinstance(result, dict):
             result = {'success': False, 'error': '플러그인 액션 반환값 형식이 올바르지 않습니다.'}
 
-        status_code = 200 if result.get('success') else 400
+        if not result.get('success') and not result.get('error'):
+            result['error'] = result.get('message') or '플러그인 작업을 완료하지 못했습니다.'
+        status_code = (
+            200 if result.get('success')
+            else 503 if result.get('retryable') is True
+            else 400
+        )
         return jsonify(result), status_code
     except ValueError as ve:
         return jsonify({'success': False, 'error': str(ve)}), 400

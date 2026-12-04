@@ -314,6 +314,32 @@ def fetch(db_type, library_id, user_id, rating, *, limit=31, offset=0, sort='asc
             conn.close()
 
 
+
+def fetch_library_totals_bulk(db_type, user_id, rating, library_ids):
+    """Return sidebar totals after applying the same series rating rule as lists."""
+    safe_ids = sorted({int(value) for value in (library_ids or []) if str(value).isdigit()})
+    if not safe_ids:
+        return {}
+    conn = database.get_connection(db_type)
+    try:
+        sql, params = _query(
+            conn, 'all', user_id, int(rating),
+            library_ids=safe_ids, db_type=db_type)
+        sql += """SELECT library_id, COUNT(*) AS series_count,
+                         COALESCE(SUM(series_book_count), 0) AS book_count
+                  FROM grouped GROUP BY library_id"""
+        cursor = conn.cursor()
+        cursor.execute(sql, tuple(params))
+        return {
+            int(row['library_id']): {
+                'series_count': int(row['series_count'] or 0),
+                'book_count': int(row['book_count'] or 0),
+            }
+            for row in cursor.fetchall() if row['library_id'] is not None
+        }
+    finally:
+        conn.close()
+
 def level_for_book(db_type, book_id):
     """Resolve the same series boundary used by lists, also for direct links."""
     conn = database.get_connection(db_type)
