@@ -27,7 +27,10 @@ def advanced_search(action):
         user = session['user_id']
         rating = session.get('content_rating_max', 18)
         if action == 'options':
-            return jsonify(success=True, options=search.options(db_type, user, rating, filters['categories']))
+            return jsonify(success=True, options=search.options(
+                db_type, user, rating, filters['categories'], filters['exclude_categories'],
+                request.args.get('fields')
+            ))
         limit = max(1, min(200, int(request.args.get('limit', 30))))
         page = max(1, int(request.args.get('page', 1)))
         sort = request.args.get('sort', 'asc')

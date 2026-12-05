@@ -179,7 +179,8 @@ def _rating_expressions(conn, keywords=None):
     return level, directory, params
 
 
-def _query(conn, library_id, user_id, rating, series_scope=None, library_ids=None, read_filter='', db_type=None):
+def _query(conn, library_id, user_id, rating, series_scope=None, library_ids=None, read_filter='', db_type=None,
+           excluded_library_ids=None):
     level, directory, params = _rating_expressions(conn)
     adult_light_novel = _adult_light_novel_expression(conn)
     adult_web_novel = _adult_web_novel_expression(conn)
@@ -189,6 +190,9 @@ def _query(conn, library_id, user_id, rating, series_scope=None, library_ids=Non
     if library_ids:
         where.append('b.library_id IN (' + ','.join('?' for _ in library_ids) + ')')
         params.extend(map(int, library_ids))
+    if excluded_library_ids:
+        where.append('b.library_id NOT IN (' + ','.join('?' for _ in excluded_library_ids) + ')')
+        params.extend(map(int, excluded_library_ids))
     if str(library_id) not in ('all', 'home', 'history', 'favorite', 'None'):
         where.append('b.library_id=?')
         params.append(int(library_id))
@@ -348,18 +352,13 @@ def _library_totals_cache_epoch(db_type):
         return ''
 
 
-def _library_totals_cache_scope(db_type, user_id, rating, safe_ids):
+def _library_totals_cache_scope(db_type, rating, safe_ids):
     try:
         keywords = sorted(str(value).casefold() for value in ContentRatingService.get_adult_keywords())
     except Exception:
         keywords = []
-    try:
-        safe_user_id = int(user_id or 0)
-    except (TypeError, ValueError):
-        safe_user_id = 0
     scope = {
         'db_type': str(db_type),
-        'user_id': safe_user_id,
         'rating': int(rating),
         'library_ids': safe_ids,
         'books_epoch': _library_totals_books_epoch(db_type),
@@ -507,7 +506,10 @@ def fetch_library_totals_bulk(db_type, user_id, rating, library_ids):
     if not safe_ids:
         return {}
     normalized_rating = max(0, min(20, int(rating)))
-    cache_key = _library_totals_cache_scope(db_type, user_id, normalized_rating, safe_ids)
+    # Counts depend on the visible category IDs, not on the identity of the
+    # user who can see them. Sharing equivalent permission scopes avoids a
+    # separate cold aggregation for each account.
+    cache_key = _library_totals_cache_scope(db_type, normalized_rating, safe_ids)
     cached = _read_library_totals(cache_key)
     if cached is not None:
         return cached

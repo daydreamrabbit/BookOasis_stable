@@ -241,7 +241,7 @@ class CategoryService:
             )
         kind_names = {kind['code']: kind['name'] for kind in CategoryRepository.get_library_kinds(db_type)}
         trash_counts = None
-        if role == 'admin':
+        if role == 'admin' and include_counts:
             try:
                 from services.trash_service import TrashService
                 trash_counts = TrashService.get_counts_by_library(db_type)

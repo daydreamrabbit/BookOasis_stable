@@ -26,16 +26,21 @@ def normalize(raw):
     result['read_filter'] = raw.get('read_filter') if raw.get('read_filter') in ('only_read', 'exclude_read') else ''
     for key in ('series', 'author', 'cover_artist'):
         result[key] = str(raw.get(key) or '').strip()[:200]
-    for key in ('categories',) + FIELDS:
+    multi_fields = ('categories',) + FIELDS + ('exclude_categories',) + tuple(
+        'exclude_' + field for field in FIELDS
+    )
+    for key in multi_fields:
         values = raw.get(key) or []
         if not isinstance(values, list) or len(values) > 200:
             raise ValueError('선택 조건이 너무 많거나 형식이 잘못되었습니다.')
         result[key] = list(dict.fromkeys(str(v).strip()[:200] for v in values if str(v).strip()))
-    if any(not v.isdigit() or int(v) < 1 for v in result['categories']):
+    if any(not v.isdigit() or int(v) < 1 for key in ('categories', 'exclude_categories') for v in result[key]):
         raise ValueError('카테고리 ID가 올바르지 않습니다.')
-    if any(v not in ('0', '15', '18', '19', '20', '19-manga', '19-light-novel', '19-web-novel') for v in result['rating']):
+    rating_values = result['rating'] + result['exclude_rating']
+    if any(v not in ('0', '15', '18', '19', '20', '19-manga', '19-light-novel', '19-web-novel') for v in rating_values):
         raise ValueError('연령등급이 올바르지 않습니다.')
-    if any(v not in ('0', '1', '2', 'missing', 'unknown', 'short') for v in result['publication_status']):
+    status_values = result['publication_status'] + result['exclude_publication_status']
+    if any(v not in ('0', '1', '2', 'missing', 'unknown', 'short') for v in status_values):
         raise ValueError('연재상태가 올바르지 않습니다.')
     for key in ('genre_mode', 'tags_mode'):
         result[key] = 'or' if raw.get(key) == 'or' else 'and'
@@ -101,24 +106,33 @@ def status_query(sql, member_cte='scoped'):
 
 
 def filtered_query(conn, library_id, user_id, rating, filters):
-    sql, params = rated._query(conn, library_id, user_id, rating, library_ids=filters['categories'], read_filter=filters.get('read_filter', ''))
+    sql, params = rated._query(
+        conn, library_id, user_id, rating,
+        library_ids=filters['categories'],
+        excluded_library_ids=filters['exclude_categories'],
+        read_filter=filters.get('read_filter', ''),
+    )
     terms = []
     if filters['categories']:
         terms.append('g.library_id IN (' + ','.join('?' for _ in filters['categories']) + ')')
         params.extend(map(int, filters['categories']))
-    if filters['rating']:
+    def rating_filter(values):
         rating_terms = []
-        numeric = [value for value in filters['rating'] if value not in ('19-manga', '19-light-novel', '19-web-novel')]
+        numeric = [value for value in values if value not in ('19-manga', '19-light-novel', '19-web-novel')]
         if numeric:
             rating_terms.append('g.series_level IN (' + ','.join('?' for _ in numeric) + ')')
-            params.extend(map(int, numeric))
-        if '19-light-novel' in filters['rating']:
+        if '19-light-novel' in values:
             rating_terms.append('(g.series_level=19 AND g.series_is_adult_light_novel=1)')
-        if '19-web-novel' in filters['rating']:
+        if '19-web-novel' in values:
             rating_terms.append('(g.series_level=19 AND g.series_is_adult_web_novel=1)')
-        if '19-manga' in filters['rating']:
+        if '19-manga' in values:
             rating_terms.append('(g.series_level=19 AND COALESCE(g.series_is_adult_light_novel,0)=0 AND COALESCE(g.series_is_adult_web_novel,0)=0)')
-        terms.append('(' + ' OR '.join(rating_terms) + ')')
+        return '(' + ' OR '.join(rating_terms) + ')', list(map(int, numeric))
+    for values, is_excluded in ((filters['rating'], False), (filters['exclude_rating'], True)):
+        if values:
+            condition, condition_params = rating_filter(values)
+            terms.append('NOT ' + condition if is_excluded else condition)
+            params.extend(condition_params)
     scope = 's.library_id=g.library_id AND s.group_name=g.group_name AND s.group_dir=g.group_dir'
     def exists(condition):
         return f'EXISTS (SELECT 1 FROM scoped s JOIN books m ON m.id=s.id WHERE {scope} AND ({condition}))'
@@ -126,30 +140,45 @@ def filtered_query(conn, library_id, user_id, rating, filters):
         if filters[key]:
             terms.append(exists(f"INSTR(LOWER(COALESCE({column},'')),LOWER(?))>0"))
             params.append(filters[key])
-    if filters['publication_status']:
+    if filters['publication_status'] or filters['exclude_publication_status']:
         sql = status_query(sql)
-        terms.append('g.representative_id IN (SELECT representative_id FROM search_status WHERE status IN ('
-                     + ','.join('?' for _ in filters['publication_status']) + '))')
-        params.extend(filters['publication_status'])
+        for values, is_excluded in (
+            (filters['publication_status'], False),
+            (filters['exclude_publication_status'], True),
+        ):
+            if values:
+                operator = 'NOT IN' if is_excluded else 'IN'
+                terms.append(
+                    f"g.representative_id IN (SELECT representative_id FROM search_status WHERE status {operator} ("
+                    + ','.join('?' for _ in values) + '))'
+                )
+                params.extend(values)
     for key in ('publisher',):
-        if filters[key]:
-            terms.append(exists(f"COALESCE(m.{key},'') IN ({','.join('?' for _ in filters[key])})"))
-            params.extend(filters[key])
+        for values, is_excluded in ((filters[key], False), (filters['exclude_' + key], True)):
+            if values:
+                condition = exists(f"COALESCE(m.{key},'') IN ({','.join('?' for _ in values)})")
+                terms.append('NOT ' + condition if is_excluded else condition)
+                params.extend(values)
     for key in ('genre', 'tags'):
-        matches = []
-        for value in filters[key]:
+        def token_match(value):
             # Match complete metadata tokens, not a substring such as 'SF' in 'SFX'.
             if database.is_mariadb_mode():
                 condition = f"COALESCE(m.{key},'') REGEXP ?"
-                params.append(r"""(^|[,;|\n\["'])[[:space:]]*""" + re.escape(value) + r"""[[:space:]]*([,;|\n\]"']|$)""")
+                token_param = r"""(^|[,;|\n\["'])[[:space:]]*""" + re.escape(value) + r"""[[:space:]]*([,;|\n\]"']|$)"""
             else:
                 conn.create_function('bo_has_token', 2, lambda text, token: int(str(token).casefold() in [v.casefold() for v in tokens(text)]))
                 condition = f'bo_has_token(m.{key},?)=1'
-                params.append(value)
-            matches.append(exists(condition))
+                token_param = value
+            return exists(condition), token_param
+        matches = [token_match(value) for value in filters[key]]
         if matches:
             joiner = ' OR ' if filters[key + '_mode'] == 'or' else ' AND '
-            terms.append('(' + joiner.join(matches) + ')')
+            terms.append('(' + joiner.join(condition for condition, _ in matches) + ')')
+            params.extend(value for _, value in matches)
+        excluded_matches = [token_match(value) for value in filters['exclude_' + key]]
+        if excluded_matches:
+            terms.append('NOT (' + ' OR '.join(condition for condition, _ in excluded_matches) + ')')
+            params.extend(value for _, value in excluded_matches)
     return sql + ', filtered AS (SELECT g.* FROM grouped g WHERE ' + (' AND '.join(terms) or '1=1') + ') ', params
 
 
@@ -301,9 +330,28 @@ def invalidate_options_cache(db_type=None):
             pass
 
 
-def options(db_type, user_id, rating, categories):
+def _requested_option_fields(fields):
+    if fields is None:
+        return FIELDS
+    if isinstance(fields, str):
+        values = [value.strip() for value in fields.split(',') if value.strip()]
+    elif isinstance(fields, (list, tuple, set)):
+        values = [str(value).strip() for value in fields if str(value).strip()]
+    else:
+        raise ValueError('요청한 검색 조건 형식이 올바르지 않습니다.')
+    unknown = set(values) - set(FIELDS)
+    if unknown:
+        raise ValueError('지원하지 않는 검색 조건입니다.')
+    selected = set(values)
+    return tuple(field for field in FIELDS if field in selected)
+
+
+def options(db_type, user_id, rating, categories, exclude_categories=None, fields=None):
     """Return permission-scoped facets from a shared cache before scanning book rows."""
-    filters = normalize({'categories': categories})
+    filters = normalize({'categories': categories, 'exclude_categories': exclude_categories or []})
+    selected_fields = _requested_option_fields(fields)
+    if not selected_fields:
+        return {field: [] for field in FIELDS}
     try:
         conn = database.get_connection(db_type)
         try:
@@ -313,19 +361,27 @@ def options(db_type, user_id, rating, categories):
                 (user_id,)
             )
             permitted = tuple(str(row['library_id']) for row in cur.fetchall())
-            excluded = excluded_terms(conn, db_type)
+            excluded = (
+                excluded_terms(conn, db_type)
+                if any(field in selected_fields for field in ('genre', 'tags'))
+                else {'genre': set(), 'tags': set()}
+            )
         finally:
             conn.close()
     except Exception:
         # Do not use cached facets when the permission scope cannot be verified.
-        return _compute_options(db_type, user_id, rating, filters['categories'])
+        return _compute_options(
+            db_type, user_id, rating, filters['categories'],
+            filters['exclude_categories'], fields=selected_fields
+        )
 
     normalized_excluded = tuple(
         tuple(sorted(excluded[field])) for field in ('genre', 'tags')
     )
     key = (
-        str(db_type), str(user_id), min(20, int(rating)), tuple(filters['categories']),
-        permitted, normalized_excluded,
+        str(db_type), min(20, int(rating)), tuple(sorted(filters['categories'])),
+        tuple(sorted(filters['exclude_categories'])),
+        permitted, selected_fields, normalized_excluded,
         (_books_cache_epoch(db_type), _options_cache_epoch(db_type)),
     )
     redis_key = _redis_options_key(key)
@@ -355,7 +411,10 @@ def options(db_type, user_id, rating, categories):
         cached = _read_options_cache(key, redis_key)
         if cached is not None:
             return cached
-        result = _compute_options(db_type, user_id, rating, filters['categories'], excluded=excluded)
+        result = _compute_options(
+            db_type, user_id, rating, filters['categories'],
+            filters['exclude_categories'], excluded=excluded, fields=selected_fields
+        )
         _store_options_cache(key, result)
         return result
     finally:
@@ -365,8 +424,11 @@ def options(db_type, user_id, rating, categories):
             flight.set()
 
 
-def _compute_options(db_type, user_id, rating, categories, excluded=None):
-    filters = normalize({'categories': categories})
+def _compute_options(db_type, user_id, rating, categories, exclude_categories=None, excluded=None, fields=None):
+    filters = normalize({'categories': categories, 'exclude_categories': exclude_categories or []})
+    selected_fields = _requested_option_fields(fields)
+    if not selected_fields:
+        return {field: [] for field in FIELDS}
     conn = database.get_connection(db_type)
     try:
         # Facet lookup does not need progress, favorites, sorting, covers or
@@ -381,6 +443,9 @@ def _compute_options(db_type, user_id, rating, categories, excluded=None):
         if filters['categories']:
             where.append('b.library_id IN (' + ','.join('?' for _ in filters['categories']) + ')')
             params.extend(map(int, filters['categories']))
+        if filters['exclude_categories']:
+            where.append('b.library_id NOT IN (' + ','.join('?' for _ in filters['exclude_categories']) + ')')
+            params.extend(map(int, filters['exclude_categories']))
         where.append('EXISTS (SELECT 1 FROM user_category_permissions p WHERE p.library_id=b.library_id AND p.user_id=? AND p.has_access=1)')
         params.extend((user_id, min(20, int(rating))))
         sql = f'''WITH raw_books AS (
@@ -398,19 +463,40 @@ def _compute_options(db_type, user_id, rating, categories, excluded=None):
                    MIN(CASE WHEN publication_status IS NOT NULL AND publication_status<>'' THEN id END) AS publication_status_id
             FROM raw_books GROUP BY library_id,group_name,group_dir HAVING MAX(effective_level)<=?
         ), filtered AS (SELECT g.* FROM grouped g) '''
-        sql = status_query(sql, member_cte='raw_books')
         if excluded is None:
-            excluded = excluded_terms(conn, db_type)
-        join = ' FROM filtered g JOIN raw_books s ON s.library_id=g.library_id AND s.group_name=g.group_name AND s.group_dir=g.group_dir'
+            excluded = (
+                excluded_terms(conn, db_type)
+                if any(field in selected_fields for field in ('genre', 'tags'))
+                else {'genre': set(), 'tags': set()}
+            )
+        wants_members = any(field in selected_fields for field in ('publisher', 'genre', 'tags'))
+        wants_status = 'publication_status' in selected_fields
+        if wants_status:
+            sql = status_query(sql, member_cte='raw_books')
+        join = ' FROM filtered g'
+        if wants_members:
+            join += ' JOIN raw_books s ON s.library_id=g.library_id AND s.group_name=g.group_name AND s.group_dir=g.group_dir'
+        if wants_status:
+            join += ' JOIN search_status ss ON ss.representative_id=g.representative_id'
+        selected = []
+        selected.extend(f's.{field}' for field in ('publisher', 'genre', 'tags') if field in selected_fields)
+        if wants_status:
+            selected.append('ss.status AS publication_status')
+        if 'rating' in selected_fields:
+            selected.extend((
+                'g.series_level AS rating',
+                'g.series_is_adult_light_novel AS series_is_adult_light_novel',
+                'g.series_is_adult_web_novel AS series_is_adult_web_novel',
+            ))
         result = {field:set() for field in FIELDS}
         cur = conn.cursor()
-        cur.execute(sql + 'SELECT DISTINCT s.publisher,ss.status AS publication_status,s.genre,s.tags,g.series_level AS rating,g.series_is_adult_light_novel AS series_is_adult_light_novel,g.series_is_adult_web_novel AS series_is_adult_web_novel' + join + ' JOIN search_status ss ON ss.representative_id=g.representative_id', tuple(params))
+        cur.execute(sql + 'SELECT DISTINCT ' + ','.join(selected) + join, tuple(params))
         while True:
             rows = cur.fetchmany(500)
             if not rows:
                 break
             for row in rows:
-                for field in FIELDS:
+                for field in selected_fields:
                     value = row[field]
                     if value is not None and str(value).strip():
                         if field == 'rating' and int(value) == 19:
