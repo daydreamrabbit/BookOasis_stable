@@ -74,7 +74,7 @@ async function open(){
   const actions=el('div',undefined,'advanced-actions');const reset=el('button','초기화','advanced-reset');reset.type='button';reset.addEventListener('click',resetSearch);actions.append(reset,submit);
   form.append(message,actions);panel.hidden=false;button.setAttribute('aria-expanded','true');position();
   const current=++serial;request?.abort();const controller=new AbortController();request=controller;let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;controller.abort();},30_000);
-  try{const data=await json('/api/media/libraries?type='+openedType,controller.signal);if(current!==serial)return;choices.categories=(data.libraries||[]).map(l=>({value:String(l.id),label:l.name}));const allowed=new Set(choices.categories.map(v=>v.value));draft.categories=draft.categories.filter(v=>allowed.has(v));renderChoices('categories');await loadOptions();form.querySelector('input')?.focus();}
+  try{const data=await json('/api/media/libraries?type='+openedType+'&include_counts=0',controller.signal);if(current!==serial)return;choices.categories=(data.libraries||[]).map(l=>({value:String(l.id),label:l.name}));const allowed=new Set(choices.categories.map(v=>v.value));draft.categories=draft.categories.filter(v=>allowed.has(v));renderChoices('categories');await loadOptions();form.querySelector('input')?.focus();}
   catch(e){if(current!==serial)return;if(e.name==='AbortError'&&!timedOut)return;busy=false;submit.disabled=false;for(const key of ['categories','publisher','publication_status','genre','tags','rating'])renderChoices(key,false,timedOut?'요청 시간이 초과되었습니다.':'목록을 불러오지 못했습니다.');message.textContent=timedOut?'카테고리 조회가 오래 걸려 중단했습니다. 닫았다 다시 열어 재시도해 주세요.':'카테고리 조회에 실패했습니다. 닫았다 다시 열어 재시도해 주세요.';}
   finally{clearTimeout(timeout);}
 }

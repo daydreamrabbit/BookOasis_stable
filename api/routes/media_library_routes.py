@@ -43,6 +43,7 @@ def _parse_csv_filter_values(raw_value):
 def get_media_libraries():
     """라이브러리 카테고리 목록 조회"""
     db_type = request.args.get('type', 'general')
+    include_counts = request.args.get('include_counts', '1').strip().lower() not in ('0', 'false', 'no')
     if not check_adult_permission(db_type):
         return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
     try:
@@ -50,7 +51,8 @@ def get_media_libraries():
         role = session.get('role')
         libraries = CategoryService.get_libraries(
             db_type, user_id=user_id, role=role,
-            content_rating_max=session.get('content_rating_max', 18))
+            content_rating_max=session.get('content_rating_max', 18),
+            include_counts=include_counts)
         visible_group_ids = {library.get('group_id') for library in libraries if library.get('group_id') is not None}
         groups = [
             group for group in CategoryService.get_library_groups(db_type)

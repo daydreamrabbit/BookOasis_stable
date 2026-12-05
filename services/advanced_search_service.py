@@ -72,7 +72,7 @@ def excluded_terms(conn, db_type='general'):
             for key, setting in [('genre', 'exclude_genres'), ('tags', 'exclude_tags')]}
 
 
-def status_query(sql):
+def status_query(sql, member_cte='scoped'):
     # Computed holdings precede display classification; stored publication status is untouched.
     fields = coverage_sql('m', database.is_mariadb_mode())
     gap = missing_sql('c')
@@ -80,7 +80,7 @@ def status_query(sql):
     completed_filename = "MAX(CASE WHEN INSTR(LOWER(COALESCE(m.file_path,'')), '(완결)')>0 OR INSTR(LOWER(COALESCE(m.file_path,'')), '（완결）')>0 THEN 1 ELSE 0 END) AS completed_filename"
     return sql + f''' , search_coverage AS (
         SELECT g.representative_id, {fields}, {standalone_files}, {completed_filename}
-        FROM grouped g JOIN scoped s ON s.library_id=g.library_id
+        FROM grouped g JOIN {member_cte} s ON s.library_id=g.library_id
             AND s.group_name=g.group_name AND s.group_dir=g.group_dir
         JOIN books m ON m.id=s.id GROUP BY g.representative_id
     ), search_status AS (
@@ -278,6 +278,10 @@ def _store_options_cache(cache_key, value):
 
 def invalidate_options_cache(db_type=None):
     """Invalidate the local and shared facet cache after library metadata changes."""
+    try:
+        rated.invalidate_library_totals_cache(db_type)
+    except Exception:
+        pass
     with _OPTIONS_CACHE_LOCK:
         for cache_key in list(_OPTIONS_CACHE):
             if db_type is None or cache_key[0] == str(db_type):
@@ -387,25 +391,20 @@ def _compute_options(db_type, user_id, rating, categories, excluded=None):
                    {adult_light_novel} AS adult_light_novel,
                    {adult_web_novel} AS adult_web_novel
             FROM books b WHERE {' AND '.join(where)}
-        ), scoped AS (
-            SELECT raw_books.*,MAX(effective_level) OVER(PARTITION BY library_id,group_name,group_dir) AS series_level,
-                   MAX(adult_light_novel) OVER(PARTITION BY library_id,group_name,group_dir) AS series_is_adult_light_novel,
-                   MAX(adult_web_novel) OVER(PARTITION BY library_id,group_name,group_dir) AS series_is_adult_web_novel
-            FROM raw_books
         ), grouped AS (
             SELECT library_id,group_name,group_dir,MIN(id) AS representative_id,COUNT(*) AS series_book_count,
-                   MAX(series_level) AS series_level,MAX(series_is_adult_light_novel) AS series_is_adult_light_novel,
-                   MAX(series_is_adult_web_novel) AS series_is_adult_web_novel,
+                   MAX(effective_level) AS series_level,MAX(adult_light_novel) AS series_is_adult_light_novel,
+                   MAX(adult_web_novel) AS series_is_adult_web_novel,
                    MIN(CASE WHEN publication_status IS NOT NULL AND publication_status<>'' THEN id END) AS publication_status_id
-            FROM scoped GROUP BY library_id,group_name,group_dir HAVING MAX(series_level)<=?
+            FROM raw_books GROUP BY library_id,group_name,group_dir HAVING MAX(effective_level)<=?
         ), filtered AS (SELECT g.* FROM grouped g) '''
-        sql = status_query(sql)
+        sql = status_query(sql, member_cte='raw_books')
         if excluded is None:
             excluded = excluded_terms(conn, db_type)
-        join = ' FROM filtered g JOIN scoped s ON s.library_id=g.library_id AND s.group_name=g.group_name AND s.group_dir=g.group_dir JOIN books m ON m.id=s.id'
+        join = ' FROM filtered g JOIN raw_books s ON s.library_id=g.library_id AND s.group_name=g.group_name AND s.group_dir=g.group_dir'
         result = {field:set() for field in FIELDS}
         cur = conn.cursor()
-        cur.execute(sql + 'SELECT DISTINCT m.publisher,ss.status AS publication_status,m.genre,m.tags,g.series_level AS rating,g.series_is_adult_light_novel AS series_is_adult_light_novel,g.series_is_adult_web_novel AS series_is_adult_web_novel' + join + ' JOIN search_status ss ON ss.representative_id=g.representative_id', tuple(params))
+        cur.execute(sql + 'SELECT DISTINCT s.publisher,ss.status AS publication_status,s.genre,s.tags,g.series_level AS rating,g.series_is_adult_light_novel AS series_is_adult_light_novel,g.series_is_adult_web_novel AS series_is_adult_web_novel' + join + ' JOIN search_status ss ON ss.representative_id=g.representative_id', tuple(params))
         while True:
             rows = cur.fetchmany(500)
             if not rows:

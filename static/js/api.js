@@ -2,6 +2,8 @@
 import { state } from './state.js';
 import { filteredSearchUrl } from './search_filters.js';
 
+const libraryRequestsInFlight = new Map();
+
 async function safeFetch(url, options = {}) {
   const res = await fetch(url, options);
   if (res.status === 401) {
@@ -25,9 +27,22 @@ async function finishScanRequest(res, type = state.currentLibraryType || 'genera
   return data;
 }
 
-export async function fetchLibraries(type) {
-  const res = await safeFetch(`/api/media/libraries?type=${type}&_=${Date.now()}`, {cache: 'no-store'});
-  return res.json();
+export function fetchLibraries(type) {
+  const requestType = String(type || 'general');
+  const pending = libraryRequestsInFlight.get(requestType);
+  if (pending) return pending;
+  const request = (async () => {
+    try {
+      const res = await safeFetch(`/api/media/libraries?type=${encodeURIComponent(requestType)}&_=${Date.now()}`, {cache: 'no-store'});
+      return await res.json();
+    } finally {
+      if (libraryRequestsInFlight.get(requestType) === request) {
+        libraryRequestsInFlight.delete(requestType);
+      }
+    }
+  })();
+  libraryRequestsInFlight.set(requestType, request);
+  return request;
 }
 
 export async function fetchBooksList({type, libraryId, page, limit, append, search, sort, genres = [], tags = [], groupBy, authorKey, includeHasMetadata = false, signal, advanced = null, filterMode = 'and', readFilter = state.readFilter || ''}) {

@@ -844,6 +844,10 @@ class SeriesService:
             redis_delete_pattern('cache:series_totals:*')
         except Exception:
             pass
+        try:
+            rated_series_page.invalidate_library_totals_cache(db_type)
+        except Exception:
+            pass
         if db_type:
             _bump_shared_books_cache_epoch(db_type)
 

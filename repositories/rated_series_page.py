@@ -1,4 +1,6 @@
 """SQL pagination with the highest active volume rating applied to its series."""
+import hashlib
+import json
 import os
 import re
 import threading
@@ -12,6 +14,12 @@ from repositories.series_metadata_utils import series_cover_id_sql
 _PENDING_DELETE_COLUMN_CACHE = {}
 _PENDING_DELETE_COLUMN_CACHE_LOCK = threading.Lock()
 _PENDING_DELETE_COLUMN_CACHE_TTL = 60
+_LIBRARY_TOTALS_CACHE = {}
+_LIBRARY_TOTALS_CACHE_LOCK = threading.Lock()
+_LIBRARY_TOTALS_INFLIGHT = {}
+_LIBRARY_TOTALS_LOCAL_TTL = 30.0
+_LIBRARY_TOTALS_REDIS_TTL = 300
+_LIBRARY_TOTALS_CACHE_LIMIT = 128
 
 
 def supported(db_type, rating, search='', genres=None, tags=None, group='', author=''):
@@ -315,19 +323,171 @@ def fetch(db_type, library_id, user_id, rating, *, limit=31, offset=0, sort='asc
 
 
 
-def fetch_library_totals_bulk(db_type, user_id, rating, library_ids):
-    """Return sidebar totals after applying the same series rating rule as lists."""
-    safe_ids = sorted({int(value) for value in (library_ids or []) if str(value).isdigit()})
-    if not safe_ids:
-        return {}
+def _library_totals_books_epoch(db_type):
+    try:
+        from utils.redis_helper import redis_get
+        value = redis_get(f'cache:books_epoch:{db_type}')
+        if value is not None:
+            return str(value)
+    except Exception:
+        pass
+    try:
+        from services.settings_service import SettingsService
+        return str(SettingsService.get(f'BOOKS_CACHE_EPOCH_{db_type}', '') or '')
+    except Exception:
+        return ''
+
+
+def _library_totals_cache_epoch(db_type):
+    try:
+        from utils.redis_helper import redis_get
+        global_epoch = redis_get('cache:library_totals_epoch:all') or ''
+        type_epoch = redis_get(f'cache:library_totals_epoch:{db_type}') or ''
+        return f'{global_epoch}:{type_epoch}'
+    except Exception:
+        return ''
+
+
+def _library_totals_cache_scope(db_type, user_id, rating, safe_ids):
+    try:
+        keywords = sorted(str(value).casefold() for value in ContentRatingService.get_adult_keywords())
+    except Exception:
+        keywords = []
+    try:
+        safe_user_id = int(user_id or 0)
+    except (TypeError, ValueError):
+        safe_user_id = 0
+    scope = {
+        'db_type': str(db_type),
+        'user_id': safe_user_id,
+        'rating': int(rating),
+        'library_ids': safe_ids,
+        'books_epoch': _library_totals_books_epoch(db_type),
+        'cache_epoch': _library_totals_cache_epoch(db_type),
+        'adult_keywords': keywords,
+    }
+    digest = hashlib.sha256(json.dumps(
+        scope, ensure_ascii=False, sort_keys=True, separators=(',', ':')
+    ).encode('utf-8')).hexdigest()
+    return f'cache:library_totals:v1:{db_type}:{digest}'
+
+
+def _copy_library_totals(value):
+    if not isinstance(value, dict):
+        return None
+    try:
+        return {
+            int(key): {
+                'series_count': int(item.get('series_count') or 0),
+                'book_count': int(item.get('book_count') or 0),
+            }
+            for key, item in value.items() if isinstance(item, dict)
+        }
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _remember_library_totals(cache_key, value):
+    copied = _copy_library_totals(value)
+    if copied is None:
+        return
+    now = time.monotonic()
+    with _LIBRARY_TOTALS_CACHE_LOCK:
+        _LIBRARY_TOTALS_CACHE[cache_key] = (now + _LIBRARY_TOTALS_LOCAL_TTL, copied)
+        if len(_LIBRARY_TOTALS_CACHE) > _LIBRARY_TOTALS_CACHE_LIMIT:
+            for key, (expiry, _) in list(_LIBRARY_TOTALS_CACHE.items()):
+                if expiry <= now:
+                    _LIBRARY_TOTALS_CACHE.pop(key, None)
+            while len(_LIBRARY_TOTALS_CACHE) > _LIBRARY_TOTALS_CACHE_LIMIT:
+                _LIBRARY_TOTALS_CACHE.pop(next(iter(_LIBRARY_TOTALS_CACHE)))
+
+
+def _read_library_totals(cache_key):
+    now = time.monotonic()
+    with _LIBRARY_TOTALS_CACHE_LOCK:
+        cached = _LIBRARY_TOTALS_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            return _copy_library_totals(cached[1])
+        if cached:
+            _LIBRARY_TOTALS_CACHE.pop(cache_key, None)
+    try:
+        from utils.redis_helper import redis_get
+        raw = redis_get(cache_key)
+        if raw:
+            value = _copy_library_totals(json.loads(raw))
+            if value is not None:
+                _remember_library_totals(cache_key, value)
+                return value
+    except Exception:
+        pass
+    return None
+
+
+def _store_library_totals(cache_key, value):
+    copied = _copy_library_totals(value)
+    if copied is None:
+        return
+    _remember_library_totals(cache_key, copied)
+    try:
+        from utils.redis_helper import redis_set
+        redis_set(cache_key, json.dumps(copied, ensure_ascii=False), ex=_LIBRARY_TOTALS_REDIS_TTL)
+    except Exception:
+        pass
+
+
+def invalidate_library_totals_cache(db_type=None):
+    """Drop rating-scoped sidebar counts after library or book changes."""
+    with _LIBRARY_TOTALS_CACHE_LOCK:
+        for key in list(_LIBRARY_TOTALS_CACHE):
+            if db_type is None or key.startswith(f'cache:library_totals:v1:{db_type}:'):
+                _LIBRARY_TOTALS_CACHE.pop(key, None)
+    try:
+        from utils.redis_helper import redis_delete_pattern, redis_set
+        epoch_key = f'cache:library_totals_epoch:{db_type}' if db_type else 'cache:library_totals_epoch:all'
+        redis_set(epoch_key, str(time.time_ns()), ex=86400)
+    except Exception:
+        pass
+    try:
+        from utils.redis_helper import redis_delete_pattern
+        pattern = f'cache:library_totals:v1:{db_type}:*' if db_type else 'cache:library_totals:v1:*'
+        redis_delete_pattern(pattern)
+    except Exception:
+        pass
+
+
+def _compute_library_totals_bulk(db_type, user_id, rating, safe_ids):
     conn = database.get_connection(db_type)
     try:
-        sql, params = _query(
-            conn, 'all', user_id, int(rating),
-            library_ids=safe_ids, db_type=db_type)
-        sql += """SELECT library_id, COUNT(*) AS series_count,
-                         COALESCE(SUM(series_book_count), 0) AS book_count
-                  FROM grouped GROUP BY library_id"""
+        level, directory, params = _rating_expressions(conn)
+        where = [
+            '(b.is_deleted=0 OR b.is_deleted IS NULL)',
+            'b.library_id IN (' + ','.join('?' for _ in safe_ids) + ')',
+        ]
+        params.extend(safe_ids)
+        if user_id:
+            where.append('EXISTS (SELECT 1 FROM user_category_permissions p '
+                         'WHERE p.library_id=b.library_id AND p.user_id=? AND p.has_access=1)')
+            params.append(user_id)
+        if _has_pending_delete_column(conn, db_type):
+            where.append('NOT EXISTS(SELECT 1 FROM libraries lifecycle '
+                         'WHERE lifecycle.id=b.library_id AND COALESCE(lifecycle.pending_delete,0)<>0)')
+        params.append(int(rating))
+        sql = f'''WITH eligible_books AS (
+            SELECT b.library_id,
+                   COALESCE(NULLIF(b.series_name,''),'기타 단행본') AS group_name,
+                   {directory} AS group_dir,
+                   {level} AS effective_level
+            FROM books b WHERE {' AND '.join(where)}
+        ), eligible_series AS (
+            SELECT library_id,group_name,group_dir,COUNT(*) AS book_count,
+                   MAX(effective_level) AS series_level
+            FROM eligible_books
+            GROUP BY library_id,group_name,group_dir
+            HAVING MAX(effective_level)<=?
+        )
+        SELECT library_id,COUNT(*) AS series_count,
+               COALESCE(SUM(book_count),0) AS book_count
+        FROM eligible_series GROUP BY library_id'''
         cursor = conn.cursor()
         cursor.execute(sql, tuple(params))
         return {
@@ -339,6 +499,47 @@ def fetch_library_totals_bulk(db_type, user_id, rating, library_ids):
         }
     finally:
         conn.close()
+
+
+def fetch_library_totals_bulk(db_type, user_id, rating, library_ids):
+    """Return rating-scoped category totals without list-only joins or window functions."""
+    safe_ids = sorted({int(value) for value in (library_ids or []) if str(value).isdigit()})
+    if not safe_ids:
+        return {}
+    normalized_rating = max(0, min(20, int(rating)))
+    cache_key = _library_totals_cache_scope(db_type, user_id, normalized_rating, safe_ids)
+    cached = _read_library_totals(cache_key)
+    if cached is not None:
+        return cached
+
+    while True:
+        with _LIBRARY_TOTALS_CACHE_LOCK:
+            flight = _LIBRARY_TOTALS_INFLIGHT.get(cache_key)
+            if flight is None:
+                flight = threading.Event()
+                _LIBRARY_TOTALS_INFLIGHT[cache_key] = flight
+                owner = True
+            else:
+                owner = False
+        if owner:
+            break
+        flight.wait(timeout=120.0)
+        cached = _read_library_totals(cache_key)
+        if cached is not None:
+            return cached
+
+    try:
+        cached = _read_library_totals(cache_key)
+        if cached is not None:
+            return cached
+        result = _compute_library_totals_bulk(db_type, user_id, normalized_rating, safe_ids)
+        _store_library_totals(cache_key, result)
+        return result
+    finally:
+        with _LIBRARY_TOTALS_CACHE_LOCK:
+            if _LIBRARY_TOTALS_INFLIGHT.get(cache_key) is flight:
+                _LIBRARY_TOTALS_INFLIGHT.pop(cache_key, None)
+            flight.set()
 
 def level_for_book(db_type, book_id):
     """Resolve the same series boundary used by lists, also for direct links."""
