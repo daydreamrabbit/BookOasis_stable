@@ -174,17 +174,54 @@
 }
 
 .diagnose-close {
+    min-width: 24px;
+    min-height: 24px;
     border: 0;
     background: transparent;
-    color: #8f9aa3;
+    color: var(--app-text-secondary, #8f9aa3);
     cursor: pointer;
     font-size: 1rem;
+}
+
+/* 진단 창의 조치 버튼: 창 바탕은 테마를 따르므로 글자색도 테마 글자색을 쓴다(밝은 테마에서 고정색 #d5d9dc는
+   1.4:1로 읽히지 않았다). 누르는 곳은 높이 24px 이상으로 둔다. */
+.diagnose-dialog .notify-card-btn {
+    min-height: 24px;
+    border-color: color-mix(in srgb, var(--app-text-primary) 35%, transparent);
+    color: var(--app-text-primary);
 }
 
 .diagnose-body {
     padding: 0.8rem 0.9rem;
     overflow-y: auto;
     font-size: 0.82rem;
+}
+
+/* 경로 스캔이 오류와 함께 끝났을 때 남기는 경로별 줄 (book_diagnosis.js setNotice) */
+.diagnose-notice {
+    margin: 0 0.9rem 0.6rem;
+    padding: 0.5rem 0.7rem;
+    border-left: 3px solid #f59e0b;
+    border-radius: 4px;
+    background: rgba(245, 158, 11, 0.1);
+    color: var(--app-text-primary);
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+    max-height: 8rem;
+    overflow-y: auto;
+}
+
+.diagnose-notice[hidden] {
+    display: none;
+}
+
+.diagnose-notice p,
+.diagnose-notice ul {
+    margin: 0;
+}
+
+.diagnose-notice ul {
+    padding-left: 1.1rem;
 }
 
 /* EPUB refresh: scoped controls inherit the active application theme. */
@@ -212,6 +249,7 @@
 }
 #embedded-refresh-modal .diagnose-close:hover { background: var(--app-bg-card-hover); }
 #embedded-refresh-modal .diagnose-body { padding: 20px; min-height: 0; }
+#embedded-refresh-modal .embedded-refresh-target { margin: 0 0 10px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
 #embedded-refresh-modal .embedded-refresh-intro { margin: 0 0 6px; line-height: 1.6; }
 #embedded-refresh-modal .embedded-refresh-hint {
     margin: 0 0 24px;
@@ -283,7 +321,7 @@
 #embedded-refresh-modal .embedded-refresh-field input:checked + span svg { opacity: 1; color: var(--app-accent); }
 #embedded-refresh-modal .embedded-refresh-group label:hover > span { border-color: var(--app-accent); }
 #embedded-refresh-modal .embedded-refresh-group input:focus-visible + span,
-#embedded-refresh-modal button:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 3px; }
+#embedded-refresh-modal button:focus-visible { outline: 2px solid var(--app-focus-ring, var(--app-accent)); outline-offset: 3px; }
 #embedded-refresh-modal .embedded-refresh-modes { display: grid; gap: 8px; }
 #embedded-refresh-modal .embedded-refresh-mode > span { flex-direction: column; gap: 5px; padding: 12px 14px; }
 #embedded-refresh-modal .embedded-refresh-mode strong { font-size: 13px; font-weight: 600; }
@@ -291,6 +329,11 @@
 #embedded-refresh-modal [data-refresh-results] { overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.65; }
 #embedded-refresh-modal .embedded-refresh-result { padding: 12px 0; border-top: 1px solid var(--app-border); }
 #embedded-refresh-modal .embedded-refresh-result p { margin: 6px 0 0; color: var(--app-text-secondary); }
+#embedded-refresh-modal .embedded-refresh-summary { margin: 0 0 4px; font-weight: 600; }
+#embedded-refresh-modal .embedded-refresh-message { margin: 0; }
+/* 건너뛴 권과 실패 문구. 테마마다 대비가 유지되도록 빨강 대신 본문색 굵은 글자로 둔다. */
+#embedded-refresh-modal .embedded-refresh-result p.embedded-refresh-entry-error,
+#embedded-refresh-modal .embedded-refresh-entry-error { margin: 6px 0 0; color: var(--app-text-primary); font-weight: 600; }
 #embedded-refresh-modal .embedded-refresh-button {
     min-height: 40px;
     padding: 9px 14px;
@@ -311,6 +354,8 @@
 }
 #embedded-refresh-modal .embedded-refresh-button.is-primary:hover:not(:disabled) { background: var(--app-accent-hover); }
 #embedded-refresh-modal button:disabled { opacity: .4; cursor: not-allowed; }
+/* 요청 중에는 누른 버튼을 disabled 대신 aria-disabled로 막는다(포커스가 그 자리에 남는다). */
+#embedded-refresh-modal button[aria-disabled="true"] { opacity: .6; cursor: progress; }
 #embedded-refresh-modal .embedded-refresh-group input:disabled + span { opacity: .5; cursor: wait; }
 @media (max-width: 480px) {
     #embedded-refresh-modal .diagnose-header,
@@ -326,7 +371,7 @@
 
 .diagnose-book-path {
     margin-top: 0.15rem;
-    color: #8f9aa3;
+    color: var(--app-text-secondary, #8f9aa3);
     font-size: 0.72rem;
     word-break: break-all;
 }
@@ -352,7 +397,7 @@
 .diagnose-check.is-fail i { color: var(--notify-error); }
 .diagnose-check.is-warn i { color: var(--notify-running); }
 .diagnose-check.is-skip i { color: var(--notify-muted); }
-.diagnose-check.is-skip { color: #8f9aa3; }
+.diagnose-check.is-skip { color: var(--app-text-secondary, #8f9aa3); }
 
 .diagnose-conclusion {
     padding: 0.6rem 0.7rem;
@@ -384,12 +429,12 @@
 }
 
 .diagnose-subtitle {
-    color: #8f9aa3;
+    color: var(--app-text-secondary, #8f9aa3);
     font-weight: 600;
 }
 
 .diagnose-problem-msg {
-    color: #8f9aa3;
+    color: var(--app-text-secondary, #8f9aa3);
     word-break: break-all;
 }
 
@@ -413,7 +458,7 @@
     cursor: pointer;
 }
 
-.viewer-report-btn:disabled {
+.viewer-report-btn:is(:disabled, [aria-disabled="true"]) {
     opacity: 0.6;
     cursor: wait;
 }
@@ -531,15 +576,20 @@
 .scan-activity-dismiss { border:0; background:transparent; color:var(--app-text-muted); width:26px; height:26px; font-size:20px; cursor:pointer; }
 .scan-activity-dismiss:hover { color:var(--app-text-primary); background:var(--app-bg-card-hover); border-radius:5px; }
 .scan-activity-footer { flex-shrink:0; border-top:1px solid var(--app-border); padding:10px 14px; text-align:right; }
+/* 누르는 곳은 높이 24px 이상: 활동 창의 탭·글자 버튼 */
+.scan-activity-tabs button,.scan-activity-item-actions button,.scan-activity-footer button,.scan-activity-more,#scan-activity-popover .scan-activity-text-button { min-height:24px; }
 .scan-activity-upcoming { border-top:1px solid var(--app-border); padding:14px; }
-.scan-activity-section-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--app-text-muted); font-size:11px; margin-bottom:12px; }
-.scan-activity-upcoming-row { display:grid; grid-template-columns:92px minmax(0,1fr); gap:10px; margin:12px 0; }
-.scan-activity-upcoming-row time { font-size:11px; color:var(--app-text-muted); }
+.scan-activity-section-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; color:var(--app-text-secondary); font-size:12px; margin-bottom:12px; }
+.scan-activity-section-heading button { min-height:24px; }
+/* 다음 예약: 왼쪽 칸은 서버 시간과(기기 시간대가 다를 때) 기기 시각. 번역된 날짜가 길어져도 이름 칸이 남도록 칸 너비에 상한을 둔다. */
+.scan-activity-upcoming-row { display:grid; grid-template-columns:minmax(5.5rem, max-content) minmax(0,1fr); gap:10px; margin:12px 0; }
+.scan-activity-upcoming-row time { display:block; max-width:9.5rem; font-size:12px; line-height:1.4; color:var(--app-text-secondary); font-variant-numeric:tabular-nums; }
 .scan-activity-upcoming-row strong { display:block; font-size:12px; overflow-wrap:anywhere; }
-.scan-activity-upcoming-row small { display:block; margin-top:5px; font-size:10px; color:var(--app-text-muted); overflow-wrap:anywhere; }
-.scan-activity-note { font-size:12px; color:var(--app-text-muted); }
+.scan-activity-upcoming-row small { display:block; margin-top:5px; font-size:11px; color:var(--app-text-secondary); overflow-wrap:anywhere; }
+.scan-activity-upcoming-row time .scan-activity-device-time { margin-top:2px; }
+.scan-activity-note { font-size:12px; color:var(--app-text-secondary); }
 .scan-activity-more { width:100%; padding:12px 14px; text-align:center; }
-#scan-activity-notice { padding:10px 14px; font-size:11px; color:var(--app-text-muted); border-bottom:1px solid var(--app-border); }
+#scan-activity-notice { padding:10px 14px; font-size:12px; color:var(--app-text-secondary); border-bottom:1px solid var(--app-border); }
 #scan-activity-indicator.has-count { width:auto; min-width:15px; height:15px; padding:0 3px; box-sizing:border-box; top:-2px; right:-2px; display:flex; align-items:center; justify-content:center; color:#fff; font-size:9px; line-height:1; }
 @media (prefers-reduced-motion:no-preference) {
     #scan-activity-popover:not([hidden]) { animation:scanPanelIn .16s ease-out; }

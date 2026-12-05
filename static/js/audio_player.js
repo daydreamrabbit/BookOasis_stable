@@ -7,8 +7,31 @@ import { registerAudioPlayerPublicApi } from './audio_player_modules/public_api.
 import { createChapterDrawer } from './audio_player_modules/chapter_drawer.js';
 import { getTrackCoverImage } from './audio_player_modules/track_cover.js';
 import { createLyricsPanel } from './audio_player_modules/lyrics_panel.js';
-import { remoteLog, refreshDiagState } from './remote_log.js';
+import { remoteLog, isMediaDiagnosticsEnabled } from './remote_log.js';
 import { formatClockDuration } from './utils/time.js';
+import { requestJson } from './api.js';
+import { activateFocusTrap, deactivateFocusTrap } from './utils/focus_trap.js';
+
+// 언어 팩 문구. 사전을 아직 못 읽었으면(키가 그대로 오면) 한국어 기본 문구를 쓴다.
+function feedbackText(key, fallback, vars = {}) {
+  const text = window.i18n?.t?.(key, vars);
+  if (text && text !== key) return text;
+  return String(fallback).replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
+}
+
+// 서버가 준 실패 응답을 오류에 실어 던진다. 알림은 무엇을 못 했는지, 서버가 준 까닭, 문의 번호를 보인다.
+// 네트워크·시간 초과(api.js가 던진 오류)는 그 번역된 안내를 까닭으로 쓴다. 그 밖의 예외 원문은 콘솔에만 둔다.
+function loadFailure(data) {
+  return Object.assign(new Error(String(data?.error || 'load failed')), { failure: data || {} });
+}
+
+function notifyLoadFailure(key, fallback, error) {
+  const failure = error?.failure || (error?.error_code ? error : null);
+  const reason = String((error?.failure ? failure.error : (error?.error_code ? error.message : '')) || '').trim();
+  const message = [feedbackText(key, fallback), reason].filter(Boolean).join(' ');
+  if (typeof window.showToast === 'function') window.showToast(message, 'error', { reference: String(failure?.error_id || '') });
+  else alert(message);
+}
 
 let audioInstance = null;
 let currentAudiobookData = null;
@@ -111,7 +134,13 @@ function updateMusicControls() {
   const repeatBtn = document.getElementById('btn-audio-repeat');
   if (repeatBtn) repeatBtn.dataset.repeat = musicRepeat;
   const repeatLabel = document.getElementById('audio-player-repeat-label');
-  if (repeatLabel) repeatLabel.textContent = musicRepeat === 'one' ? 'Repeat 1' : (musicRepeat === 'all' ? 'Repeat All' : 'Repeat');
+  if (repeatLabel) repeatLabel.textContent = repeatLabelText();
+}
+
+function repeatLabelText() {
+  if (musicRepeat === 'one') return feedbackText('audio_player.repeat_one', '한 곡 반복');
+  if (musicRepeat === 'all') return feedbackText('audio_player.repeat_all', '전체 반복');
+  return feedbackText('audio_player.repeat', '반복');
 }
 
 export function toggleMusicShuffle() {
@@ -149,6 +178,9 @@ function handleMusicTrackEnded() {
 }
 
 const lyricsPanel = createLyricsPanel({
+  emptyLabel: () => feedbackText('audio_player.lyrics_empty', '가사가 없습니다'),
+  loadingLabel: () => feedbackText('audio_player.lyrics_loading', '가사를 불러오는 중…'),
+  label: () => feedbackText('audio_player.lyrics', '가사'),
   onSeek: (time) => {
     if (!audioInstance || !Number.isFinite(time)) return;
     audioInstance.currentTime = time;
@@ -315,10 +347,8 @@ initMiniBarDrag();
 
 export async function openAudioPlayer(audiobookId, trackIdOrTitle = null, startTime = 0) {
   try {
-    const res = await fetch(`/api/media/detail?type=audiobook&representative_book_id=${audiobookId}`);
-    if (!res.ok) throw new Error('Audiobook detail fetch failed');
-    const data = await res.json();
-    if (!data.success || !data.meta) throw new Error('Invalid audiobook data');
+    const data = await requestJson(`/api/media/detail?type=audiobook&representative_book_id=${audiobookId}`);
+    if (!data?.success || !data.meta) throw loadFailure(data);
 
     currentAudiobookData = {
       meta: data.meta,
@@ -336,16 +366,36 @@ export async function openAudioPlayer(audiobookId, trackIdOrTitle = null, startT
     });
   } catch (err) {
     console.error('[AudioPlayer] Error opening audio player:', err);
-    if (typeof window.showToast === 'function') {
-      window.showToast('오디오북 정보를 불러오지 못했습니다.', 'error');
-    } else {
-      alert('오디오북 정보를 불러오지 못했습니다.');
-    }
+    notifyLoadFailure('detail.audiobook_load_failed', '오디오북 정보를 불러오지 못했습니다.', err);
   }
 }
 
+// 펼친 플레이어는 대화상자다(utils/focus_trap.js). 펼치면 초점이 안으로 오고 뒤 화면은 inert가 되며,
+// 접거나 닫으면 펼친 단추(상세의 재생 단추, 미니바의 표지 단추)로 초점이 돌아간다. Esc는 handleAudioPlayerEscape가 받는다.
 function setAudioPlayerViewMode(mode, options = {}) {
+  const modal = document.getElementById('audio-player-modal');
+  // 미니바가 숨으면 그 안의 초점이 body로 빠지므로, 바꾸기 전에 초점이 있던 곳을 알아 둔다.
+  const active = document.activeElement;
+  const opener = modal && active && active !== document.body && !modal.contains(active) ? active : undefined;
+  const leavingFull = currentAudioPlayerViewMode === 'full' && mode !== 'full';
+  // 플레이어를 접거나 닫으면 목차 서랍도 닫는다. 서랍 대화상자가 먼저 풀려야 플레이어의 초점 복귀가 맞다.
+  if (leavingFull) chapterDrawer.setChapterDrawerOpen(false, { moveFocus: false });
   miniPlayerUi.setViewMode(mode, options);
+  if (!modal) return;
+  if (currentAudioPlayerViewMode === 'full') {
+    activateFocusTrap(modal, { labelledBy: 'audio-player-title', onEscape: handleAudioPlayerEscape, returnFocus: opener });
+  } else {
+    deactivateFocusTrap(modal);
+  }
+}
+
+// Esc: 목차 서랍이 열려 있으면 서랍만 닫는다. 아니면 플레이어를 접는다(미니바를 쓸 수 없는 좁은 화면에서는 종료).
+function handleAudioPlayerEscape() {
+  if (chapterDrawer.isChapterDrawerOpen()) {
+    chapterDrawer.setChapterDrawerOpen(false);
+    return;
+  }
+  closeAudioPlayerModal();
 }
 
 export function applyAudioMiniPlayerMode(mode) {
@@ -356,8 +406,8 @@ export function applyAudioMiniPlayerMode(mode) {
 }
 
 function updatePlaybackToggleButtons(isPlaying) {
-  const playHtml = '<i class="fa-solid fa-play" style="margin-left: 4px;"></i>';
-  const pauseHtml = '<i class="fa-solid fa-pause"></i>';
+  const playHtml = '<i aria-hidden="true" class="fa-solid fa-play" style="margin-left: 4px;"></i>';
+  const pauseHtml = '<i aria-hidden="true" class="fa-solid fa-pause"></i>';
   const html = isPlaying ? pauseHtml : playHtml;
 
   const fullBtn = document.getElementById('btn-audio-play-toggle');
@@ -391,7 +441,7 @@ function setPlayButtonLoading(isLoading) {
   const fullBtn = document.getElementById('btn-audio-play-toggle');
   const miniBtn = document.getElementById('btn-audio-mini-play-toggle');
   if (isLoading) {
-    const spinnerHtml = '<i class="fa-solid fa-spinner fa-spin"></i>';
+    const spinnerHtml = '<i aria-hidden="true" class="fa-solid fa-spinner fa-spin"></i>';
     if (fullBtn) fullBtn.innerHTML = spinnerHtml;
     if (miniBtn) miniBtn.innerHTML = spinnerHtml;
   } else if (audioInstance) {
@@ -413,7 +463,6 @@ export function expandAudioPlayerModal() {
 export function openAudioPlayerModal(audioData, targetTrackId = null, startTime = 0, options = {}) {
   const modal = document.getElementById('audio-player-modal');
   if (!modal) return;
-  refreshDiagState();
 
   const requestedViewMode = options.viewMode || currentAudioPlayerViewMode || 'full';
   const isMiniTrackSwitch = (currentAudioPlayerViewMode === 'mini' && requestedViewMode === 'mini');
@@ -443,11 +492,13 @@ export function openAudioPlayerModal(audioData, targetTrackId = null, startTime 
   const coverPlaceholder = document.getElementById('audio-player-cover-placeholder');
   const backdrop = document.getElementById('audio-player-backdrop');
 
-  if (headerTitleEl) headerTitleEl.textContent = meta.series_name || '오디오북';
+  const defaultTitle = feedbackText('audio_player.default_title', '오디오북');
+  const chapterNumber = (number) => feedbackText('audio_player.chapter_number', 'CHAPTER {number}', { number });
+  if (headerTitleEl) headerTitleEl.textContent = meta.series_name || defaultTitle;
   if (headerAuthorEl) headerAuthorEl.textContent = meta.author || 'BookOasis';
-  if (titleEl) titleEl.textContent = meta.series_name || '오디오북';
-  if (authorEl) authorEl.textContent = `${meta.author || '저자 미상'}${meta.publisher ? ' · ' + meta.publisher : ''}`;
-  if (chapterBadgeEl) chapterBadgeEl.textContent = currentTrack ? (currentTrack.title || `CHAPTER ${currentTrack.track_number}`) : 'CHAPTER 1';
+  if (titleEl) titleEl.textContent = meta.series_name || defaultTitle;
+  if (authorEl) authorEl.textContent = `${meta.author || feedbackText('audio_player.unknown_author', '저자 미상')}${meta.publisher ? ' · ' + meta.publisher : ''}`;
+  if (chapterBadgeEl) chapterBadgeEl.textContent = currentTrack ? (currentTrack.title || chapterNumber(currentTrack.track_number)) : chapterNumber(1);
   if (isMusic) {
     // 음악: 크게 곡 제목, 아래에 아티스트 · 앨범, 배지는 곡 순번
     const artist = cleanArtist(currentTrack.artist) || cleanArtist(meta.author);
@@ -582,10 +633,10 @@ function initAudioEvents() {
   };
 
   audioInstance.onpause = () => {
+    stopDiagnosticHeartbeat();
     updatePlaybackToggleButtons(false);
     remoteLog('audio-pause', {
       hidden: document.visibilityState,
-      currentTime: audioInstance.currentTime,
       ended: audioInstance.ended,
       readyState: audioInstance.readyState,
       networkState: audioInstance.networkState
@@ -599,26 +650,28 @@ function initAudioEvents() {
   // stalled/suspend/waiting은 각각 다른 원인을 가리킨다: stalled=네트워크에서 데이터를
   // 못 받아옴, suspend=브라우저가 자체적으로 더 이상 데이터를 받아오지 않기로 결정함
   // (백그라운드 스로틀링의 전형적 신호), waiting=디코딩된 데이터가 부족해 재생이 멈춤.
-  audioInstance.onstalled = () => remoteLog('audio-stalled', { currentTime: audioInstance.currentTime, hidden: document.visibilityState });
-  audioInstance.onsuspend = () => remoteLog('audio-suspend', { currentTime: audioInstance.currentTime, hidden: document.visibilityState });
+  audioInstance.onstalled = () => remoteLog('audio-stalled', { hidden: document.visibilityState });
+  audioInstance.onsuspend = () => remoteLog('audio-suspend', { hidden: document.visibilityState });
   audioInstance.onwaiting = () => {
     setPlayButtonLoading(true);
-    remoteLog('audio-waiting', { currentTime: audioInstance.currentTime, hidden: document.visibilityState });
+    remoteLog('audio-waiting', { hidden: document.visibilityState });
   };
   audioInstance.onerror = () => {
+    stopDiagnosticHeartbeat();
     setPlayButtonLoading(false);
     remoteLog('audio-error', {
       code: audioInstance.error ? audioInstance.error.code : null,
-      message: audioInstance.error && audioInstance.error.message ? String(audioInstance.error.message).slice(0, 200) : null,
       hidden: document.visibilityState
     });
   };
   audioInstance.onplaying = () => {
+    syncDiagnosticHeartbeat();
     setPlayButtonLoading(false);
-    remoteLog('audio-playing', { currentTime: audioInstance.currentTime, hidden: document.visibilityState });
+    remoteLog('audio-playing', { hidden: document.visibilityState });
   };
 
   audioInstance.onended = () => {
+    stopDiagnosticHeartbeat();
     if (isMusicMode()) {
       handleMusicTrackEnded();
       updateMiniPlayerUi();
@@ -672,13 +725,13 @@ export function closeAudioPlayerModal() {
   if (audioInstance) {
     saveProgress(false);
   }
+  chapterDrawer.setChapterDrawerOpen(false, { moveFocus: false });
   setAudioPlayerViewMode('mini');
-  const drawer = document.getElementById('audio-chapter-drawer');
-  if (drawer) drawer.style.transform = 'translateY(100%)';
   updateMiniPlayerUi();
 }
 
 export function stopAndHideAudioPlayer() {
+  stopDiagnosticHeartbeat();
   if (document.fullscreenElement) {
     document.exitFullscreen().catch(() => {});
   }
@@ -696,13 +749,12 @@ export function stopAndHideAudioPlayer() {
     }, 120);
   }
 
-  const drawer = document.getElementById('audio-chapter-drawer');
-  if (drawer) drawer.style.transform = 'translateY(100%)';
+  chapterDrawer.setChapterDrawerOpen(false, { moveFocus: false });
   setAudioPlayerViewMode('hidden');
 }
 
 export function toggleAudioBookmark() {
-  const msg = '오디오북 북마크 기능은 준비 중입니다.';
+  const msg = feedbackText('audio_player.bookmark_unavailable', '오디오북 북마크 기능은 준비 중입니다.');
   if (typeof window.showToast === 'function') {
     window.showToast(msg, 'info');
   } else {
@@ -736,13 +788,13 @@ export function toggleAudioPlay(forcePlay = null) {
 
   if (shouldPlay) {
     audioInstance.play().then(() => {
-      if (btn) btn.innerHTML = '<i class="fa-solid fa-pause"></i>';
+      if (btn) btn.innerHTML = '<i aria-hidden="true" class="fa-solid fa-pause"></i>';
       updatePlaybackToggleButtons(true);
       updateMiniPlayerUi();
     }).catch(e => console.log('[AudioPlayer] Play blocked:', e));
   } else {
     audioInstance.pause();
-    if (btn) btn.innerHTML = '<i class="fa-solid fa-play" style="margin-left: 4px;"></i>';
+    if (btn) btn.innerHTML = '<i aria-hidden="true" class="fa-solid fa-play" style="margin-left: 4px;"></i>';
     updatePlaybackToggleButtons(false);
     updateMiniPlayerUi();
     // 저장은 onpause 핸들러에서 단일 경로로 처리한다.
@@ -847,18 +899,35 @@ export function cycleSleepTimer() {
     sleepTimerId = null;
   }
 
-  const label = document.getElementById('audio-sleep-label');
+  updateSleepLabel();
   if (sleepMinutes > 0) {
-    if (label) label.textContent = `${sleepMinutes}m`;
     sleepTimerId = setTimeout(() => {
       toggleAudioPlay(false);
       if (typeof window.showToast === 'function') {
-        window.showToast('취침 타이머가 만료되어 오디오 재생을 정지했습니다.', 'info');
+        window.showToast(feedbackText('detail.audio_sleep_timer_done', '취침 타이머가 끝나 재생을 멈췄습니다.'), 'info');
       }
     }, sleepMinutes * 60 * 1000);
-  } else {
-    if (label) label.textContent = 'Sleep';
   }
+}
+
+function updateSleepLabel() {
+  const label = document.getElementById('audio-sleep-label');
+  if (!label) return;
+  label.textContent = sleepMinutes > 0
+    ? feedbackText('audio_player.sleep_minutes', '{minutes}분', { minutes: sleepMinutes })
+    : feedbackText('audio_player.sleep', '취침');
+}
+
+// 반복·취침 라벨은 상태(한 곡·전체 반복, 남은 분)에 따라 글이 달라 data-i18n 대신 여기서 쓴다.
+// 사전이 준비됐을 때와 언어를 바꿨을 때 지금 상태로 다시 쓴다. 나머지 고정 이름은 템플릿의 data-i18n이 맡는다.
+function relabelAudioPlayer() {
+  const repeatLabel = document.getElementById('audio-player-repeat-label');
+  if (repeatLabel) repeatLabel.textContent = repeatLabelText();
+  updateSleepLabel();
+}
+if (typeof window !== 'undefined') {
+  document.addEventListener('i18nReady', relabelAudioPlayer);
+  window.addEventListener('bookoasis_language_changed', relabelAudioPlayer);
 }
 
 // 음악 모드는 진행(이어듣기/완료)을 저장하지 않는다
@@ -931,37 +1000,44 @@ function flushAudioProgressForLifecycle(useBeacon = false) {
 }
 
 initAudioLifecycleAndShortcuts({
+  getModalElement: () => document.getElementById('audio-player-modal'),
   isModalOpen: () => {
     const modal = document.getElementById('audio-player-modal');
     return !!(modal && modal.style.display === 'block');
   },
   isAudioActive: () => !!(audioInstance && !audioInstance.paused),
-  onEscape: () => closeAudioPlayerModal(),
+  onEscape: () => handleAudioPlayerEscape(),
   onTogglePlay: () => toggleAudioPlay(),
   onSkipBackward: () => audioPlayerSkip(-15),
   onSkipForward: () => audioPlayerSkip(15),
-  onPageHide: () => flushAudioProgressForLifecycle(true),
-  onBeforeUnload: () => flushAudioProgressForLifecycle(true),
+  onPageHide: () => {
+    stopDiagnosticHeartbeat();
+    flushAudioProgressForLifecycle(true);
+  },
+  onBeforeUnload: () => {
+    stopDiagnosticHeartbeat();
+    flushAudioProgressForLifecycle(true);
+  },
   onVisibilityHidden: () => {
+    syncDiagnosticHeartbeat();
     // 화면 잠금/탭 전환 시 진행도 즉시 저장
     flushAudioProgressForLifecycle(true);
     if (audioInstance) {
       remoteLog('visibility-hidden', {
         paused: audioInstance.paused,
-        currentTime: audioInstance.currentTime,
         readyState: audioInstance.readyState,
         networkState: audioInstance.networkState
       });
     }
   },
   onVisibilityVisible: () => {
+    stopDiagnosticHeartbeat();
     // iOS Safari는 화면 잠금 시 AudioContext를 강제 suspend 처리함.
     // 화면 복귀 시 명시적으로 resume하지 않으면 소리가 끊긴 채 유지됨.
     playbackEngine.ensureAudioContextResumed();
     if (audioInstance) {
       remoteLog('visibility-visible', {
         paused: audioInstance.paused,
-        currentTime: audioInstance.currentTime,
         readyState: audioInstance.readyState,
         networkState: audioInstance.networkState
       });
@@ -969,16 +1045,35 @@ initAudioLifecycleAndShortcuts({
   }
 });
 
-// 화면 잠금 중에는 콘솔을 볼 수 없으므로, 재생 중일 때 주기적으로 상태를 진단 로그로
-// 흘려보내 currentTime이 실제로 멈추는 시점/paused로 바뀌는 시점을 추적한다.
-// 진단 로그가 꺼져 있으면 원격 전송은 하지 않는다. 간격을 늘려 로그 용량도 제한한다.
-setInterval(() => {
-  if (document.visibilityState !== 'hidden') return;
-  if (!audioInstance) return;
-  remoteLog('lockscreen-heartbeat', {
-    paused: audioInstance.paused,
-    currentTime: audioInstance.currentTime,
-    readyState: audioInstance.readyState,
-    networkState: audioInstance.networkState
-  });
-}, 30000);
+let diagnosticHeartbeat = null;
+
+function stopDiagnosticHeartbeat() {
+  if (diagnosticHeartbeat !== null) clearInterval(diagnosticHeartbeat);
+  diagnosticHeartbeat = null;
+}
+
+function syncDiagnosticHeartbeat() {
+  if (!isMediaDiagnosticsEnabled() || !audioInstance || audioInstance.paused ||
+      audioInstance.ended || document.visibilityState !== 'hidden') {
+    stopDiagnosticHeartbeat();
+    return;
+  }
+  if (diagnosticHeartbeat !== null) return;
+  let previousTime = audioInstance.currentTime;
+  diagnosticHeartbeat = setInterval(() => {
+    if (!isMediaDiagnosticsEnabled() || audioInstance.paused || audioInstance.ended ||
+        document.visibilityState !== 'hidden') {
+      stopDiagnosticHeartbeat();
+      return;
+    }
+    const currentTime = audioInstance.currentTime;
+    remoteLog('lockscreen-heartbeat', {
+      advancing: currentTime > previousTime,
+      readyState: audioInstance.readyState,
+      networkState: audioInstance.networkState
+    });
+    previousTime = currentTime;
+  }, 5000);
+}
+
+window.addEventListener('bookoasis:media-diagnostics-change', syncDiagnosticHeartbeat);

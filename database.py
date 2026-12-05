@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import os
+from utils.media_types import MEDIA_DB_TYPES, validate_media_db_type
 import sqlite3
 import threading
 import queue
@@ -7,7 +8,9 @@ import sys
 import re
 import weakref
 import collections
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from pathlib import Path
+from time import monotonic
 
 # DB 파일이 저장될 경로 설정 (media_server/db/ 하위)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -19,6 +22,36 @@ DB_ADULT_PATH = os.path.join(DB_DIR, 'media_adult.db')
 DB_AUDIOBOOK_PATH = os.path.join(DB_DIR, 'media_audiobook.db')
 DB_VIDEO_PATH = os.path.join(DB_DIR, 'media_video.db')
 SQLITE_BUSY_TIMEOUT_MS = int(os.environ.get('SQLITE_BUSY_TIMEOUT_MS', '60000') or '60000')
+
+
+def is_sqlite_busy_error(error):
+    """Recognize lock errors on both Python 3.10 and versions exposing SQLite result codes."""
+    if not isinstance(error, sqlite3.OperationalError):
+        return False
+    code = getattr(error, 'sqlite_errorcode', None)
+    if code is not None:
+        # SQLite's primary result codes are the low byte of an extended code.
+        return (code & 0xff) in (5, 6)  # SQLITE_BUSY, SQLITE_LOCKED
+    reason = str(error).lower().partition(':')[0].partition(';')[0].strip()
+    return (reason in ('database is locked', 'database table is locked', 'database schema is locked')
+            or reason.startswith('database connection pool exhausted. timeout waiting for connection'))
+
+
+def is_unique_constraint_error(error):
+    """Recognize a duplicate key without classifying unrelated database failures."""
+    if isinstance(error, sqlite3.IntegrityError):
+        name = getattr(error, 'sqlite_errorname', None)
+        return name == 'SQLITE_CONSTRAINT_UNIQUE' or (
+            name is None and str(error).startswith('UNIQUE constraint failed:')
+        )
+    if is_mariadb_mode():
+        try:
+            from pymysql.err import IntegrityError
+        except ImportError:
+            return False
+        return isinstance(error, IntegrityError) and bool(error.args) and error.args[0] == 1062
+    return False
+
 
 # GC 안전망이 회수할 슬롯 대기열. GC 콜백(weakref.finalize)은 아무 스레드·아무 시점에나 돌 수 있어서, 그 스레드가
 # 이미 pool.lock을 쥐고 있으면(threading.Lock은 재진입 불가) 콜백 안에서 락을 잡는 순간 교착된다. 그래서 콜백은
@@ -240,7 +273,7 @@ class SQLiteConnectionPool:
             self.allocated = max(0, self.allocated - closed_count)
         print(f"[DB-Shutdown] 커넥션 {closed_count}개 정리 완료: {self.db_path}")
 
-_pools = {'general': None, 'adult': None, 'audiobook': None, 'video': None}
+_pools = dict.fromkeys(MEDIA_DB_TYPES)
 _pools_lock = threading.Lock()
 _shutdown_in_progress = False
 
@@ -253,6 +286,7 @@ def is_mariadb_mode():
 
 def get_db_path(db_type='general'):
     """db_type에 따른 데이터베이스 파일 경로(SQLite) 또는 MariaDB 식별자 문자열 반환"""
+    validate_media_db_type(db_type)
     # MariaDB 모드이면 파일 경로 대신 식별자 문자열 반환 (로그/큐 등에서 SQLite 경로 혼선 방지)
     if is_mariadb_mode():
         return f"{MARIADB_DB_PREFIX}{db_type}"
@@ -264,24 +298,31 @@ def get_db_path(db_type='general'):
         return DB_VIDEO_PATH
     return DB_GENERAL_PATH
 
+_DEFAULT_POOL_SIZE = 5
+_POOL_SIZE_REFRESH_SECONDS = 30
+_POOL_SIZE_RETRY_SECONDS = 5
 _cached_pool_size = None
 _pool_size_cache_lock = threading.Lock()
 
+
 def invalidate_pool_size_cache():
-    """DB 풀 크기 캐시를 무효화하여 다음 커넥션 요청 시 DB에서 다시 로드하도록 합니다."""
+    """Force the next checkout to read the committed setting."""
     global _cached_pool_size
     with _pool_size_cache_lock:
-        _cached_pool_size = None
+        if _cached_pool_size is not None:
+            mariadb, size, _ = _cached_pool_size
+            _cached_pool_size = (mariadb, size, 0.0)
+
 
 def shutdown_all_pools():
     """서버 종료 시 모든 DB 커넥션 풀을 안전하게 종료합니다. (WAL 체크포인트 포함)"""
     global _shutdown_in_progress
-    if _shutdown_in_progress:
-        return  # 중복 호출 방지
-    _shutdown_in_progress = True
-    
-    print("[DB-Shutdown] 모든 DB 커넥션 풀 종료 시작...")
     with _pools_lock:
+        if _shutdown_in_progress:
+            return
+        _shutdown_in_progress = True
+        print("[DB-Shutdown] 모든 DB 커넥션 풀 종료 시작...")
+        _drain_pending_reclaims()
         for db_type, pool in _pools.items():
             if pool is not None:
                 try:
@@ -296,37 +337,44 @@ def shutdown_all_pools():
                     print(f"[DB-Shutdown] {db_type} MariaDB 풀 종료 중 오류: {e}")
     print("[DB-Shutdown] 모든 DB 커넥션 풀 종료 완료.")
 
+def _read_pool_size(mariadb):
+    query = "SELECT `value` FROM settings WHERE `key` = 'DB_POOL_SIZE'"
+    if mariadb:
+        # A pool checkout depends on this setting, so use a short, unpooled read.
+        with closing(_create_raw_mariadb_connection('general', timeout_limit=2)) as conn, conn.cursor() as cursor:
+            cursor.execute(query)
+            row = cursor.fetchone()
+            return row['value'] if row is not None else None
+
+    path = Path(DB_GENERAL_PATH)
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=2.0)) as conn:
+        row = conn.execute(query).fetchone()
+        return row[0] if row is not None else None
+
+
 def _get_pool_size_raw():
     global _cached_pool_size
+    mariadb = is_mariadb_mode()
     with _pool_size_cache_lock:
-        if _cached_pool_size is not None:
-            return _cached_pool_size
+        size = _DEFAULT_POOL_SIZE
+        if _cached_pool_size is not None and _cached_pool_size[0] == mariadb:
+            _, size, refresh_after = _cached_pool_size
+            if monotonic() < refresh_after:
+                return size
 
-    db_path = DB_GENERAL_PATH
-    if not os.path.exists(db_path):
-        return 5
-    try:
-        conn = sqlite3.connect(db_path, timeout=5.0)
-        cursor = conn.cursor()
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='settings'")
-        if cursor.fetchone():
-            cursor.execute("SELECT `value` FROM settings WHERE `key` = 'DB_POOL_SIZE'")
-            row = cursor.fetchone()
-            if row:
-                conn.close()
-                val = int(row[0])
-                val = max(1, min(50, val))
-                with _pool_size_cache_lock:
-                    _cached_pool_size = val
-                return val
-        conn.close()
-    except Exception:
-        pass
-    
-    # 캐시 갱신 실패 혹은 기본값 반환 시에도 캐싱 처리하여 다음 연결 시 불필요한 반복 쿼리 방지
-    with _pool_size_cache_lock:
-        _cached_pool_size = 5
-    return 5
+        # The bounded refresh also reaches other workers that did not handle the settings write.
+        try:
+            raw_size = _read_pool_size(mariadb)
+            size = _DEFAULT_POOL_SIZE if raw_size is None else max(1, min(50, int(raw_size)))
+            interval = _POOL_SIZE_REFRESH_SECONDS
+        except Exception:
+            # Keep the previous limit if a database is starting up or temporarily slow.
+            interval = _POOL_SIZE_RETRY_SECONDS
+        _cached_pool_size = (mariadb, size, monotonic() + interval)
+        return size
+
 
 class DictRow(dict):
     """sqlite3.Row 호환 딕셔너리 서브클래스 (row['col'], row.get('col'), row[0] 인덱싱 지원)"""
@@ -506,6 +554,41 @@ class PooledMariaDBConnectionWrapper(MariadbConnectionWrapper):
             else:
                 super().close()
 
+class DatabasePoolTimeout(TimeoutError):
+    """The pool did not return a database connection before the caller's deadline."""
+
+
+def _create_raw_mariadb_connection(db_type, *, timeout_limit=None):
+    import pymysql
+    import pymysql.cursors
+    host = os.environ.get('MARIADB_HOST', '127.0.0.1')
+    port = int(os.environ.get('MARIADB_PORT', '3306') or '3306')
+    user = os.environ.get('MARIADB_USER', 'root')
+    password = os.environ.get('MARIADB_PASSWORD', '')
+    prefix = os.environ.get('MARIADB_DATABASE_PREFIX', 'media_')
+    dbname = f"{prefix}{db_type}"
+    connect_timeout = max(1, int(os.environ.get('MARIADB_CONNECT_TIMEOUT', '10') or '10'))
+    read_timeout = max(1, int(os.environ.get('MARIADB_READ_TIMEOUT', '90') or '90'))
+    write_timeout = max(1, int(os.environ.get('MARIADB_WRITE_TIMEOUT', '90') or '90'))
+    if timeout_limit is not None:
+        connect_timeout = min(connect_timeout, timeout_limit)
+        read_timeout = min(read_timeout, timeout_limit)
+        write_timeout = min(write_timeout, timeout_limit)
+    return pymysql.connect(
+        host=host,
+        port=port,
+        user=user,
+        password=password,
+        database=dbname,
+        charset='utf8mb4',
+        autocommit=False,
+        cursorclass=pymysql.cursors.DictCursor,
+        connect_timeout=connect_timeout,
+        read_timeout=read_timeout,
+        write_timeout=write_timeout
+    )
+
+
 class MariaDBConnectionPool:
     """MariaDB 스레드 세이프 커넥션 풀 (DB_POOL_SIZE 연동)"""
     def __init__(self, db_type, max_size=50):
@@ -515,31 +598,6 @@ class MariaDBConnectionPool:
         self.lock = threading.Lock()
         self.allocated = 0
 
-    def _create_raw_connection(self):
-        import pymysql
-        import pymysql.cursors
-        host = os.environ.get('MARIADB_HOST', '127.0.0.1')
-        port = int(os.environ.get('MARIADB_PORT', '3306') or '3306')
-        user = os.environ.get('MARIADB_USER', 'root')
-        password = os.environ.get('MARIADB_PASSWORD', '')
-        prefix = os.environ.get('MARIADB_DATABASE_PREFIX', 'media_')
-        dbname = f"{prefix}{self.db_type}"
-        connect_timeout = max(1, int(os.environ.get('MARIADB_CONNECT_TIMEOUT', '10') or '10'))
-        read_timeout = max(1, int(os.environ.get('MARIADB_READ_TIMEOUT', '90') or '90'))
-        write_timeout = max(1, int(os.environ.get('MARIADB_WRITE_TIMEOUT', '90') or '90'))
-        return pymysql.connect(
-            host=host,
-            port=port,
-            user=user,
-            password=password,
-            database=dbname,
-            charset='utf8mb4',
-            autocommit=False,
-            cursorclass=pymysql.cursors.DictCursor,
-            connect_timeout=connect_timeout,
-            read_timeout=read_timeout,
-            write_timeout=write_timeout
-        )
 
     def get_connection(self, wait_timeout=30.0):
         _drain_pending_reclaims()
@@ -556,7 +614,7 @@ class MariaDBConnectionPool:
 
         with self.lock:
             if self.allocated < self.max_size:
-                raw_conn = self._create_raw_connection()
+                raw_conn = _create_raw_mariadb_connection(self.db_type)
                 self.allocated += 1
                 return PooledMariaDBConnectionWrapper(raw_conn, self)
 
@@ -568,26 +626,32 @@ class MariaDBConnectionPool:
             except Exception:
                 with self.lock:
                     self.allocated = max(0, self.allocated - 1)
-                raw_conn = self._create_raw_connection()
+                raw_conn = _create_raw_mariadb_connection(self.db_type)
                 with self.lock:
                     self.allocated += 1
                 return PooledMariaDBConnectionWrapper(raw_conn, self)
         except queue.Empty:
-            raise TimeoutError(f"MariaDB 커넥션 풀 선점 시간 초과 ({wait_timeout}초)")
+            raise DatabasePoolTimeout(f"MariaDB 커넥션 풀 선점 시간 초과 ({wait_timeout}초)")
 
     def release(self, raw_conn):
         if raw_conn is None:
             return
         try:
-            raw_conn.rollback()
-            self.pool.put_nowait(raw_conn)
+            if not _shutdown_in_progress:
+                raw_conn.rollback()
+                with self.lock:
+                    if not _shutdown_in_progress:
+                        self.pool.put_nowait(raw_conn)
+                        return
         except Exception:
-            with self.lock:
-                self.allocated = max(0, self.allocated - 1)
-            try:
-                raw_conn.close()
-            except Exception:
-                pass
+            pass
+        # Shutdown may finish while a database operation is still unwinding.
+        with self.lock:
+            self.allocated = max(0, self.allocated - 1)
+        try:
+            raw_conn.close()
+        except Exception:
+            pass
 
     def resize(self, new_size):
         with self.lock:
@@ -637,24 +701,15 @@ class MariaDBConnectionPool:
                     break
             self.allocated = 0
 
-_mariadb_pools = {'general': None, 'adult': None, 'audiobook': None, 'video': None}
-
-VALID_DB_TYPES = ('general', 'adult', 'audiobook', 'video')
-
-
-class InvalidDbTypeError(ValueError):
-    """Raised when an API-supplied media database type is outside the supported set."""
-
-
-def _check_db_type(db_type):
-    if db_type not in VALID_DB_TYPES:
-        raise InvalidDbTypeError(f"unknown db_type: {str(db_type)[:40]!r}")
+_mariadb_pools = dict.fromkeys(MEDIA_DB_TYPES)
 
 def get_mariadb_connection(db_type='general'):
-    _check_db_type(db_type)
+    validate_media_db_type(db_type)
     pool_size = _get_pool_size_raw()
     global _mariadb_pools
     with _pools_lock:
+        if _shutdown_in_progress:
+            raise RuntimeError('Database connection pools are shutting down')
         pool = _mariadb_pools.get(db_type)
         if pool is None:
             pool = MariaDBConnectionPool(db_type, pool_size)
@@ -665,7 +720,6 @@ def get_mariadb_connection(db_type='general'):
 
 def get_connection(db_type='general', wait_timeout=30.0):
     """데이터베이스 연결 반환 (SQLite 커넥션 풀 또는 MariaDB 커넥션 풀 지원)"""
-    _check_db_type(db_type)
     engine = os.environ.get('DB_ENGINE', os.environ.get('DBMS', 'sqlite')).lower()
     if engine in ('mariadb', 'mysql'):
         return get_mariadb_connection(db_type)
@@ -698,6 +752,25 @@ def connection(db_type='general', wait_timeout=30.0):
     finally:
         conn.close()
 
+@contextmanager
+def account_read_connection(db_type='general'):
+    """Bound SQLite lock waits while reading login and account data."""
+    if is_mariadb_mode():
+        with connection(db_type) as conn:
+            yield conn
+        return
+    with connection(db_type, wait_timeout=2.0) as conn:
+        original = int(conn.execute('PRAGMA busy_timeout').fetchone()[0])
+        if original <= 2000:
+            yield conn
+            return
+        conn.execute('PRAGMA busy_timeout=2000')
+        try:
+            yield conn
+        finally:
+            conn.execute(f'PRAGMA busy_timeout={original}')
+
+
 def get_pool_stats(db_type='general'):
     """현재 커넥션 풀 상태 스냅샷을 반환합니다."""
     engine = os.environ.get('DB_ENGINE', os.environ.get('DBMS', 'sqlite')).lower()
@@ -721,15 +794,33 @@ def get_pool_stats(db_type='general'):
     stats['initialized'] = True
     return stats
 
-def init_databases():
+def init_databases(*, boot_receipt=None, require_all_databases=False):
     """4개 미디어 세션(general/adult/audiobook/video)의 테이블 스키마 초기화 (마이그레이션 레이어에 위임).
 
     실제 컬럼/인덱스 diff + 백필 로직은 services/db_migration_service.py의
     run_full_migration()에 있다 - 예전엔 이 파일에 커넥션 풀링과 함께 섞여 있었고,
     tools/db_schema_updater.py에도 MariaDB 전용으로 따로 구현돼 있어 새 컬럼을 추가할
     때마다 두 곳을 손으로 동기화해야 했다. 지금은 이 함수와 db_schema_updater.py
-    둘 다 run_full_migration() 하나만 호출한다."""
-    run_full_migration()
+    둘 다 run_full_migration() 하나만 호출한다.
+
+    유지보수 도구는 require_all_databases=True로 초기화 오류를 식별한다.
+    """
+    if boot_receipt:
+        from services.schema_startup import matches_boot_receipt
+
+        if matches_boot_receipt(boot_receipt):
+            print("[DB-Startup] Launcher migration verified for all four databases.")
+            return
+        print("[DB-Startup] Launcher result could not be verified. Checking the databases again.")
+    from services.schema_migration_lock import SchemaMigrationLockError, migration_lock
+
+    try:
+        with migration_lock():
+            run_full_migration(require_all_databases=require_all_databases)
+    except SchemaMigrationLockError as error:
+        if require_all_databases:
+            raise
+        print(f"[DB-Startup] Schema update deferred: {error}")
 
 
 # DB 튜닝 레이어 서비스 위임 (하위 호환성 유지)

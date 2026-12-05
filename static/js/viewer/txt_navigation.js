@@ -1,4 +1,5 @@
-import { getTxtPageScrollLeft, setTxtPageScrollLeft } from './txt_page_utils.js?rev=20260922-reader-session-v45';
+import { getTxtPageScrollLeft, setTxtPageScrollLeft } from './txt_page_utils.js';
+import { scrollBehavior } from '../utils/motion.js';
 
 export function prevTxtPageAction(ctx) {
   const scrollWrapper = ctx.getScrollWrapper();
@@ -75,7 +76,7 @@ export function prevTxtPageAction(ctx) {
       ctx.showBoundaryNotice?.('start');
     }
   } else {
-    scrollWrapper.scrollBy({ top: -scrollWrapper.clientHeight * 0.9, behavior: 'smooth' });
+    scrollWrapper.scrollBy({ top: -scrollWrapper.clientHeight * 0.9, behavior: scrollBehavior() });
     setTimeout(() => {
       ctx.logActiveViewportText();
       ctx.saveDetailPosition();
@@ -155,7 +156,7 @@ export function nextTxtPageAction(ctx) {
       ctx.handleNextEpisode();
     }
   } else {
-    scrollWrapper.scrollBy({ top: scrollWrapper.clientHeight * 0.9, behavior: 'smooth' });
+    scrollWrapper.scrollBy({ top: scrollWrapper.clientHeight * 0.9, behavior: scrollBehavior() });
     setTimeout(() => {
       ctx.logActiveViewportText();
       ctx.saveDetailPosition();

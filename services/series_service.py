@@ -11,8 +11,12 @@ from utils.cover_helper import get_cover_image_with_t, resolve_series_cover
 from repositories.series_repository import SeriesRepository
 from repositories import rated_series_page
 from services import series_read_filter
-from services.series_coverage import resolve_status_label
+from services.series_coverage import has_numbered_parts
 from utils.bounded_cache import BoundedCache
+
+class SelectionChanged(ValueError):
+    """A range endpoint disappeared between display and selection."""
+
 
 _CHOSEONG = [
     'ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ',
@@ -259,6 +263,10 @@ def _apply_series_reading_progress(db_type, entries, user_id):
 def _strip_series_entry_internal_fields(entries):
     for entry in entries:
         entry.pop('_source_series_name', None)
+        if 'anchor_dir' in entry:
+            # Readers use this label for card titles. Keep the full path through progress lookup.
+            directory = str(entry['anchor_dir'] or '').replace('\\', '/').rstrip('/')
+            entry['anchor_dir'] = directory.rsplit('/', 1)[-1]
     return entries
 
 
@@ -425,9 +433,12 @@ def _build_series_entries(db_type, rows, user_id=None):
         tags = next((b['tags'] for b in books if b['tags']), '')
         books_lv = next((b.get('books_lv') for b in books if b.get('books_lv')), '')
         publication_status = next((
-            b.get('publication_status') for b in books
-            if b.get('publication_status') not in (None, '')
+            b['publication_status'] for b in books if b.get('publication_status') not in (None, '')
         ), '')
+        publication_label = {'0': '연재', '1': '휴재', '2': '완결'}.get(str(publication_status).strip())
+        if publication_label is None and db_type in ('general', 'adult'):
+            if any(book.get('series_has_numbered_parts') for book in books) or has_numbered_parts(books):
+                publication_label = '연재'
         series_alias = next((b['series_alias'] for b in books if b.get('series_alias')), '')
         total_tracks = 0
         is_completed = 0
@@ -437,13 +448,8 @@ def _build_series_entries(db_type, rows, user_id=None):
         series_key = hashlib.md5(f"{lib_id}|{series_name}|{comp_dir}".encode('utf-8')).hexdigest()[:16]
 
         book_count = sum(int(b.get('series_book_count') or b.get('book_count') or 1) for b in books)
-        status_rows = books
-        if book_count > len(books):
-            # 대표 행만 읽는 요약 목록으로는 Count 전체 권의 보유 여부를 판정할 수 없다.
-            # 이때 Count로 완결을 추론하지 않고, 저장 상태·단편 표기·번호 정보만 사용한다.
-            status_rows = [dict(book, document_volume_count=None) for book in books]
 
-        entries.append({
+        entry = {
             'series_key': f"{lib_id}:{series_key}",
             'series_name': series_name,
             'series_alias': series_alias,
@@ -454,7 +460,8 @@ def _build_series_entries(db_type, rows, user_id=None):
             'book_count': book_count,
             'total_tracks': total_tracks,
             'is_completed': is_completed,
-            'cover_image': get_cover_image_with_t(final_cover, updated_at),
+            'cover_image': get_cover_image_with_t(final_cover, updated_at, kind=db_type,
+                book_id=(first_with_cover or representative).get('cover_book_id') or (first_with_cover or representative)['id']),
             'cover_align': cover_align,
             'is_favorite': any_favorite,
             'metadata_locked': any_locked,
@@ -469,14 +476,13 @@ def _build_series_entries(db_type, rows, user_id=None):
             'books_lv': books_lv,
             'content_rating_level': max((int(b['series_level']) if b.get('series_level') is not None else ContentRatingService.compute_effective_level(b.get('books_lv'), b.get('genre'), b.get('tags'), adult_keywords) for b in books), default=0) if db_type in ('general', 'adult') else 0,
             'publication_status': publication_status,
-            'publication_status_label': (
-                resolve_status_label(status_rows, publication_status, book_count=book_count)
-                if db_type in ('general', 'adult')
-                else {'0': '연재', '1': '휴재', '2': '완결'}.get(str(publication_status), '알 수 없음')
-            ),
-            'anchor_dir': (str(comp_dir or '').replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]),
+            'publication_status_label': publication_label or '알 수 없음',
+            'anchor_dir': comp_dir,
             '_source_series_name': representative.get('series_name') or '',
-        })
+        }
+        if representative.get('epub_count') is not None:
+            entry['epub_count'] = int(representative['epub_count'])
+        entries.append(entry)
 
     if user_id is not None:
         entries = _apply_series_reading_progress(db_type, entries, user_id)
@@ -628,7 +634,8 @@ def _build_author_entries(db_type, rows):
             'file_format': representative.get('file_format') or '',
             'author': display_author,
             'book_count': book_count,
-            'cover_image': get_cover_image_with_t(cover_image, updated_at),
+            'cover_image': get_cover_image_with_t(cover_image, updated_at, kind=db_type,
+                book_id=(first_with_cover or representative).get('cover_book_id') or (first_with_cover or representative)['id']),
             'is_favorite': any_favorite,
             'metadata_locked': any_locked,
             'latest_added': latest_added,
@@ -642,6 +649,11 @@ def _build_author_entries(db_type, rows):
         })
 
     return entries
+
+
+def normalize_title_sort(sort):
+    """Allow the published title aliases to use the same SQL, jump and filter order."""
+    return {'title_asc': 'asc', 'title_desc': 'desc'}.get(sort, sort)
 
 
 def _sort_entries(entries, sort='asc', db_type=None):
@@ -729,6 +741,13 @@ def _books_cache_epoch_settings_key(db_type):
     return f'BOOKS_CACHE_EPOCH_{db_type}'
 
 
+def read_durable_books_cache_epoch(db_type):
+    # Read the saved generation even after Redis reconnects with an older value.
+    from repositories.settings_repository import SettingsRepository
+
+    return SettingsRepository.get_value(_books_cache_epoch_settings_key(db_type)) or ''
+
+
 def _read_shared_books_cache_epoch(db_type):
     """Redis가 있으면 Redis에서, 없으면 항상 단일 general DB로 고정되는 settings
     테이블(SettingsRepository 참고)에서 공유 epoch 값을 읽는다."""
@@ -740,8 +759,7 @@ def _read_shared_books_cache_epoch(db_type):
     except Exception:
         pass
     try:
-        from services.settings_service import SettingsService
-        return SettingsService.get(_books_cache_epoch_settings_key(db_type), '') or ''
+        return read_durable_books_cache_epoch(db_type)
     except Exception:
         return ''
 
@@ -791,6 +809,30 @@ def _sync_local_books_cache_with_shared_epoch(db_type):
 
 
 class SeriesService:
+    @staticmethod
+    def annotate_epub_counts(db_type, entries, account):
+        """Fill edition counts on cards whose legacy query only returned filtered volumes."""
+        if db_type not in ('general', 'adult'):
+            return entries
+        ids = list(dict.fromkeys(
+            entry['representative_book_id'] for entry in entries
+            if not entry.get('is_author_group') and 'epub_count' not in entry
+            and entry.get('representative_book_id')
+        ))
+        if not ids:
+            return entries
+        from repositories.book_card_info import visible_card_epub_counts
+        try:
+            counts = visible_card_epub_counts(db_type, account, ids)
+        except Exception as error:
+            # This optional hint must not hide the list during a DB transition.
+            print(f'[SeriesService] EPUB count lookup skipped: {type(error).__name__}')
+            return entries
+        return [dict(entry, epub_count=counts[entry['representative_book_id']])
+                if 'epub_count' not in entry and not entry.get('is_author_group')
+                and entry.get('representative_book_id') in counts else entry
+                for entry in entries]
+
     @staticmethod
     def annotate_recent_additions(db_type, entries):
         """Annotate a visible page without modifying cached list entries."""
@@ -844,10 +886,6 @@ class SeriesService:
             redis_delete_pattern('cache:series_totals:*')
         except Exception:
             pass
-        try:
-            rated_series_page.invalidate_library_totals_cache(db_type)
-        except Exception:
-            pass
         if db_type:
             _bump_shared_books_cache_epoch(db_type)
 
@@ -856,6 +894,7 @@ class SeriesService:
     def get_books_list(db_type, library_id, page, limit, search_query, sort='asc', genre_filters=None, tag_filters=None, user_id=None, role=None, group_by=None, author_key=None, include_has_metadata=False, return_has_more=False, content_rating_max=None, _refresh_index=False, _totals_only=False, read_filter=''):
         import time
         t0 = time.perf_counter()
+        sort = normalize_title_sort(sort)
         _sync_local_books_cache_with_shared_epoch(db_type)
         index_generation = _INDEX_GENERATION
         library_id = _normalize_library_id(library_id)
@@ -1069,7 +1108,7 @@ class SeriesService:
         normalized_tags = [str(v).strip() for v in (tag_filters or []) if str(v).strip()]
         content_rating_max = _normalize_content_rating_max(content_rating_max)
         rating_filter_active = _content_rating_filter_active(db_type, content_rating_max)
-        sort_key = (sort or 'asc').lower()
+        sort_key = normalize_title_sort((sort or 'asc').lower())
         if sort_key not in ('asc', 'desc', 'date_asc', 'date_desc', 'score_desc', 'rating_desc', 'rating_asc'):
             sort_key = 'asc'
 
@@ -1083,7 +1122,7 @@ class SeriesService:
                     position = next((i for i, row in enumerate(rows) if str(row['id']) == str(anchor['id'])
                                      and str(row['library_id']) == str(anchor['libraryId'])), None)
                     if position is None:
-                        raise ValueError('선택한 작품이 현재 목록에서 변경되었습니다. 다시 선택해 주세요.')
+                        raise SelectionChanged('선택한 작품이 현재 목록에서 변경되었습니다. 다시 선택해 주세요.')
                     positions.append(position)
                 first, last = sorted(positions)
                 return {'targets': [dict(id=r['id'], libraryId=r['library_id'], title=r['title_alias'] or r['title'],
@@ -1200,7 +1239,7 @@ class SeriesService:
                                  if str(item['id']) == str(anchor['id'])
                                  and str(item['libraryId']) == str(anchor['libraryId'])), None)
                 if position is None:
-                    raise ValueError('선택한 작품이 현재 목록에서 변경되었습니다. 다시 선택해 주세요.')
+                    raise SelectionChanged('선택한 작품이 현재 목록에서 변경되었습니다. 다시 선택해 주세요.')
                 positions.append(position)
             first, last = sorted(positions)
             return {'targets': targets[first:last + 1]}
@@ -1338,16 +1377,11 @@ class SeriesService:
         return totals
 
     @staticmethod
-    def get_library_totals_bulk(db_type, user_id=None, content_rating_max=None, library_ids=None):
-        """사이드바에 표시할 라이브러리별 개수. 등급 제한 사용자는 노출 가능한 작품만 집계한다."""
+    def get_library_totals_bulk(db_type):
+        """사이드바에 모든 라이브러리의 시리즈 수/도서 권수 뱃지를 한 번에 채우기 위한
+        일괄 조회 - 라이브러리마다 개별 요청을 보내면 사이드바 로드 시 왕복이 카테고리
+        수만큼 쌓여 느려지므로, 리포지토리에서 GROUP BY로 한 번에 가져온다."""
         try:
-            if db_type in ('general', 'adult') and content_rating_max is not None:
-                max_level = _normalize_content_rating_max(content_rating_max)
-                from services.content_rating_service import LEVEL_PORN
-                if max_level is not None and max_level < LEVEL_PORN:
-                    from repositories import rated_series_page
-                    return rated_series_page.fetch_library_totals_bulk(
-                        db_type, user_id, max_level, library_ids)
             return SeriesRepository.fetch_library_totals_bulk(db_type)
         except Exception:
             return {}

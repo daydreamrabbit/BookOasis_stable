@@ -3,6 +3,8 @@
 // transparent canvas and stored as normalized vector data.
 import { state } from '../state.js';
 import { getStroke } from '../../lib/perfect-freehand/index.mjs';
+import { vt, onViewerLanguageChange } from './viewer_i18n.js';
+import { isEditableElement, keyEventOrigin } from '../utils/key_target.js';
 
 const IMAGE_FORMATS = new Set(['zip', 'cbz', 'imgdir']);
 const DEFAULT_COLOR = '#000000';
@@ -47,9 +49,9 @@ function setButtonText(active) {
   const button = byId('btn-viewer-drawing');
   if (!button) return;
   const label = button.querySelector('span');
-  if (label) label.textContent = active ? '그리기 종료' : '그리기';
-  button.title = active ? '그리기 모드 종료' : '그리기';
-  button.setAttribute('aria-label', active ? '그리기 모드 종료' : '그리기 모드');
+  if (label) label.textContent = active ? vt('viewer.drawing.end', '그리기 종료') : vt('viewer.drawing.draw', '그리기');
+  button.title = active ? vt('viewer.drawing.end_mode', '그리기 모드 종료') : vt('viewer.drawing.draw', '그리기');
+  button.setAttribute('aria-label', active ? vt('viewer.drawing.end_mode', '그리기 모드 종료') : vt('viewer.drawing.mode', '그리기 모드'));
   button.setAttribute('aria-pressed', String(active));
   button.classList.toggle('is-active', active);
 }
@@ -61,7 +63,7 @@ function setToolbarCollapsed(collapsed) {
   toolbar.dataset.collapsed = collapsed ? '1' : '0';
   const handle = byId('drawing-toolbar-handle');
   if (handle) {
-    handle.title = collapsed ? '그리기 도구 표시' : '그리기 도구 숨기기';
+    handle.title = collapsed ? vt('viewer.drawing.show_tools', '그리기 도구 표시') : vt('viewer.drawing.hide_tools', '그리기 도구 숨기기');
     const icon = handle.querySelector('i');
     if (icon) icon.className = collapsed ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down';
   }
@@ -73,7 +75,14 @@ function setEraser(active) {
   if (!button) return;
   button.classList.toggle('is-active', drawingSettings.eraser);
   button.setAttribute('aria-pressed', String(drawingSettings.eraser));
-  button.title = drawingSettings.eraser ? '지우개 모드 해제' : '지우개 모드';
+  button.title = drawingSettings.eraser ? vt('viewer.drawing.eraser_off', '지우개 모드 해제') : vt('viewer.drawing.eraser_mode', '지우개 모드');
+}
+
+// 버튼 이름·제목은 상태와 화면 언어를 함께 따른다. 책을 열 때와 언어를 바꿀 때 다시 쓴다.
+function syncDrawingLabels() {
+  setButtonText(drawingMode);
+  setToolbarCollapsed(byId('drawing-toolbar')?.classList.contains('is-collapsed'));
+  setEraser(drawingSettings.eraser);
 }
 
 function syncUndoButton() {
@@ -459,7 +468,9 @@ function bindToolbar() {
       exitDrawingMode();
       return;
     }
-    if (event.target?.matches?.('input, select, textarea, button')) return;
+    // 입력칸과 버튼의 Ctrl+Z는 그 요소의 것이다. Shadow DOM 안의 칸도 실제로 키를 받은 요소로 본다.
+    const origin = keyEventOrigin(event);
+    if (origin?.matches?.('input, select, textarea, button') || isEditableElement(origin)) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
       event.preventDefault();
       undoCurrentSurface();
@@ -480,7 +491,7 @@ async function enterDrawingMode() {
     syncSurfaces();
     ensureVisibleScrollSurfaces();
   } catch (error) {
-    showDrawingToast(error.message || '그림 데이터를 불러오지 못했습니다.');
+    showDrawingToast(error.message || vt('viewer.drawing.load_failed', '그림 데이터를 불러오지 못했습니다.'));
   } finally {
     if (button) button.disabled = false;
   }
@@ -514,6 +525,7 @@ function onBookOpened(event) {
     button.style.display = '';
     button.disabled = false;
   }
+  syncDrawingLabels();
   requestAnimationFrame(syncSurfaces);
 }
 
@@ -527,6 +539,8 @@ function init() {
   window.toggleDrawingMode = () => (drawingMode ? exitDrawingMode() : enterDrawingMode());
   document.addEventListener('viewer-book-opened', onBookOpened);
   document.addEventListener('viewer-closed', onViewerClosed);
+  syncDrawingLabels();
+  onViewerLanguageChange(syncDrawingLabels);
   const wrapper = document.querySelector('#comic-viewer-container .comic-image-wrapper');
   if (wrapper) {
     mutationObserver = new MutationObserver(() => requestAnimationFrame(syncSurfaces));

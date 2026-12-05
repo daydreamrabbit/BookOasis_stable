@@ -20,6 +20,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 
 from flask import g, request, session
+from utils.request_reference import request_reference
 
 _LOG_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'logs', 'request_debug.log')
 
@@ -91,7 +92,7 @@ def safe_query(args):
     return '&'.join(parts)
 
 
-def format_line(kind, wall_ms, cpu_ms, inflight, method, rule, path, status, user_id, query):
+def format_line(kind, wall_ms, cpu_ms, inflight, method, rule, path, status, user_id, query, reference):
     """요약 도구가 다시 읽는 형식(탭 구분 key=value). 바꾸면 services/request_debug_summary.py도 같이 바꾼다."""
     return '\t'.join([
         time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -105,6 +106,7 @@ def format_line(kind, wall_ms, cpu_ms, inflight, method, rule, path, status, use
         f"path={_log_value(path)}",
         f"user={_log_value(user_id, 60)}",
         f"q={_log_value(query, 800)}",
+        f"request_id={reference}",
     ])
 
 
@@ -164,7 +166,8 @@ def init_app(app, environ=None):
             rule = request.url_rule.rule if request.url_rule is not None else '-'
             user_id = session.get('user_id', '-') if session else '-'
             _get_logger().info(format_line(kind, wall_ms, cpu_ms, g._rdl_inflight, request.method, rule,
-                                           request.path, status, user_id, safe_query(request.args)))
+                                           request.path, status, user_id, safe_query(request.args),
+                                           request_reference()))
         except Exception:
             pass  # 진단 훅이 응답에 영향을 주면 안 된다
 

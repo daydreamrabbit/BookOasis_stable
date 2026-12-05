@@ -15,6 +15,7 @@ from api.routes.library_routes import library_bp
 from api.routes.scan_routes import scan_bp
 from api.routes.browse_routes import browse_bp
 from api.routes.settings_routes import settings_bp
+from api.routes.media_settings_operations import metadata_operations_bp
 from api.routes.report_routes import report_bp
 from api.routes.system_routes import system_bp
 from api.routes.permission_routes import permission_bp
@@ -31,6 +32,7 @@ admin_bp.register_blueprint(library_bp)
 admin_bp.register_blueprint(scan_bp)
 admin_bp.register_blueprint(browse_bp)
 admin_bp.register_blueprint(settings_bp)
+admin_bp.register_blueprint(metadata_operations_bp)
 admin_bp.register_blueprint(report_bp)
 admin_bp.register_blueprint(system_bp)
 admin_bp.register_blueprint(permission_bp)

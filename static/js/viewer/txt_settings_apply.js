@@ -1,6 +1,6 @@
 import { VIEWER_FONTS } from '../viewer_settings.js';
 import { applyMobileTextInsets } from './text_mobile_insets.js';
-import { getTxtPageScrollLeft, setTxtPageScrollLeft } from './txt_page_utils.js?rev=20260922-reader-session-v45';
+import { getTxtPageScrollLeft, setTxtPageScrollLeft } from './txt_page_utils.js';
 
 // 내장 폰트 로드 실패 시(파일 누락/네트워크 오류) 되돌아갈 시스템 폰트 체인
 const BUILTIN_FONT_FALLBACKS = {
@@ -54,6 +54,7 @@ export function applyTxtSettingsCore(ctx) {
     applyFontFamily,
   } = ctx;
 
+  const savedBookId = getActiveBookId();
   const savedChunkIdx = getCurrentChunkIdx();
   const previousMode = options.previousMode || (scrollWrapper.classList.contains('scroll-mode-page') ? 'page' : 'scroll');
   const { theme, fontSize, fontFamily, scrollMode, lineHeight } = getViewerSettings();
@@ -226,7 +227,7 @@ export function applyTxtSettingsCore(ctx) {
       try {
         const pos = JSON.parse(savedPosStr);
         if (pos && pos.chunkIdx === getCurrentChunkIdx()) {
-          showRestoreLoadingToast('위치 복원 중...');
+          showRestoreLoadingToast(window.i18n?.t?.('viewer.chrome.restoring_position', '위치 복원 중...') || '위치 복원 중...');
           const timerId = setTimeout(() => {
             if (scrollMode === 'scroll') {
               scrollWrapper.scrollTop = pos.scrollTop;
@@ -338,6 +339,11 @@ export function applyTxtSettingsCore(ctx) {
     // 무거운 DOM 재배치를 시작한다.
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
+        // A saved chapter may finish loading while a previous layout waits for its frames.
+        if (getActiveBookId() !== savedBookId || getCurrentChunkIdx() !== savedChunkIdx) {
+          if (container) container.style.pointerEvents = '';
+          return;
+        }
         runApply();
       });
     });

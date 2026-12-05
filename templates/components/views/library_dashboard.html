@@ -11,11 +11,11 @@
 {% macro core_recent_slot(hidden=False) %}
 <div class="dashboard-section home-widget-slot home-widget-slot--full" id="home-widget-core.recent" data-widget-id="core.recent"{% if hidden %} style="display:none;"{% endif %}>
     <div class="section-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.6rem;">
-        <h3 class="section-title" style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;"><i class="fa-solid fa-clock-rotate-left" style="color: var(--app-accent); margin-right: 0.5rem;"></i> <span id="dashboard-recent-title" data-i18n="dashboard.recent_title">최근 읽은 도서</span><span id="dashboard-recent-title-suffix" style="margin-left: 0.35rem; font-size: 0.82em; font-weight: 500; color: var(--app-text-muted);">(시리즈기준)</span></h3>
+        <h3 class="section-title" style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;"><i aria-hidden="true" class="fa-solid fa-clock-rotate-left" style="color: var(--app-accent); margin-right: 0.5rem;"></i> <span id="dashboard-recent-title" data-i18n="dashboard.recent_title">최근 읽은 도서</span><span id="dashboard-recent-title-suffix" data-i18n="dashboard.recent_title_suffix" style="margin-left: 0.35rem; font-size: 0.82em; font-weight: 500; color: var(--app-text-secondary);">(시리즈기준)</span></h3>
         <div class="section-nav-btns" style="display: flex; gap: 0.5rem; align-items: center;">
-            <button data-scroll-row-nav="dashboard-history-row" data-dir="left" class="btn-nav-arrow" data-i18n-title="common.prev" title="이전"><i class="fa-solid fa-chevron-left"></i></button>
-            <button data-scroll-row-nav="dashboard-history-row" data-dir="right" class="btn-nav-arrow" data-i18n-title="common.next" title="다음"><i class="fa-solid fa-chevron-right"></i></button>
-            <button type="button" class="home-widget-remove-btn" data-remove-widget-id="core.recent" title="홈 화면에서 위젯 제거"><i class="fa-solid fa-xmark"></i></button>
+            <button data-scroll-row-nav="dashboard-history-row" data-dir="left" class="btn-nav-arrow" data-i18n-title="common.prev" title="이전"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+            <button data-scroll-row-nav="dashboard-history-row" data-dir="right" class="btn-nav-arrow" data-i18n-title="common.next" title="다음"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+            <button type="button" class="home-widget-remove-btn" data-remove-widget-id="core.recent" title="홈 화면에서 위젯 제거" data-i18n-title="dashboard.widget_remove"><i class="fa-solid fa-xmark" aria-hidden="true"></i><span class="sr-only" data-i18n="dashboard.widget_remove">홈 화면에서 위젯 제거</span></button>
         </div>
     </div>
     <div class="dashboard-row-container" id="dashboard-history-row">
@@ -27,11 +27,11 @@
 {% macro core_new_slot(hidden=False) %}
 <div class="dashboard-section home-widget-slot home-widget-slot--full" id="home-widget-core.new" data-widget-id="core.new"{% if hidden %} style="display:none;"{% endif %}>
     <div class="section-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.6rem;">
-        <h3 class="section-title" style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;"><i class="fa-solid fa-square-plus" style="color: var(--app-accent); margin-right: 0.5rem;"></i> <span id="dashboard-new-title" data-i18n="dashboard.new_books_title">신규 추가 도서</span></h3>
+        <h3 class="section-title" style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;"><i aria-hidden="true" class="fa-solid fa-square-plus" style="color: var(--app-accent); margin-right: 0.5rem;"></i> <span id="dashboard-new-title" data-i18n="dashboard.new_books_title">신규 추가 도서</span></h3>
         <div class="section-nav-btns" style="display: flex; gap: 0.5rem; align-items: center;">
-            <button data-scroll-row-nav="dashboard-new-row" data-dir="left" class="btn-nav-arrow" data-i18n-title="common.prev" title="이전"><i class="fa-solid fa-chevron-left"></i></button>
-            <button data-scroll-row-nav="dashboard-new-row" data-dir="right" class="btn-nav-arrow" data-i18n-title="common.next" title="다음"><i class="fa-solid fa-chevron-right"></i></button>
-            <button type="button" class="home-widget-remove-btn" data-remove-widget-id="core.new" title="홈 화면에서 위젯 제거"><i class="fa-solid fa-xmark"></i></button>
+            <button data-scroll-row-nav="dashboard-new-row" data-dir="left" class="btn-nav-arrow" data-i18n-title="common.prev" title="이전"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+            <button data-scroll-row-nav="dashboard-new-row" data-dir="right" class="btn-nav-arrow" data-i18n-title="common.next" title="다음"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+            <button type="button" class="home-widget-remove-btn" data-remove-widget-id="core.new" title="홈 화면에서 위젯 제거" data-i18n-title="dashboard.widget_remove"><i class="fa-solid fa-xmark" aria-hidden="true"></i><span class="sr-only" data-i18n="dashboard.widget_remove">홈 화면에서 위젯 제거</span></button>
         </div>
     </div>
     <div class="dashboard-row-container" id="dashboard-new-row">
@@ -55,13 +55,13 @@
 {%- endif -%}
 <div class="plugin-card home-widget-slot{{ layout_class }}" id="home-widget-{{ w.id }}" data-widget-id="{{ w.id }}" data-widget-kind="plugin" data-plugin-id="{{ w.plugin_id }}" data-limit="{{ w.limit }}"{% if w.hidden %} style="display:none;"{% endif %}>
     <h4 class="plugin-card-header">
-        <span class="plugin-card-header-title"><i class="{{ w.icon or 'fa-solid fa-puzzle-piece' }}"></i><span class="plugin-card-header-title-text">{{ w.title }}</span></span>
-        <span class="plugin-card-provider">제공: {{ w.provider or w.title }}</span>
-        <button type="button" class="home-widget-remove-btn" data-remove-widget-id="{{ w.id }}" title="홈 화면에서 위젯 제거"><i class="fa-solid fa-xmark"></i></button>
+        <span class="plugin-card-header-title"><i aria-hidden="true" class="{{ w.icon or 'fa-solid fa-puzzle-piece' }}"></i><span class="plugin-card-header-title-text">{{ w.title }}</span></span>
+        <span class="plugin-card-provider"><span data-i18n="dashboard.widget_provider_label">제공:</span> {{ w.provider or w.title }}</span>
+        <button type="button" class="home-widget-remove-btn" data-remove-widget-id="{{ w.id }}" title="홈 화면에서 위젯 제거" data-i18n-title="dashboard.widget_remove"><i class="fa-solid fa-xmark" aria-hidden="true"></i><span class="sr-only" data-i18n="dashboard.widget_remove">홈 화면에서 위젯 제거</span></button>
     </h4>
     {% if w.subtitle %}<div class="plugin-widget-subtitle">{{ w.subtitle }}</div>{% endif %}
     <div id="home-widget-content-{{ w.id }}" class="plugin-widget-body">
-        <div class="loading-spinner loading-spinner--widget"><i class="fa-solid fa-circle-notch fa-spin"></i> 위젯 데이터를 불러오는 중...</div>
+        <div class="loading-spinner loading-spinner--widget"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> <span data-i18n="dashboard.widget_loading">위젯 데이터를 불러오는 중...</span></div>
         {% if w.initial_data and w.id in home_widget_initial_data %}
         <script type="application/json" class="home-widget-initial-data">{{ home_widget_initial_data[w.id]|tojson }}</script>
         {% endif %}
@@ -74,10 +74,10 @@
     <!-- -1. 플러그인 로드 상태 알림 패널 (관리자 전용, 기본 숨김 – JS가 role 확인 후 데이터 채워서 노출) -->
     <div id="plugin-health-panel" class="plugin-health-panel" style="display: none;">
         <div class="plugin-health-panel-summary">
-            <i class="fa-solid fa-puzzle-piece plugin-health-panel-icon"></i>
+            <i aria-hidden="true" class="fa-solid fa-puzzle-piece plugin-health-panel-icon"></i>
             <span id="plugin-health-panel-summary-text"></span>
             <button type="button" id="plugin-health-panel-toggle" class="plugin-health-panel-toggle" style="display: none;" data-i18n="dashboard.plugin_health_details_toggle">자세히 보기</button>
-            <button type="button" id="plugin-health-panel-dismiss" class="plugin-health-panel-dismiss" title="닫기" data-i18n-title="dashboard.plugin_health_dismiss"><i class="fa-solid fa-xmark"></i></button>
+            <button type="button" id="plugin-health-panel-dismiss" class="plugin-health-panel-dismiss" title="닫기" data-i18n-title="dashboard.plugin_health_dismiss"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
         </div>
         <div id="plugin-health-panel-details" class="plugin-health-panel-details" style="display: none;"></div>
     </div>
@@ -115,8 +115,8 @@
          home-widget-stack--plugin-mode 클래스에 연동된 CSS 인접 형제 선택자로만 제어한다
          (JS가 모드 전환 시 그 클래스만 토글하면 이 바도 자동으로 같이 보이고/숨는다). -->
     <div id="home-widget-lock-bar" class="home-widget-lock-bar">
-        <button type="button" id="home-widget-lock-toggle" class="home-widget-lock-toggle" data-locked="1" title="위젯 배치 잠금/해제">
-            <i class="fa-solid fa-lock"></i> <span>배치 잠금</span>
+        <button type="button" id="home-widget-lock-toggle" class="home-widget-lock-toggle" data-locked="1" title="위젯 배치 잠금/해제" data-i18n-title="dashboard.widget_lock_toggle">
+            <i class="fa-solid fa-lock" aria-hidden="true"></i> <span data-i18n="settings.plugin_desk_lock">배치 잠금</span>
         </button>
     </div>
 
@@ -125,17 +125,17 @@
          dashboard.js의 renderHomeWidgetCatalog()가 /api/media/home-layout 결과로 다시 그린다. -->
     <div id="home-widget-catalog" class="home-widget-catalog"{% if not home_layout.catalog %} style="display: none;"{% else %} style="display: flex;"{% endif %}>
 {% if home_layout.catalog %}
-        <span class="home-widget-catalog-label"><i class="fa-solid fa-plus"></i> 위젯 추가:</span>
+        <span class="home-widget-catalog-label"><i class="fa-solid fa-plus" aria-hidden="true"></i> <span data-i18n="dashboard.widget_add_label">위젯 추가:</span></span>
 {% for c in home_layout.catalog %}
         <button type="button" class="home-widget-catalog-btn" data-add-widget-id="{{ c.id }}">
-            <i class="{{ c.icon or 'fa-solid fa-puzzle-piece' }}"></i> {{ c.title }}
+            <i aria-hidden="true" class="{{ c.icon or 'fa-solid fa-puzzle-piece' }}"></i> {{ c.title }}
         </button>
 {% endfor %}
 {% endif %}
     </div>
 
     <div style="display: flex; justify-content: flex-end; margin-top: 0.5rem; padding-bottom: 0;">
-        <span style="font-size: 0.68rem; color: var(--boe-copyright-whisper-a17f3c9); letter-spacing: 0.04em; opacity: 0.9; user-select: none;">
+        <span style="font-size: 0.75rem; color: var(--app-text-secondary); letter-spacing: 0.04em; user-select: none;">
             Copyright 2026 BookOasis Engine. All rights reserved.
         </span>
     </div>

@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
+import json
 import os
 import sys
 import gc
 import time
 import argparse
+import signal
 from PIL import Image
 
 MEDIA_SERVER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -461,10 +463,23 @@ def _update_scanned_document_metadata(cursor, book_id, metadata):
     return cursor.rowcount > 0
 
 
+def _request_document_shutdown(_signum, _frame):
+    global stop_requested
+    stop_requested = True
+
+
+def _save_document_cover_results(path, covers):
+    temporary_path = path + '.tmp'
+    with open(temporary_path, 'w', encoding='utf-8') as result_file:
+        json.dump(covers, result_file, ensure_ascii=False)
+    os.replace(temporary_path, path)
+
+
 def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                               target_book_ids=None, target_library_id=None,
                               target_series_name=None, task_id=None,
-                              force_document_covers=False):
+                              force_document_covers=False, document_cover_results=None,
+                              document_cover_result_path=None):
     global stop_requested
 
     if target_book_id is not None:
@@ -682,6 +697,10 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                         print(f"[Lazy-Scanner] 폴더 공통 표지 준비 실패(권별 방식으로 계속): {folder_cover_error}")
                 
                 for book, offset_only in folder_books:
+                    if force_document_covers and task_id and os.environ.get('BOOKOASIS_SCAN_ORIGIN'):
+                        from repositories.scanner_queue_repository import ScannerQueueRepository
+                        if ScannerQueueRepository.is_cancel_requested(task_id):
+                            return
                     done += 1
                     
                     # ─── 우아한 종료 시그널 감지 가드 ───
@@ -917,6 +936,16 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                                   AND file_path = ? AND COALESCE(cover_image, '') = ?
                             """, (cover_image_path, book_id, file_path, book['cover_image'] or ''))
                             cover_updated = cursor.rowcount > 0
+                            if (document_cover_results is not None and force_document_metadata and not cover_updated
+                                    and book['cover_image'] == cover_image_path):
+                                # MariaDB may report zero changed rows for two identical updates in one second.
+                                cursor.execute("SELECT 1 FROM books WHERE id=? AND file_path=? AND cover_image=? "
+                                               "AND COALESCE(metadata_locked, 0)=0", (book_id, file_path, cover_image_path))
+                                cover_updated = cursor.fetchone() is not None
+                            if (db_type in ('general', 'adult') and document_cover_results is not None
+                                    and force_document_metadata and cover_updated and _has_valid_cover_file(cover_image_path)):
+                                from services.scan_delivery import record_document
+                                record_document(cursor, db_type, book_id)
                             conn.commit()
                             if cover_updated:
                                 print(f"[Lazy-Scanner] 표지 추출 및 DB 업데이트 완료: {cover_image_path}")
@@ -931,6 +960,10 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                                     conn.commit()
                                 except Exception as oe:
                                     print(f"[Lazy-Scanner] 오프셋 저장 중 예외 무시: {oe}")
+                            if document_cover_results is not None and force_document_metadata and cover_updated:
+                                document_cover_results[book_id] = cover_image_path
+                                if document_cover_result_path is not None:
+                                    _save_document_cover_results(document_cover_result_path, document_cover_results)
 
                         elif offsets_data:
                             # 커버 추출 실패해도 오프셋만 단독 저장 (total_pages 복구 목적)
@@ -1646,10 +1679,13 @@ if __name__ == '__main__':
     parser.add_argument('--db-type', choices=['general', 'adult', 'audiobook'], default=None)
     parser.add_argument('--task-id', type=int, default=None)
     parser.add_argument('--force-document-covers', action='store_true')
+    parser.add_argument('--document-cover-results', help='Write the confirmed cover path for each requested document as JSON.')
     args = parser.parse_args()
 
     if args.book_id is not None and args.book_ids:
         parser.error('--book-id와 --book-ids는 함께 사용할 수 없습니다.')
+    if args.document_cover_results and not args.force_document_covers:
+        parser.error('--document-cover-results requires --force-document-covers')
     if args.force_document_covers and args.book_id is None and not args.book_ids:
         parser.error('--force-document-covers에는 --book-id 또는 --book-ids가 필요합니다.')
     if args.library_id is not None and (args.book_id is not None or args.book_ids):
@@ -1666,6 +1702,10 @@ if __name__ == '__main__':
         target_book_ids = [args.book_id]
     is_targeted_scan = target_book_ids is not None or args.library_id is not None
 
+    document_cover_results = {} if args.document_cover_results else None
+    if args.document_cover_results:
+        signal.signal(signal.SIGTERM, _request_document_shutdown)
+        signal.signal(signal.SIGINT, _request_document_shutdown)
     cover_resize_has_more_work = False
     try:
         # run_lazy_cover_extraction()은 끝에서 항상 sys.exit(0/10)을 호출해 SystemExit을 던지므로,
@@ -1681,8 +1721,12 @@ if __name__ == '__main__':
             target_db_type=args.db_type,
             task_id=args.task_id,
             force_document_covers=args.force_document_covers,
+            document_cover_results=document_cover_results,
+            document_cover_result_path=args.document_cover_results,
         )
     except SystemExit as se:
+        if se.code in (0, 10) and document_cover_results is not None:
+            _save_document_cover_results(args.document_cover_results, document_cover_results)
         # 표지 추출은 이미 다 끝나서(exit 0) 스캐너 큐가 이 lazy 스캔 태스크를 끝내려 하더라도,
         # 커버 리사이즈 백필이 아직 안 끝났으면 exit(10)로 덮어써서 재기동을 계속 요청한다.
         if se.code == 0 and cover_resize_has_more_work:

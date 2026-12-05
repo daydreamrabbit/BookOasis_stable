@@ -1,6 +1,13 @@
 // context_menu.js – 카테고리 사이드바 우클릭 및 모바일 롱터치 컨텍스트 메뉴
 import { state } from '../state.js';
-import { bindFloatingMenuOutsideClose, hideAllContextMenus, positionMenuAtPoint } from '../context_menu_manager.js';
+import {
+  bindFloatingMenuOutsideClose,
+  enableMenuKeyboard,
+  hideAllContextMenus,
+  keyboardMenuAnchor,
+  positionMenuAtPoint,
+  positionMenuBesideElement,
+} from '../context_menu_manager.js';
 import {
   triggerAddLibrary,
   triggerEditLibrary,
@@ -10,11 +17,24 @@ import {
   triggerScanLibraryCovers,
   triggerLazyScanLibrary,
   triggerCancelScanLibrary
-} from './crud_controller.js?rev=20260922-library-kinds-v5';
+} from './crud_controller.js';
 
 export let currentTargetLibrary = null; // 우클릭 대상 저장
+// 메뉴를 연 사이드바 항목. 마우스·터치로 고른 메뉴 항목은 누를 때 포커스를 받았다가 메뉴와 함께 숨으므로,
+// 이어서 열리는 대화상자(편집·추가·삭제)가 닫힌 뒤 돌아갈 자리로 이 항목을 쓴다.
+let contextMenuSource = null;
 let suppressSidebarClickUntil = 0;
 let cancelScanVisibilityRequestId = 0;
+
+// 고른 메뉴 항목에 포커스가 남아 있거나(마우스·터치) 포커스를 잃었으면 메뉴를 연 서재 항목으로 먼저 돌려준다.
+// 그러면 실행 결과로 열리는 대화상자가 그 항목을 열기 버튼으로 기억한다. 키보드로 고르면 이미 돌아가 있다.
+function returnFocusToMenuSource(menuEl) {
+  const source = contextMenuSource;
+  if (!source?.isConnected || source.getClientRects().length === 0) return;
+  const active = document.activeElement;
+  const lost = !active || active === document.body || active === document.documentElement;
+  if (lost || menuEl?.contains(active)) source.focus({ preventScroll: true });
+}
 
 function isCurrentUserAdmin() {
   const user = state.currentUser || window.currentUser || {};
@@ -91,6 +111,9 @@ export function bindSidebarContextMenu() {
     return;
   }
   sidebar.dataset.sidebarContextBound = '1';
+  // 서재 항목에 초점을 두고 메뉴 키나 Shift+F10을 누르면 메뉴가 열리고, 방향키·Enter·Esc로 고를 수 있다.
+  // 고른 뒤나 Esc로 닫으면 초점이 그 서재 항목으로 돌아간다(context_menu_manager.js).
+  if (contextMenu) enableMenuKeyboard(contextMenu);
 
   if (sidebar) {
     // 우클릭 직후 발생하는 click/onClick 전파로 카테고리 전환이 일어나는 것을 차단
@@ -145,10 +168,12 @@ export function bindSidebarContextMenu() {
         const libraryType = menuItem.dataset.libraryType || state.currentLibraryType;
         
         currentTargetLibrary = { id, name, type, libraryType };
+        contextMenuSource = menuItem;
 
         configureCategoryContextMenu(type);
       } else {
         currentTargetLibrary = null;
+        contextMenuSource = null;
         updateCancelScanVisibility('system');
         document.getElementById('ctx-edit-category').style.display = 'none';
         document.getElementById('ctx-delete-category').style.display = 'none';
@@ -167,7 +192,11 @@ export function bindSidebarContextMenu() {
         }
       }
 
-      showContextMenu(e.clientX, e.clientY);
+      // 키보드로 열었으면 누른 자리 대신 서재 항목 옆에 붙인다.
+      const anchor = keyboardMenuAnchor(e, '.menu-item, .sidebar-group-header');
+      if (!anchor || !positionMenuBesideElement('library-context-menu', anchor, { zIndex: 20050 })) {
+        showContextMenu(e.clientX, e.clientY);
+      }
     });
 
     sidebar.addEventListener('touchstart', (e) => {
@@ -183,8 +212,10 @@ export function bindSidebarContextMenu() {
 
         if (typeof window.handleLongPressTouchStart === 'function') {
           window.handleLongPressTouchStart(e, (x, y) => {
+            if (!menuItem.isConnected || state.currentLibraryType !== libraryType) return;
             suppressSidebarClickUntil = Date.now() + 900;
             currentTargetLibrary = { id, name, type, libraryType };
+            contextMenuSource = menuItem;
 
             configureCategoryContextMenu(type);
             showContextMenu(x, y);
@@ -227,6 +258,7 @@ export function bindSidebarContextMenu() {
       if (!actionEl) return;
 
       event.preventDefault();
+      returnFocusToMenuSource(actionEl.closest('#library-context-menu'));
       hideAllContextMenus();
       const action = actionEl.getAttribute('data-action');
       if (action === 'scan') return triggerScanLibrary ? triggerScanLibrary(false) : window.triggerScanLibrary?.(false);

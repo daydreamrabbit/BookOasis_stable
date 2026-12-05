@@ -20,6 +20,7 @@ import os
 
 from services.problem_service import (
     CODE_EMBEDDED_METADATA_READ,
+    ProblemCardActionRejected,
     ProblemService,
     get_mass_missing_thresholds,
     make_group_key,
@@ -67,18 +68,21 @@ def _is_remote_url(path):
     return str(path).startswith(('gdrive:', 'gdrive://', 'http://', 'https://'))
 
 
+def _configured_library_roots(cursor, library_id):
+    cursor.execute("SELECT physical_path FROM libraries WHERE id = ?", (library_id,))
+    row = cursor.fetchone()
+    raw = (row['physical_path'] if row else '') or ''
+    return [p.strip() for p in str(raw).replace('\r', '').split('\n') if p.strip()]
+
+
 def _library_roots(cursor, library_id, fallback_paths):
     """카테고리 루트 경로 목록 (부분 경로 스캔이어도 루트 기준으로 점검한다)."""
     try:
-        cursor.execute("SELECT physical_path FROM libraries WHERE id = ?", (library_id,))
-        row = cursor.fetchone()
-        raw = (row['physical_path'] if row else '') or ''
-        roots = [p.strip() for p in str(raw).replace('\r', '').split('\n') if p.strip()]
-        if roots:
-            return roots
+        roots = _configured_library_roots(cursor, library_id)
     except Exception as e:
         print(f"[ScanProblem] library root lookup failed (library_id={library_id}): {e}")
-    return list(fallback_paths or [])
+        roots = []
+    return roots or list(fallback_paths or [])
 
 
 def check_roots(paths):
@@ -289,20 +293,24 @@ def confirm_trash(group_key):
     import database
     from repositories.problem_repository import ProblemRepository
     from services.problem_service import now_ms
-    code, db_type, library_id = group_key.split('|', 2)
+    code, db_type, library_key = group_key.split('|', 2)
     if code != CODE_MASS_MISSING or db_type not in ('general', 'adult'):
-        raise ValueError('이 카드는 휴지통 이동을 지원하지 않습니다.')
-    rows = [r for r in ProblemRepository.list_open_for_library(db_type, int(library_id), codes=[CODE_MASS_MISSING])
+        raise ProblemCardActionRejected('trash_unavailable')
+    if not library_key.isdecimal() or len(library_key) > 19 or not 0 < int(library_key) <= 2**63 - 1:
+        raise ProblemCardActionRejected('invalid_key')
+    library_id = int(library_key)
+    rows = [r for r in ProblemRepository.list_open_for_library(db_type, library_id, codes=[CODE_MASS_MISSING])
             if r['group_key'] == group_key]
+    if not rows:
+        return {'trashed': 0, 'reappeared': 0}
     # 루트가 다시 끊겼으면 아무것도 하지 않는다 (안전장치는 끌 수 없다).
     with database.connection(db_type) as conn:
-        cursor = conn.cursor()
-        roots = _library_roots(cursor, int(library_id), [])
-        roots_ok, _failures = check_roots(roots)
-    if not roots or any(_is_remote_url(p) for p in roots):
-        raise RuntimeError('원격 경로는 로컬 파일 존재 여부로 휴지통 이동을 확인할 수 없습니다.')
-    if not roots_ok:
-        raise RuntimeError('카테고리 루트에 접근할 수 없어 휴지통 이동을 하지 않았습니다.')
+        roots = _configured_library_roots(conn.cursor(), library_id)
+    if any(_is_remote_url(path) for path in roots):
+        raise ProblemCardActionRejected('remote_trash_unavailable', 409)
+    roots_ok, _failures = check_roots(roots)
+    if not roots or not roots_ok:
+        raise ProblemCardActionRejected('library_root_unavailable', 409)
     still_missing, reappeared = [], []
     for r in rows:
         path = r.get('target_path')
@@ -318,31 +326,34 @@ def confirm_trash(group_key):
             continue
         else:
             reappeared.append(r)
-    trashed = []
+    trashed, already_trashed = [], []
     if still_missing:
         conn = database.get_connection(db_type)
         try:
             cursor = conn.cursor()
             for r in still_missing:
+                identity = (int(r['target_id']), library_id, r['target_path'])
                 cursor.execute(
                     "UPDATE books SET is_deleted = 1, deleted_at = CURRENT_TIMESTAMP "
                     "WHERE id = ? AND library_id = ? AND file_path = ? AND COALESCE(is_deleted, 0) = 0",
-                    (int(r['target_id']), int(library_id), r['target_path']),
+                    identity,
                 )
                 if cursor.rowcount > 0:
                     trashed.append(r)
+                else:
+                    cursor.execute(
+                        "SELECT id FROM books WHERE id = ? AND library_id = ? AND file_path = ? AND is_deleted = 1",
+                        identity,
+                    )
+                    if cursor.fetchone():
+                        already_trashed.append(r)
             conn.commit()
         except Exception:
             conn.rollback()
             raise
         finally:
             conn.close()
-    ProblemRepository.resolve_ids([r['id'] for r in trashed + reappeared], now_ms())
-    # 휴지통으로 옮긴 도서는 다른 휴지통 이동과 같게 file_missing(참고)으로 남긴다.
-    for r in trashed:
-        ProblemService.report(CODE_FILE_MISSING, 'book', r['target_id'], db_type=db_type, library_id=int(library_id),
-                              source=_SOURCE, target_path=r['target_path'], series_key=r.get('series_key'))
-    if trashed:
+    if trashed or already_trashed:
         try:
             from services.system_health_service import SystemHealthService
             SystemHealthService.rebuild_series_summary(db_type)
@@ -350,6 +361,19 @@ def confirm_trash(group_key):
             SeriesService.invalidate_all_books_cache(db_type=db_type)
         except Exception as e:
             print(f"[ScanProblem] summary refresh after confirm_trash failed: {e}")
+    # Catalog changes can survive a failure in the central problem database.
+    # Reconcile the same deleted book on retry without changing its deletion time.
+    notice_targets = trashed.copy()
+    for r in already_trashed:
+        notice = ProblemRepository.get(CODE_FILE_MISSING, db_type, 'book', r['target_id'])
+        if (notice and notice['status'] == 'open' and notice['library_id'] == library_id
+                and notice['target_path'] == r['target_path']):
+            continue
+        notice_targets.append(r)
+    for r in notice_targets:
+        ProblemService.report(CODE_FILE_MISSING, 'book', r['target_id'], db_type=db_type, library_id=library_id,
+                              source=_SOURCE, target_path=r['target_path'], series_key=r.get('series_key'), require_storage=True)
+    ProblemRepository.resolve_ids([r['id'] for r in trashed + already_trashed + reappeared], now_ms())
     return {'trashed': len(trashed), 'reappeared': len(reappeared)}
 
 

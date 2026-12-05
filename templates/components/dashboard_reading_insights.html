@@ -3,63 +3,64 @@
     <div class="insights-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; width: 100%;">
         
         <section class="insight-card dashboard-activity-card">
-            <div class="dashboard-activity-heading"><i class="fa-solid fa-calendar-days" aria-hidden="true"></i><strong>독서 활동</strong><label class="activity-color-control" title="독서 활동 색상 선택"><i class="fa-solid fa-palette" aria-hidden="true"></i><input type="color" data-activity-color aria-label="독서 활동 색상" value="#39d353"></label></div>
+            <div class="dashboard-activity-heading"><i class="fa-solid fa-calendar-days" aria-hidden="true"></i><strong data-i18n="dashboard.activity_title">독서 활동</strong><label class="activity-color-control" title="독서 활동 색상 선택" data-i18n-title="dashboard.activity_color_pick"><i class="fa-solid fa-palette" aria-hidden="true"></i><span class="sr-only" data-i18n="dashboard.activity_color">독서 활동 색상</span><input type="color" data-activity-color value="#39d353"></label></div>
             <span data-activity-color-message class="sr-only" role="status"></span>
-            <div id="dashboard-activity-calendar" aria-live="polite">독서 활동을 불러오는 중…</div>
+            <div id="dashboard-activity-calendar" aria-live="polite"><span data-i18n="dashboard.activity_loading">독서 활동을 불러오는 중…</span></div>
         </section>
 
         <!-- 2. Currently Reading (현재 읽는 중) -->
         <div class="insight-card currently-card" style="background: var(--app-bg-card); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 12px; padding: 0.65rem 0.85rem; display: flex; flex-direction: column; backdrop-filter: blur(10px); box-shadow: 0 4px 15px -3px rgba(0, 0, 0, 0.25);">
-            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.4rem;">
+            <div class="insight-card-head" style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.4rem;">
                 <span style="font-size: 0.82rem; font-weight: 700; color: var(--app-text-primary); display: flex; align-items: center; gap: 0.4rem;">
-                    <i class="fa-solid fa-book-open-reader" style="color: #38bdf8;"></i> <span data-i18n="dashboard.insights_currently_reading">현재 읽는 중</span>
+                    <i aria-hidden="true" class="fa-solid fa-book-open-reader" style="color: #38bdf8;"></i> <span data-i18n="dashboard.insights_currently_reading">현재 읽는 중</span>
                 </span>
-                <span style="font-size: 0.7rem; color: var(--app-text-muted);" data-i18n="dashboard.insights_progress">진행률</span>
+                <span class="insight-caption" data-i18n="dashboard.insights_progress">진행률</span>
             </div>
             <div id="currently-reading-list" style="display: flex; flex-direction: column; gap: 0.4rem; flex: 1; justify-content: center;">
-                <div style="text-align: center; color: var(--app-text-muted); font-size: 0.78rem;" data-i18n="dashboard.insights_no_currently">현재 진행 중인 도서가 없습니다.</div>
+                <div class="insight-caption insight-empty" data-i18n="dashboard.insights_no_currently">현재 진행 중인 도서가 없습니다.</div>
             </div>
         </div>
 
         <!-- 3. Reading Goal 2026 (연간 독서 목표) -->
         <div class="insight-card goal-card" style="background: var(--app-bg-card); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 12px; padding: 0.65rem 0.85rem; display: flex; flex-direction: column; align-items: center; justify-content: space-between; backdrop-filter: blur(10px); box-shadow: 0 4px 15px -3px rgba(0, 0, 0, 0.25); position: relative;">
-            <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; margin-bottom: 0.2rem;">
+            <div class="insight-card-head" style="display: flex; align-items: center; justify-content: space-between; width: 100%; margin-bottom: 0.2rem;">
                 <span style="font-size: 0.82rem; font-weight: 700; color: var(--app-text-primary); display: flex; align-items: center; gap: 0.4rem;">
-                    <i class="fa-solid fa-bullseye" style="color: var(--app-accent);"></i> <span data-i18n="dashboard.insights_reading_goal">연간 목표</span> <span id="insights-year-label">2026</span>
+                    <i aria-hidden="true" class="fa-solid fa-bullseye" style="color: var(--app-accent);"></i> <span data-i18n="dashboard.insights_reading_goal">연간 목표</span> <span id="insights-year-label">2026</span>
                 </span>
-                <button data-role="reading-goal-edit" class="ui-hover-insights-edit-btn" title="목표 권수 수정" style="background: none; border: none; color: var(--app-text-muted); font-size: 0.78rem; cursor: pointer; padding: 0.1rem 0.3rem; border-radius: 4px; transition: all 0.2s;">
-                    <i class="fa-solid fa-pen"></i>
+                <button type="button" data-role="reading-goal-edit" class="ui-hover-insights-edit-btn insights-goal-edit" title="연간 목표 권수 수정" data-i18n-title="dashboard.insights_edit_goal">
+                    <i class="fa-solid fa-pen" aria-hidden="true"></i><span class="sr-only" data-i18n="dashboard.insights_edit_goal">연간 목표 권수 수정</span>
                 </button>
             </div>
             
             <div class="goal-ring-container" style="position: relative; width: 75px; height: 75px; display: flex; align-items: center; justify-content: center; margin: 0.2rem 0;">
                 <svg width="75" height="75" viewBox="0 0 70 70" style="transform: rotate(-90deg);">
-                    <circle cx="35" cy="35" r="27" stroke="rgba(255, 255, 255, 0.1)" stroke-width="6" fill="none" />
+                    <circle class="goal-ring-track" cx="35" cy="35" r="27" stroke-width="6" fill="none" />
+                    <circle class="goal-ring-track-line" cx="35" cy="35" r="27" stroke-width="2" fill="none" />
                     <circle id="goal-svg-progress" cx="35" cy="35" r="27" stroke="var(--app-accent)" stroke-width="6" fill="none" stroke-linecap="round" stroke-dasharray="169.6" stroke-dashoffset="120" style="transition: stroke-dashoffset 0.8s ease-in-out;" />
                 </svg>
                 <div style="position: absolute; text-align: center;">
                     <div style="font-size: 1.05rem; font-weight: 800; color: #ffffff; line-height: 1;">
                         <span id="goal-completed-count">0</span>
                     </div>
-                    <div style="font-size: 0.65rem; color: var(--app-text-muted); margin-top: 0.1rem;">/ <span id="goal-target-count">30</span>권</div>
+                    <div class="insight-caption" style="margin-top: 0.1rem;">/ <span id="goal-target-count">30</span><span data-i18n="dashboard.unit_books">권</span></div>
                 </div>
             </div>
 
-            <div style="font-size: 0.75rem; color: var(--app-accent); font-weight: 700;">
+            <div class="insight-goal-progress">
                 <span id="goal-pct-label">0</span>% <span data-i18n="dashboard.insights_achieved">달성 중!</span>
             </div>
         </div>
 
         <!-- 4. Genre Breakdown 2026 (선호 장르 수평 막대그래프) -->
         <div class="insight-card genre-card" style="background: var(--app-bg-card); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 12px; padding: 0.65rem 0.85rem; display: flex; flex-direction: column; justify-content: space-between; backdrop-filter: blur(10px); box-shadow: 0 4px 15px -3px rgba(0, 0, 0, 0.25);">
-            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.4rem;">
+            <div class="insight-card-head" style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.4rem;">
                 <span style="font-size: 0.82rem; font-weight: 700; color: var(--app-text-primary); display: flex; align-items: center; gap: 0.4rem;">
-                    <i class="fa-solid fa-chart-simple" style="color: #34d399;"></i> <span data-i18n="dashboard.insights_genre_breakdown">선호 장르 통계</span>
+                    <i aria-hidden="true" class="fa-solid fa-chart-simple" style="color: #34d399;"></i> <span data-i18n="dashboard.insights_genre_breakdown">선호 장르 통계</span>
                 </span>
-                <span style="font-size: 0.7rem; color: var(--app-text-muted);" data-i18n="dashboard.insights_ratio">비율</span>
+                <span class="insight-caption" data-i18n="dashboard.insights_ratio">비율</span>
             </div>
             <div id="genre-breakdown-list" style="display: flex; flex-direction: column; gap: 0.35rem; flex: 1; justify-content: center;">
-                <div style="text-align: center; color: var(--app-text-muted); font-size: 0.78rem;" data-i18n="dashboard.insights_no_genre">올해 독서 장르 기록이 없습니다.</div>
+                <div class="insight-caption insight-empty" data-i18n="dashboard.insights_no_genre">올해 독서 장르 기록이 없습니다.</div>
             </div>
         </div>
 

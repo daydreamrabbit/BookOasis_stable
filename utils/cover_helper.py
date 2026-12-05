@@ -1,8 +1,38 @@
 # -*- coding: utf-8 -*-
 import os
 import hashlib
+import mimetypes
+
 
 REMOTE_POSTER_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _read_external_image(url, max_bytes, timeout):
+    from services.ssrf_guard import (
+        SSRFBlockedError,
+        fetch_public_url_with_redirect_revalidation,
+        read_capped,
+    )
+
+    try:
+        response = fetch_public_url_with_redirect_revalidation(url, method='GET', timeout=timeout)
+        try:
+            if 200 <= response.status_code < 300:
+                return read_capped(response, max_bytes)
+        finally:
+            response.close()
+    except SSRFBlockedError as error:
+        print(f"[Cover-Cache] External image rejected: {error.reason}")
+    except Exception as error:
+        print(f"[Cover-Cache] External image fetch failed ({type(error).__name__})")
+    return None
+
+
+def cached_cover_mime(path):
+    # Minimal Linux images may have no system MIME registry for WebP.
+    if str(path).lower().endswith('.webp'):
+        return 'image/webp'
+    return mimetypes.guess_type(str(path))[0] or 'image/png'
 
 
 def _poster_cache_paths(poster_source, category, library_id):
@@ -12,6 +42,12 @@ def _poster_cache_paths(poster_source, category, library_id):
     source_hash = hashlib.md5(str(poster_source).encode('utf-8')).hexdigest()
     base = os.path.join(cache_dir, source_hash)
     return cache_dir, f"{base}.webp", f"{base}.none", f"{base}.sig"
+
+
+def is_poster_cache_marker(relative_path):
+    """Identify private poster-cache bookkeeping under the configured covers root."""
+    return (relative_path.suffix.lower() in ('.none', '.sig')
+            and relative_path.parts[0].lower() in ('audio', 'video'))
 
 
 def _source_signature(path):
@@ -72,7 +108,7 @@ def get_or_cache_remote_poster_webp(poster_source, category, library_id=None, ti
     cache_dir, cache_path, none_marker, sig_path = _poster_cache_paths(poster_source, category, library_id)
     os.makedirs(cache_dir, exist_ok=True)
 
-    is_remote =str(poster_source).startswith(('http://', 'https://'))
+    is_remote = str(poster_source).startswith(('http://', 'https://'))
     signature = None if is_remote else _source_signature(poster_source)
 
     if os.path.exists(cache_path) and os.path.getsize(cache_path) > 0:
@@ -88,26 +124,7 @@ def get_or_cache_remote_poster_webp(poster_source, category, library_id=None, ti
 
     img_data = None
     if is_remote:
-        from services.ssrf_guard import (
-            SSRFBlockedError,
-            fetch_public_url_with_redirect_revalidation,
-            read_capped,
-        )
-        response = None
-        try:
-            response = fetch_public_url_with_redirect_revalidation(
-                poster_source, method='GET', timeout=timeout)
-            if response.ok:
-                img_data = read_capped(response, REMOTE_POSTER_MAX_BYTES)
-        except SSRFBlockedError as err:
-            print(f"[Cover-Cache] Remote poster blocked (host={err.host or 'unknown'}): {err.reason}")
-            return None
-        except Exception as err:
-            print(f"[Cover-Cache] Remote poster fetch failed ({type(err).__name__})")
-            return None
-        finally:
-            if response is not None:
-                response.close()
+        img_data = _read_external_image(poster_source, REMOTE_POSTER_MAX_BYTES, timeout)
     else:
         if signature is None:
             return None
@@ -137,28 +154,27 @@ def get_or_cache_remote_poster_webp(poster_source, category, library_id=None, ti
     if not img_data:
         return None
 
-    return _write_poster_cache(poster_source, img_data, cache_path, sig_path, none_marker, signature)
+    return _write_poster_cache(img_data, cache_path, sig_path, none_marker, signature)
 
 
-def _write_poster_cache(poster_source, img_data, cache_path, sig_path, none_marker, signature):
+def _write_poster_cache(img_data, cache_path, sig_path, none_marker, signature):
     """이미지 바이트를 표지 캐시(WebP)로 저장하고 원본 서명(.sig)을 남긴다. 실패 시 None."""
     from tools.scanner.cover import save_as_thumbnail_webp
     try:
         import io
-        from PIL import Image
         from utils.safe_image import open_image
         with open_image(io.BytesIO(img_data)) as img:
             save_as_thumbnail_webp(img, cache_path)
         if signature:
             _write_text(sig_path, signature)
-        if os.path.exists(none_marker):
+        if none_marker and os.path.exists(none_marker):
             try:
                 os.remove(none_marker)
             except OSError:
                 pass
         return cache_path
     except Exception as e:
-        print(f"[Cover-Cache] Poster WebP conversion failed ({poster_source}): {e}")
+        print(f"[Cover-Cache] Poster WebP conversion failed ({type(e).__name__})")
         return None
 
 
@@ -188,7 +204,7 @@ def cache_poster_at_scan(poster_source, category, library_id=None, preloaded_byt
                 return 'kept'
         os.makedirs(cache_dir, exist_ok=True)
         if preloaded_bytes:
-            made = _write_poster_cache(poster_source, preloaded_bytes, cache_path, sig_path, none_marker, signature)
+            made = _write_poster_cache(preloaded_bytes, cache_path, sig_path, none_marker, signature)
             return 'made' if made else 'failed'
         if get_or_cache_remote_poster_webp(poster_source, category, library_id=library_id):
             return 'made'
@@ -199,17 +215,12 @@ def cache_poster_at_scan(poster_source, category, library_id=None, preloaded_byt
 
 def get_or_cache_external_image_webp(url, category, max_bytes=2 * 1024 * 1024, timeout=5):
     """플러그인이 클라이언트 요청마다 넘기는 임의의 외부 이미지 URL(방송사 로고 등)을
-    안전하게 받아와 WebP로 로컬 캐싱한다. get_or_cache_remote_poster_webp()와 달리
-    - 대상 URL이 (관리자가 스캔 시점에 등록한 값이 아니라) 매 요청마다 클라이언트가 보내는
-      임의 문자열이라 services/ssrf_guard.py로 사설/루프백 IP 여부를 검증하고,
-    - 응답 크기를 max_bytes로 캡해 과도한 다운로드를 막는다.
-    다만 이 리소스들은 도메인이 소스마다 제각각이라(방송사/채널별 CDN) 사용자 화이트리스트
-    등록까지 요구하면 실사용이 불가능해, 도메인 제한 없이 사설 IP만 차단한다(SSRF 최소 방어).
+    안전하게 받아와 WebP로 로컬 캐싱한다. 포스터와 같은 공개 URL 검증을 사용하고
+    이 호출의 작은 max_bytes 한도를 적용한다.
     실패 시 None을 반환한다."""
     if not url or not str(url).startswith(('http://', 'https://')):
         return None
 
-    from tools.scanner.cover import save_as_thumbnail_webp
     from services.cover_storage_service import get_covers_dir
     cache_dir = os.path.join(get_covers_dir(), category)
     os.makedirs(cache_dir, exist_ok=True)
@@ -220,48 +231,19 @@ def get_or_cache_external_image_webp(url, category, max_bytes=2 * 1024 * 1024, t
     if os.path.exists(cache_path) and os.path.getsize(cache_path) > 0:
         return cache_path
 
-    from services.ssrf_guard import (
-        SSRFBlockedError,
-        fetch_public_url_with_redirect_revalidation,
-        read_capped,
-    )
-
-    try:
-        response = fetch_public_url_with_redirect_revalidation(url, method='GET', timeout=timeout)
-    except SSRFBlockedError as e:
-        print(f"[Cover-Cache] External image blocked ({url}): {e.reason}")
-        return None
-    except Exception as e:
-        print(f"[Cover-Cache] External image fetch failed ({url}): {e}")
-        return None
-
-    try:
-        img_data = read_capped(response, max_bytes)
-    except SSRFBlockedError as e:
-        print(f"[Cover-Cache] External image too large ({url}): {e.reason}")
-        return None
-    finally:
-        response.close()
-
+    img_data = _read_external_image(url, max_bytes, timeout)
     if not img_data:
         return None
-
-    try:
-        import io
-        from PIL import Image
-        from utils.safe_image import open_image
-        with open_image(io.BytesIO(img_data)) as img:
-            save_as_thumbnail_webp(img, cache_path)
-        return cache_path
-    except Exception as e:
-        print(f"[Cover-Cache] External image WebP conversion failed ({url}): {e}")
-        return None
+    return _write_poster_cache(img_data, cache_path, None, None, None)
 
 
-def get_cover_image_with_t(cover_image, updated_at):
+def get_cover_image_with_t(cover_image, updated_at, *, kind=None, book_id=None, role='cover'):
     """표지 이미지명에 캐시 갱신용 타임스탬프를 덧붙여 반환"""
     if not cover_image:
         return ''
+    if kind in ('general', 'adult') and book_id:
+        from services.scanned_artwork import scoped_reference
+        cover_image = scoped_reference(kind, book_id, role, cover_image)
     if not updated_at:
         return cover_image
     import datetime
@@ -294,7 +276,9 @@ def resolve_series_cover(series_name, lib_id, db_cover, covers_dir, conn=None, c
             return db_cover_str
 
     # 2. 순수 파이썬 In-Memory Dict 룩업
-    cached_cover = _SERIES_COVER_MEM_CACHE.get(cache_key)
+    # Candidate rows already define one edition. A title-only cached cover can
+    # belong to another directory with the same series name.
+    cached_cover = _SERIES_COVER_MEM_CACHE.get(cache_key) if candidates_rows is None else None
     if cached_cover:
         return str(cached_cover)
 

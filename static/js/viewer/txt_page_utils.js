@@ -1,4 +1,5 @@
 import { viewerStorage } from './storage.js';
+import { scrollBehavior } from '../utils/motion.js';
 
 const localStorage = viewerStorage;
 
@@ -19,7 +20,8 @@ export function setTxtPageScrollLeft(scrollWrapper, value, behavior = 'auto') {
   if (!scrollWrapper) return;
   const logical = Math.max(0, Number(value) || 0);
   const left = isTxtRtlPageFlow() ? -logical : logical;
-  if (behavior === 'smooth' && typeof scrollWrapper.scrollTo === 'function') {
+  // 동작 줄이기를 켠 사용자에게는 부드럽게 넘기지 않고 바로 옮긴다.
+  if (behavior === 'smooth' && scrollBehavior() === 'smooth' && typeof scrollWrapper.scrollTo === 'function') {
     scrollWrapper.scrollTo({ left, top: scrollWrapper.scrollTop, behavior: 'smooth' });
   } else {
     scrollWrapper.scrollLeft = left;

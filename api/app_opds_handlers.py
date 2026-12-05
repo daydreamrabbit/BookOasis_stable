@@ -1,16 +1,14 @@
 # -*- coding: utf-8 -*-
 """Shared handlers used by api/app_opds.py routes."""
-from api.helpers.route_helpers import error_response
 
-from flask import Response, jsonify, request
+from flask import jsonify, request
 
-from api.opds_common.xml import build_external_request_url, get_external_base_url
+from api.helpers.media_detail import display_detail_book
+from api.opds_common.xml import build_external_request_url, opensearch_description
 
 from services.book_detail_service import BookDetailService
-from services.book_info_service import BookInfoService
-from services.category_service import CategoryService
 from services.opds_service import (
-    EMPTY_SERIES_TOKEN,
+    resolve_series_feed,
     get_book_entries,
     get_favorite_entries,
     get_library_list,
@@ -19,7 +17,7 @@ from services.opds_service import (
     get_series_entries,
     search_books_entries,
 )
-from services.series_service import SeriesService
+from services.opds_compat_service import comic_series_page
 
 
 class AppOpdsHandlers:
@@ -29,41 +27,30 @@ class AppOpdsHandlers:
         check_auth_cached,
         get_current_user,
         unauthorized,
-        get_cached_response,
-        set_cached_response,
         opds_xml,
         atom_response,
         parse_paging_args,
         get_page_params,
-        filter_supported_series,
         filter_supported_books,
         enrich_books,
     ):
         self._check_auth_cached = check_auth_cached
         self._get_current_user = get_current_user
         self._unauthorized = unauthorized
-        self._get_cached_response = get_cached_response
-        self._set_cached_response = set_cached_response
         self._opds_xml = opds_xml
         self._atom_response = atom_response
         self._parse_paging_args = parse_paging_args
         self._get_page_params = get_page_params
-        self._filter_supported_series = filter_supported_series
         self._filter_supported_books = filter_supported_books
         self._enrich_books = enrich_books
 
     def handle_root_feed(self, is_adult: bool):
-        if not self._check_auth_cached(is_adult=is_adult):
+        user = self._get_current_user(is_adult=is_adult)
+        if not user:
             return self._unauthorized()
 
         db_type = 'adult' if is_adult else 'general'
-        cache_key = f"app_opds_root:{db_type}"
-
-        cached_xml = self._get_cached_response(cache_key)
-        if cached_xml is not None:
-            return self._atom_response(cached_xml)
-
-        libs = get_library_list(db_type)
+        libs = get_library_list(db_type, account=user)
         urn_prefix = 'urn:app:adult' if is_adult else 'urn:app'
         entries = [
             {
@@ -78,19 +65,18 @@ class AppOpdsHandlers:
             entries.extend([
                 {'id': 'urn:app:adult:recently-added', 'title': '신규 추가', 'type': 'navigation', 'href': '/app-opds/adult/recently-added'},
                 {'id': 'urn:app:adult:recently-read', 'title': '최근 읽은 도서', 'type': 'navigation', 'href': '/app-opds/adult/recently-read'},
-                {'id': 'urn:app:adult:favorite', 'title': '즐겨찾기', 'type': 'navigation', 'href': '/app-opds/adult/favorite'},
+                {'id': 'urn:app:adult:favorite', 'title': '즐겨찾기', 'type': 'navigation', 'href': '/app-opds-adult/favorite/books'},
             ])
             title = 'BookOasis App Adult OPDS Catalog'
         else:
             entries.extend([
                 {'id': 'urn:app:recently-added', 'title': '신규 추가', 'type': 'navigation', 'href': '/app-opds/recently-added'},
                 {'id': 'urn:app:recently-read', 'title': '최근 읽은 도서', 'type': 'navigation', 'href': '/app-opds/recently-read'},
-                {'id': 'urn:app:favorite', 'title': '즐겨찾기', 'type': 'navigation', 'href': '/app-opds/favorite'},
+                {'id': 'urn:app:favorite', 'title': '즐겨찾기', 'type': 'navigation', 'href': '/app-opds/favorite/books'},
             ])
             title = 'BookOasis App OPDS Catalog'
 
         xml = self._opds_xml(db_type, title, entries, is_adult=is_adult)
-        self._set_cached_response(cache_key, xml)
         return self._atom_response(xml)
 
     def handle_media_api_compat(self, is_adult: bool):
@@ -98,10 +84,11 @@ class AppOpdsHandlers:
             return self._unauthorized()
 
         current_user = self._get_current_user(is_adult=is_adult)
-        user_id = current_user.get('id') if current_user else None
-        role = current_user.get('role') if current_user else None
-
+        if not current_user or not current_user.get('id'):
+            return self._unauthorized()
         db_type = request.args.get('type', 'adult' if is_adult else 'general')
+        if db_type not in ('general', 'adult'):
+            return jsonify(success=False, error='Unsupported library type'), 400
         if (not is_adult) and db_type == 'adult' and not self._check_auth_cached(is_adult=True):
             return self._unauthorized()
 
@@ -111,63 +98,51 @@ class AppOpdsHandlers:
 
         try:
             if request.path.endswith('/all-list'):
-                series_list = SeriesService.get_all_books_list(
-                    db_type,
-                    library_id,
-                    user_id=user_id,
-                    role=role,
-                    content_rating_max=(current_user or {}).get('content_rating_max', 18),
-                )
-                series_list = self._filter_supported_series(db_type, series_list)
+                series_list, _ = comic_series_page(db_type, current_user, library_id)
                 return jsonify({'success': True, 'series': series_list})
 
             page, limit = self._parse_paging_args(default_limit=30)
-            series_list = SeriesService.get_books_list(
-                db_type,
-                library_id,
-                page,
-                limit,
-                search_query,
-                sort,
-                user_id=user_id,
-                role=role,
-                content_rating_max=(current_user or {}).get('content_rating_max', 18),
+            series_list, has_more = comic_series_page(
+                db_type, current_user, library_id, page=page, limit=limit,
+                search=search_query, sort=sort,
             )
-            series_list = self._filter_supported_series(db_type, series_list)
-            has_more = len(series_list) > limit
-            if has_more:
-                series_list = series_list[:limit]
             return jsonify({'success': True, 'series': series_list, 'has_more': has_more})
-        except Exception as e:
-            return error_response(e)
+        except Exception:
+            return jsonify(success=False, error='Reader service unavailable'), 503
 
     def handle_media_libraries_compat(self, is_adult: bool):
         if not self._check_auth_cached(is_adult=is_adult):
             return self._unauthorized()
 
         current_user = self._get_current_user(is_adult=is_adult)
-        user_id = current_user.get('id') if current_user else None
-        role = current_user.get('role') if current_user else None
+        if not current_user or not current_user.get('id'):
+            return self._unauthorized()
 
         db_type = request.args.get('type', 'adult' if is_adult else 'general')
+        if db_type not in ('general', 'adult'):
+            return jsonify(success=False, error='Unsupported library type'), 400
         if (not is_adult) and db_type == 'adult' and not self._check_auth_cached(is_adult=True):
             return self._unauthorized()
 
         try:
-            libraries = CategoryService.get_libraries(db_type, user_id=user_id, role=role)
+            libraries = get_library_list(db_type, account=current_user, include_counts=True)
             return jsonify({'success': True, 'libraries': libraries})
-        except Exception as e:
-            return error_response(e)
+        except Exception:
+            return jsonify(success=False, error='Reader service unavailable'), 503
 
     def handle_media_detail_compat(self, is_adult: bool):
         if not self._check_auth_cached(is_adult=is_adult):
             return self._unauthorized()
 
         current_user = self._get_current_user(is_adult=is_adult)
-        user_id = current_user.get('id') if current_user else None
-        role = current_user.get('role') if current_user else None
+        if not current_user or not current_user.get('id'):
+            return self._unauthorized()
+        user_id = current_user['id']
+        role = current_user['role']
 
         db_type = request.args.get('type', 'adult' if is_adult else 'general')
+        if db_type not in ('general', 'adult'):
+            return jsonify(success=False, error='Unsupported library type'), 400
         if (not is_adult) and db_type == 'adult' and not self._check_auth_cached(is_adult=True):
             return self._unauthorized()
 
@@ -175,35 +150,22 @@ class AppOpdsHandlers:
         library_id = request.args.get('library_id', 'all')
 
         try:
-            meta, books_list = BookDetailService.get_media_detail(
+            detail = BookDetailService.get_media_detail_result(
                 db_type,
                 series_name,
                 library_id,
                 user_id=user_id,
                 role=role,
-                restrict_same_directory=False,
+                restrict_same_directory=False, opds_account=current_user,
             )
-            books_list = self._filter_supported_books(books_list)
+            if detail.get('error_code') or not detail['books']:
+                return jsonify(success=False, error='Book not found'), 404
+            meta = detail['meta']
+            books_list = self._filter_supported_books(detail['books'])
             books_list = self._enrich_books(books_list, db_type, is_adult_prefix=is_adult)
-            return jsonify({'success': True, 'meta': meta, 'books': books_list})
-        except Exception as e:
-            return error_response(e)
-
-    def handle_book_info_compat(self, is_adult: bool, book_id: int):
-        if not self._check_auth_cached(is_adult=is_adult):
-            return self._unauthorized()
-
-        db_type = request.args.get('type', 'adult' if is_adult else 'general')
-        if (not is_adult) and db_type == 'adult' and not self._check_auth_cached(is_adult=True):
-            return self._unauthorized()
-
-        try:
-            info = BookInfoService.get_viewer_info(db_type, book_id)
-            if info is None:
-                return jsonify({'success': False, 'error': 'Book not found'}), 404
-            return jsonify({'success': True, 'total_pages': info.get('total_pages', 0), 'cover_image': info.get('cover_image')})
-        except Exception as e:
-            return error_response(e)
+            return jsonify(success=True, meta=meta, books=[display_detail_book(book) for book in books_list])
+        except Exception:
+            return jsonify(success=False, error='Reader service unavailable'), 503
 
     def handle_login_compat(self, is_adult: bool):
         if not self._check_auth_cached(is_adult=is_adult):
@@ -211,52 +173,44 @@ class AppOpdsHandlers:
         return jsonify({'success': True})
 
     def handle_library_feed(self, is_adult: bool, lib_id: int):
-        if not self._check_auth_cached(is_adult=is_adult):
+        user = self._get_current_user(is_adult=is_adult)
+        if not user:
             return self._unauthorized()
 
         db_type = 'adult' if is_adult else 'general'
-        cache_key = f"app_opds_library:{db_type}:{lib_id}"
-        cached_xml = self._get_cached_response(cache_key)
-        if cached_xml is not None:
-            return self._atom_response(cached_xml)
 
         if is_adult:
-            entries = get_series_entries('adult', lib_id, '/app-opds/adult/series', 'app:adult')
+            entries = get_series_entries('adult', lib_id, '/app-opds/adult/series', 'app:adult', account=user)
             xml = self._opds_xml('adult', 'Adult Library Series', entries, is_adult=True)
         else:
-            entries = get_series_entries('general', lib_id, '/app-opds/series', 'app:general')
+            entries = get_series_entries('general', lib_id, '/app-opds/series', 'app:general', account=user)
             xml = self._opds_xml('general', 'Library Series', entries)
 
-        self._set_cached_response(cache_key, xml)
         return self._atom_response(xml)
 
     def handle_series_feed(self, is_adult: bool, lib_id, series_name: str):
-        if not self._check_auth_cached(is_adult=is_adult):
+        user = self._get_current_user(is_adult=is_adult)
+        if not user:
             return self._unauthorized()
 
         # Flask decodes the path once; decoding it again breaks names such as '100%AB'.
-        resolved_series_name = '' if series_name == EMPTY_SERIES_TOKEN else series_name
+        resolved_series_name, title_query = resolve_series_feed(series_name, request.args)
         db_type = 'adult' if is_adult else 'general'
         page, page_size, offset = self._get_page_params()
-        cache_key = f"app_opds_series:{db_type}:{lib_id}:{resolved_series_name}:{page}:{page_size}"
-        cached_xml = self._get_cached_response(cache_key)
-        if cached_xml is not None:
-            return self._atom_response(cached_xml)
         if is_adult:
-            entries, total = get_book_entries('adult', lib_id, resolved_series_name, '/app-opds/download/adult', 'app:adult', limit=page_size, offset=offset)
+            entries, total = get_book_entries('adult', lib_id, resolved_series_name, '/app-opds/download/adult', 'app:adult', limit=page_size, offset=offset, account=user)
         else:
-            entries, total = get_book_entries('general', lib_id, resolved_series_name, '/app-opds/download/general', 'app:general', limit=page_size, offset=offset)
+            entries, total = get_book_entries('general', lib_id, resolved_series_name, '/app-opds/download/general', 'app:general', limit=page_size, offset=offset, account=user)
 
         next_link = None
         if offset + page_size < total:
-            next_link = build_external_request_url(request, {'page': page + 1, 'page_size': page_size})
+            next_link = build_external_request_url(request, {**title_query, 'page': page + 1, 'page_size': page_size})
 
         if is_adult:
             xml = self._opds_xml('adult', f'Adult Series: {resolved_series_name}', entries, is_adult=True, next_link=next_link)
         else:
             xml = self._opds_xml('general', f'Series: {resolved_series_name}', entries, next_link=next_link)
 
-        self._set_cached_response(cache_key, xml)
         return self._atom_response(xml)
 
     def handle_recently_feed(self, is_adult: bool, kind: str):
@@ -265,49 +219,26 @@ class AppOpdsHandlers:
             return self._unauthorized()
 
         db_type = 'adult' if is_adult else 'general'
-        cache_key = f"app_opds_special_{kind}:{db_type}"
-        if kind in ('read', 'favorite'):
-            cache_key = f"{cache_key}:{user['id']}"
-        cached_xml = self._get_cached_response(cache_key)
-        if cached_xml is not None:
-            return self._atom_response(cached_xml)
 
         if kind == 'added':
-            entries = get_recently_added_entries(db_type, f'/app-opds/download/{db_type}', f'app:{db_type}')
+            entries = get_recently_added_entries(db_type, f'/app-opds/download/{db_type}', f'app:{db_type}', account=user)
             title = '신규 추가'
         elif kind == 'read':
-            entries = get_recently_read_entries(db_type, f'/app-opds/download/{db_type}', f'app:{db_type}', user_id=user['id'])
+            entries = get_recently_read_entries(db_type, f'/app-opds/download/{db_type}', f'app:{db_type}', user_id=user['id'], account=user)
             title = '최근 읽은 도서'
         elif kind == 'favorite':
-            entries = get_favorite_entries(db_type, f'/app-opds/download/{db_type}', f'app:{db_type}', user_id=user['id'])
+            entries = get_favorite_entries(db_type, f'/app-opds/download/{db_type}', f'app:{db_type}', user_id=user['id'], account=user)
             title = '즐겨찾기'
         else:
             return self._unauthorized()
 
         xml = self._opds_xml(db_type, title, entries, is_adult=is_adult)
-        self._set_cached_response(cache_key, xml)
         return self._atom_response(xml)
-
-    def _build_opensearch_description(self, short_name: str, description: str, template_url: str):
-        xml = f"""<?xml version=\"1.0\" encoding=\"UTF-8\"?>
-<OpenSearchDescription xmlns=\"http://a9.com/-/spec/opensearch/1.1/\">
-  <ShortName>{short_name}</ShortName>
-  <Description>{description}</Description>
-  <InputEncoding>UTF-8</InputEncoding>
-  <OutputEncoding>UTF-8</OutputEncoding>
-  <Url type=\"application/atom+xml\" template=\"{template_url}\"/>
-</OpenSearchDescription>"""
-        return Response(xml, mimetype='application/opensearchdescription+xml; charset=utf-8')
 
     def handle_search_feed(self, is_adult: bool):
         query = request.args.get('q') or request.args.get('query') or ''
-        base_url = get_external_base_url(request)
         if not query:
-            # OpenSearch Description discovery request: allow without auth.
-            # Some OPDS clients probe this endpoint before sending credentials.
-            if is_adult:
-                return self._build_opensearch_description('BookOasis App Adult', 'Search BookOasis App Adult Catalog', f'{base_url}/app-opds-adult/search?q={{searchTerms}}')
-            return self._build_opensearch_description('BookOasis App', 'Search BookOasis App Catalog', f'{base_url}/app-opds/search?q={{searchTerms}}')
+            return opensearch_description(request, 'BookOasis Adult' if is_adult else 'BookOasis')
 
         # Actual search requests require authentication.
         if not self._check_auth_cached(is_adult=is_adult):
@@ -322,13 +253,13 @@ class AppOpdsHandlers:
             entries, total = search_books_entries(
                 'adult', query, '/app-opds/download/adult', 'app:adult',
                 limit=page_size, offset=offset,
-                user_id=current_user['id'], role=current_user['role']
+                user_id=current_user['id'], role=current_user['role'], account=current_user
             )
         else:
             entries, total = search_books_entries(
                 'general', query, '/app-opds/download/general', 'app:general',
                 limit=page_size, offset=offset,
-                user_id=current_user['id'], role=current_user['role']
+                user_id=current_user['id'], role=current_user['role'], account=current_user
             )
 
         next_link = None

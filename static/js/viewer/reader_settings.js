@@ -1,6 +1,7 @@
 // reader_settings.js — 읽기 방향, 페이지 스텝, fit 모드, 스크롤 너비 관리
 import { showViewerLoading, hideViewerLoading } from '../view_manager.js';
 import { TAP_DIRECTIONS, normalizeTapDirection, getTapDirection } from './tap_direction.js';
+import { vt } from './viewer_i18n.js';
 
 export let comicReadingDirection = 'ltr';
 export let tapZoneDirection = 'horizontal';
@@ -82,10 +83,14 @@ function syncComicReadingDirectionUI() {
   if (btn) {
     btn.classList.toggle('active', comicReadingDirection === 'rtl');
     btn.setAttribute('data-direction', comicReadingDirection);
-    btn.title = comicReadingDirection === 'rtl' ? '오른쪽→왼쪽 읽기' : '왼쪽→오른쪽 읽기';
+    btn.title = comicReadingDirection === 'rtl'
+      ? vt('viewer.layout.read_rtl', '오른쪽→왼쪽 읽기')
+      : vt('viewer.layout.read_ltr', '왼쪽→오른쪽 읽기');
   }
   if (label) {
-    label.textContent = comicReadingDirection === 'rtl' ? '오른쪽→왼쪽' : '왼쪽→오른쪽';
+    label.textContent = comicReadingDirection === 'rtl'
+      ? vt('viewer.layout.rtl', '오른쪽→왼쪽')
+      : vt('viewer.layout.ltr', '왼쪽→오른쪽');
   }
 }
 
@@ -115,14 +120,15 @@ export function toggleTapZoneDirection() {
 }
 
 export function syncTapZoneDirectionUI() {
-  const { vertical, reverse, label: directionLabel } = getTapDirection(tapZoneDirection);
+  const { vertical, reverse, label: fallbackLabel, labelKey } = getTapDirection(tapZoneDirection);
+  const directionLabel = vt(labelKey, fallbackLabel);
   const hotspot = document.getElementById('common-viewer-hotspot');
   if (hotspot) {
     hotspot.classList.toggle('vertical', vertical);
     for (const [selector, forward] of [['.left-zone', reverse], ['.right-zone', !reverse]]) {
       const zone = hotspot.querySelector(selector);
       if (!zone) continue;
-      zone.title = forward ? '다음 페이지' : '이전 페이지';
+      zone.title = forward ? vt('viewer.next_page', '다음 페이지') : vt('viewer.prev_page', '이전 페이지');
       zone.setAttribute('data-i18n-title', forward ? 'viewer.next_page' : 'viewer.prev_page');
       const icon = zone.querySelector('i');
       if (icon) icon.className = `fa-solid fa-chevron-${vertical ? (selector === '.left-zone' ? 'up' : 'down') : (selector === '.left-zone' ? 'left' : 'right')}`;
@@ -133,7 +139,7 @@ export function syncTapZoneDirectionUI() {
   const label = document.getElementById('tap-zone-direction-label');
   if (btn) {
     btn.classList.toggle('active', vertical || reverse);
-    btn.title = `${directionLabel} 탭으로 넘기기`;
+    btn.title = vt('viewer.settings.tap_turn_title', '{direction} 탭으로 넘기기', { direction: directionLabel });
     const icon = btn.querySelector('i');
     if (icon) {
       icon.className = vertical
@@ -177,10 +183,14 @@ export function syncComicPageStepUI() {
   if (btn) {
     btn.classList.toggle('active', isTwoPageActive);
     btn.setAttribute('data-step', String(comicPageStep));
-    btn.title = scrollMode === 'scroll' ? '스크롤 모드에서는 1장씩만 적용됩니다' : (comicPageStep === 2 ? '2장씩 보기' : '1장씩 보기');
+    btn.title = scrollMode === 'scroll'
+      ? vt('viewer.layout.page_step_scroll_title', '스크롤 모드에서는 1장씩만 적용됩니다')
+      : (comicPageStep === 2 ? vt('viewer.layout.two_pages_title', '2장씩 보기') : vt('viewer.layout.one_page_title', '1장씩 보기'));
   }
   if (label) {
-    label.textContent = scrollMode === 'scroll' ? '1장' : `${comicPageStep}장`;
+    label.textContent = scrollMode !== 'scroll' && comicPageStep === 2
+      ? vt('viewer.layout.page_step_two', '2장')
+      : vt('viewer.layout.page_step_one', '1장');
   }
 
   // 2쪽보기가 아니면 버튼만 숨긴다. 정렬 선호까지 지우면 스크롤 모드 왕복 후
@@ -227,7 +237,9 @@ function syncSpreadShiftOffsetUI() {
   const btn = document.getElementById('btn-spread-shift');
   if (!btn) return;
   btn.classList.toggle('active', spreadShiftOffset === 1);
-  btn.title = spreadShiftOffset === 1 ? '표지 단독 정렬 끄기' : '첫 표지는 단독으로, 다음 페이지부터 두 장씩 보기';
+  btn.title = spreadShiftOffset === 1
+    ? vt('viewer.layout.cover_alone_off', '표지 단독 정렬 끄기')
+    : vt('viewer.layout.cover_alone_title', '첫 표지는 단독으로, 다음 페이지부터 두 장씩 보기');
   window.syncViewerSpreadSettingsUI?.();
 }
 
@@ -264,10 +276,12 @@ function syncComicSplitSpreadUI() {
   const label = document.getElementById('comic-split-spread-label');
   if (btn) {
     btn.classList.toggle('active', comicSplitSpread);
-    btn.title = comicSplitSpread ? '분할 보기 끄기 (원본 이미지로 보기)' : '페이지를 좌/우로 분할해서 보기';
+    btn.title = comicSplitSpread
+      ? vt('viewer.layout.split_on_title', '분할 보기 끄기 (원본 이미지로 보기)')
+      : vt('viewer.layout.split_off_title', '페이지를 좌/우로 분할해서 보기');
   }
   if (label) {
-    label.textContent = comicSplitSpread ? '분할 켬' : '분할 끔';
+    label.textContent = comicSplitSpread ? vt('viewer.split_spread_on', '분할 켬') : vt('viewer.split_spread_off', '분할 끔');
   }
 }
 
@@ -290,6 +304,7 @@ export function initPageStep() {
 }
 
 export function syncReaderSettingsUI() {
+  // 언어를 바꾼 뒤 다시 부르면 버튼 이름과 제목도 새 언어로 바뀐다.
   comicReadingDirection = getStoredComicReadingDirection();
   const storedFit = localStorage.getItem('comic_fit_mode');
   comicFitMode = VALID_FIT_MODES.has(storedFit) ? storedFit : 'height';
@@ -299,6 +314,7 @@ export function syncReaderSettingsUI() {
   syncComicReadingDirectionUI();
   syncTapZoneDirectionUI();
   syncSpreadShiftOffsetUI();
+  syncComicSplitSpreadUI();
   syncFitUI();
 }
 

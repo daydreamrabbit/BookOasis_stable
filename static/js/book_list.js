@@ -1,15 +1,19 @@
 import { state } from './state.js';
-import * as api from './api.js?rev=20260920-scan-response-v1';
-import { renderHistoryGrid, renderBooksGrid, appendBooksGrid, prependBooksGrid } from './ui.js?v=20260929-cover-url-cache-fix-v1';
+import * as api from './api.js';
+import { renderHistoryGrid, renderBooksGrid, appendBooksGrid, prependBooksGrid } from './ui.js';
 import { openReader } from './reader_loader.js';
 import { initInfiniteScrollObserver } from './infinite_scroll.js';
 import { stripLeadingBracketTags } from './series_display.js';
 import { mountIndexScrollbar, unmountIndexScrollbar } from './index_scrollbar.js';
 import { BookListRefreshState, getLoadedPageRange } from './book_list_refresh_state.js';
-import { resolveSearchNavigation } from './search_navigation.js?rev=20260921-global-search-v1';
+import { resolveSearchNavigation } from './search_navigation.js';
 import { toggleLibrarySortMenu } from './library_sort_menu.js';
 import { lazyModule } from './utils/lazy_module.js';
+import { scrollBehavior } from './utils/motion.js';
 import { syncTableModeUi } from './table_view/mode.js';
+import { renderState, focusStateAction, isSessionEnded, sessionEndedState, errorReference } from './app_state.js';
+import { hasFilterConditions, listEmptyState, NO_LIBRARIES_CHANGED_EVENT, setListConditionClearer } from './list_empty_state.js';
+import { keepInHistory } from './history_completion.js';
 
 const loadTableView = lazyModule(() => import('./table_view/index.js'));
 
@@ -51,6 +55,24 @@ window.addEventListener('bookoasis:rating-changed', event => {
   for (const key of bookListRefreshState.versionsByList.keys()) bookListRefreshState.invalidate(key);
   if (['rating_desc', 'rating_asc'].includes(state.currentSortDirection)) refreshBooksListIfStale();
 });
+// 목록이 고른 빈 안내에 표시를 남긴다. 다른 화면(최근 읽은 도서 등)이나 오류가 같은 자리를 그리면 표시가 사라진다.
+function markListEmptyState() {
+  const block = document.querySelector('#books-list-container > .app-state[data-state-kind="empty"]');
+  if (block) block.dataset.emptySource = 'list';
+}
+
+// 목록이 서재 목록보다 먼저 비어서 그려졌다면, 서재가 하나도 없는지 알게 됐을 때 그 안내만 다시 고른다.
+// 안내의 단추에 있던 키보드 초점은 새 단추로 옮긴다.
+window.addEventListener(NO_LIBRARIES_CHANGED_EVENT, event => {
+  if (event.detail?.type !== String(state.currentLibraryType || 'general')) return;
+  const container = document.getElementById('books-list-container');
+  const block = container?.querySelector(':scope > .app-state[data-empty-source="list"]');
+  if (!block || state.isLoading || (state.currentBooksData || []).length) return;
+  const hadFocus = block.contains(document.activeElement);
+  renderBooksGrid([], { preserveSelection: true, emptyState: listEmptyState() });
+  markListEmptyState();
+  if (hadFocus) container.querySelector('.app-state__action')?.focus({ preventScroll: true });
+});
 document.addEventListener('viewer-progress-flushed', event => {
   if (!state.readFilter || event.detail?.type !== state.currentLibraryType) return;
   for (const key of bookListRefreshState.versionsByList.keys()) bookListRefreshState.invalidate(key);
@@ -66,6 +88,7 @@ export function cancelPendingBookListRequests() {
   state.isLoading = false;
   state.isLoadingPrevious = false;
   document.getElementById('infinite-scroll-spinner-top')?.classList.remove('is-loading');
+  clearMoreLoadFailure();
 }
 
 function beginListRequest() {
@@ -236,6 +259,81 @@ export function updateLibraryTotalCount(items, totals = null) {
   setLibraryCountText(i18n.t(i18nKey, {seriesCount: seriesCount.toLocaleString(), bookCount: bookCount.toLocaleString()}));
 }
 
+// 목록을 불러오지 못했을 때의 화면. 서버가 돌려준 오류 문구는 콘솔에만 남기고,
+// 화면에는 번역된 안내와 '다시 시도', '홈으로' 버튼을 보여 준다.
+// failure(응답 본문 또는 오류)가 로그인이 풀렸다는 뜻이면 '다시 로그인' 안내로 바꾼다.
+function showListLoadFailure(container, retry, failure = null) {
+  setLibraryCountText('');
+  const block = renderState(container, isSessionEnded(failure) ? sessionEndedState() : {
+    kind: 'error',
+    titleKey: 'book_list.load_failed_title',
+    descKey: 'common.try_again_later',
+    // 관리자에게 알릴 때 쓸 서버 문의 번호(로그의 번호와 같다). 번호가 없는 실패에는 줄이 생기지 않는다.
+    reference: errorReference(failure),
+    actions: [
+      { id: 'retry', labelKey: 'common.retry', icon: 'fa-rotate-right', primary: true, onClick: () => retryKeepingFocus(container, retry) },
+      { id: 'home', labelKey: 'common.go_home', icon: 'fa-house', onClick: () => window.selectCategory?.('home') },
+    ],
+  });
+  // '다시 시도'를 눌렀는데 또 실패하면 누른 버튼이 사라진다. 초점이 갈 곳을 잃었으면 새 버튼으로 옮긴다.
+  focusStateAction(block);
+}
+
+// '다시 시도'로 목록을 다시 그리면 누른 버튼이 사라진다. 그 사이 초점을 잃었으면 첫 카드로,
+// 카드가 없으면(빈 목록 안내) 그 안내의 버튼으로 옮긴다. 다시 실패한 경우는 위에서 새 버튼으로 옮긴다.
+async function retryKeepingFocus(container, retry) {
+  await retry();
+  const active = document.activeElement;
+  if ((active && active !== document.body && active.isConnected) || history.state?.view === 'viewer') return;
+  (container.querySelector('.book-card') || container.querySelector('.app-state__action'))?.focus({ preventScroll: true });
+}
+
+// 다음 쪽(next)이나 이전 쪽(previous)을 더 불러오지 못했을 때, 이미 불러온 카드는 그대로 두고
+// 목록 끝에 안내 한 줄과 '다시 시도'를 끼워 넣는다. 그 쪽의 스피너를 숨겨 두므로
+// 스크롤만으로는 실패하는 요청을 되풀이하지 않는다.
+const MORE_LOAD_EDGES = {
+  next: { rowId: 'infinite-scroll-error', spinnerId: 'infinite-scroll-spinner' },
+  previous: { rowId: 'infinite-scroll-error-top', spinnerId: 'infinite-scroll-spinner-top' },
+};
+
+function clearMoreLoadFailure(edge = null) {
+  (edge ? [edge] : Object.keys(MORE_LOAD_EDGES)).forEach((name) => {
+    document.getElementById(MORE_LOAD_EDGES[name].rowId)?.remove();
+  });
+}
+
+function showMoreLoadFailure(edge, retry, failure = null) {
+  const { rowId, spinnerId } = MORE_LOAD_EDGES[edge];
+  const spinner = document.getElementById(spinnerId);
+  if (!spinner) return;
+  spinner.style.display = 'none';
+  let row = document.getElementById(rowId);
+  if (!row) {
+    row = document.createElement('div');
+    row.id = rowId;
+    row.className = 'list-more-state';
+    spinner.after(row);
+  }
+  const block = renderState(row, isSessionEnded(failure) ? sessionEndedState({ compact: true }) : {
+    kind: 'error',
+    compact: true,
+    titleKey: 'book_list.more_failed_title',
+    reference: errorReference(failure),
+    actions: [{
+      id: 'retry',
+      labelKey: 'common.retry',
+      icon: 'fa-rotate-right',
+      primary: true,
+      onClick: () => {
+        clearMoreLoadFailure(edge);
+        spinner.style.display = 'block';
+        retry();
+      },
+    }],
+  });
+  focusStateAction(block);
+}
+
 // 1. 도서 시리즈 목록 로드
 export async function loadBooksList(isAppend = false, startPage = null, options = {}) {
   const currentId = state.currentLibraryId || '';
@@ -243,6 +341,9 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
     console.warn(`[Book-List] loadBooksList skipped: currentLibraryId=${currentId} is not a book list category.`);
     return;
   }
+
+  // 새로 불러오는 목록에는 앞 목록의 '더 불러오지 못함' 안내를 남기지 않는다.
+  if (!isAppend) clearMoreLoadFailure();
 
   // 표 모드는 관리자 도서 목록에서만 켜지며, 표 자체가 페이지를 추가로 불러온다.
   if (syncTableModeUi()) {
@@ -266,7 +367,12 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
     return;
   }
   const spinner = document.getElementById('infinite-scroll-spinner');
+  // '다시 시도'는 같은 목록을 서버에서 새로 불러온다(미리 받아 둔 응답은 다시 쓰지 않는다).
+  const retryLoad = () => loadBooksList(false, startPage, { ...options, preloadedData: null, keepCurrentGrid: false });
+  // 다음 쪽만 다시 요청한다. 실패한 쪽은 state.currentPage에 그대로 남아 있어 카드가 겹치지 않는다.
+  const retryMore = () => loadBooksList(true);
   const request = beginListRequest();
+  if (isAppend) clearMoreLoadFailure('next');
   let loaded = false;
   // 요청 시점의 목록/무효화 버전을 기억해 두었다가, 응답이 오래된 것이면 최신 무효화를 지우지 않게 한다.
   const requestType = state.currentLibraryType;
@@ -300,8 +406,8 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
       // 스캔 후 자동 갱신(keepCurrentGrid)은 기존 그리드를 유지한 채 교체해 깜빡임을 줄인다.
       if (!options.keepCurrentGrid) {
         renderedListQueryKey = null;
-        container.innerHTML = `<div class="loading-spinner"><i class="fa-solid fa-circle-notch fa-spin"></i> ${i18n.t('book_list.loading')}</div>`;
-        setLibraryCountText('', '결과 조회 중…');
+        renderState(container, { kind: 'loading', titleKey: 'book_list.loading' });
+        setLibraryCountText('', i18n.t('book_list.result_count_loading'));
       }
     }
 
@@ -320,12 +426,16 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
       authorKey: state.authorKeyFilter || '',
       includeHasMetadata: state.showMetadataConnectionStatus === true,
       signal: request.controller.signal,
+      redirectOnUnauthorized: false,
     });
 
     if (!isCurrentListRequest(request)) return;
 
     if (!data.success) {
-      container.innerHTML = `<div class="loading-spinner">${i18n.t('book_list.load_fail', {error: data.error || ''})}</div>`;
+      console.warn('[Book-List] 목록 조회 실패:', data.error);
+      if (spinner) spinner.style.display = 'none';
+      if (isAppend) showMoreLoadFailure('next', retryMore, data);
+      else showListLoadFailure(container, retryLoad, data);
       return;
     }
 
@@ -339,7 +449,12 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
       appendBooksGrid(incomingSeries);
     } else {
       state.currentBooksData = incomingSeries;
-      renderBooksGrid(state.currentBooksData, { preserveSelection: options.preserveSelection });
+      renderBooksGrid(state.currentBooksData, {
+        preserveSelection: options.preserveSelection,
+        // 비었으면 검색·필터·즐겨찾기·빈 서재 중 어느 경우인지에 맞춰 안내한다.
+        emptyState: incomingSeries.length ? null : listEmptyState(),
+      });
+      if (!incomingSeries.length) markListEmptyState();
     }
 
     if (!isAppend && isSameList) {
@@ -355,11 +470,11 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
           const isSameList = request.key === currentListQueryKey();
           if (totalsSerial === totalsRequestSerial && isSameList) {
             if (totals.success) updateLibraryTotalCount([], totals);
-            else setLibraryCountText('', '결과 수 조회 실패');
+            else setLibraryCountText('', i18n.t('book_list.result_count_failed'));
           }
         })
         .catch((error) => {
-          if (totalsSerial === totalsRequestSerial && request.key === currentListQueryKey()) setLibraryCountText('', '결과 수 조회 실패');
+          if (totalsSerial === totalsRequestSerial && request.key === currentListQueryKey()) setLibraryCountText('', i18n.t('book_list.result_count_failed'));
           console.warn('[Book-List] 전체 수량 조회 실패:', error);
         });
     }
@@ -388,8 +503,9 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
   } catch (error) {
     if (error.name !== 'AbortError' && isCurrentListRequest(request)) {
       console.warn('[Book-List] 목록 조회 실패:', error);
-      if (!isAppend) container.innerHTML = `<div class="loading-spinner">${i18n.t('book_list.server_error')}</div>`;
       if (spinner) spinner.style.display = 'none';
+      if (isAppend) showMoreLoadFailure('next', retryMore, error);
+      else showListLoadFailure(container, retryLoad, error);
     }
   } finally {
     if (activeListRequest === request) {
@@ -418,6 +534,7 @@ export async function loadPreviousBooksPage() {
   }
 
   const request = beginListRequest();
+  clearMoreLoadFailure('previous');
   state.isLoadingPrevious = true;
   const spinnerTop = document.getElementById('infinite-scroll-spinner-top');
   if (spinnerTop) spinnerTop.classList.add('is-loading');
@@ -439,9 +556,15 @@ export async function loadPreviousBooksPage() {
       authorKey: state.authorKeyFilter || '',
       includeHasMetadata: state.showMetadataConnectionStatus === true,
       signal: request.controller.signal,
+      redirectOnUnauthorized: false,
     });
 
-    if (!isCurrentListRequest(request) || !data.success) return;
+    if (!isCurrentListRequest(request)) return;
+    if (!data.success) {
+      console.warn('[Book-List] 이전 페이지 조회 실패:', data.error);
+      showMoreLoadFailure('previous', loadPreviousBooksPage, data);
+      return;
+    }
 
     const incomingSeries = Array.isArray(data.series) ? data.series : [];
     if (incomingSeries.length === 0) {
@@ -463,7 +586,10 @@ export async function loadPreviousBooksPage() {
 
     if (spinnerTop) spinnerTop.style.display = state.hasPrevious ? 'block' : 'none';
   } catch (e) {
-    if (e.name !== 'AbortError') console.error('[Book-List] 이전 페이지 로드 실패:', e);
+    if (e.name !== 'AbortError') {
+      console.error('[Book-List] 이전 페이지 로드 실패:', e);
+      if (isCurrentListRequest(request)) showMoreLoadFailure('previous', loadPreviousBooksPage, e);
+    }
   } finally {
     if (activeListRequest === request) {
       state.isLoadingPrevious = false;
@@ -476,6 +602,7 @@ export async function loadPreviousBooksPage() {
 // 최근 읽은 도서 히스토리 목록 로드
 export async function loadReadingHistory() {
   const request = beginListRequest();
+  clearMoreLoadFailure();
   state.isLoading = true;
   state.hasMore = false;
   state.hasPrevious = false;
@@ -485,30 +612,24 @@ export async function loadReadingHistory() {
   if (spinnerTop) spinnerTop.style.display = 'none';
   const container = document.getElementById('books-list-container');
   if (!container) { state.isLoading = false; return; }
-  container.innerHTML = `<div class="loading-spinner"><i class="fa-solid fa-circle-notch fa-spin"></i> ${i18n.t('book_list.history_loading')}</div>`;
+  // 앞 서재의 '(전체: n 시리즈 / n 권)'이 최근 읽은 도서 목록에 남지 않게 비운다.
+  setLibraryCountText('');
+  renderState(container, { kind: 'loading', titleKey: 'book_list.history_loading' });
   try {
     const data = await api.fetchReadingHistory(state.currentLibraryType, {signal: request.controller.signal});
     if (!isCurrentListRequest(request)) return;
     if (data.success) {
       let books = data.books || [];
-      if (state.hideCompletedInHistory) {
-        books = books.filter(b => {
-          const fmt = String(b.file_format || '').toLowerCase();
-          const isAudiobook = fmt === 'audiobook' || fmt === 'audio';
-          const isCompleted = isAudiobook
-            ? (b.is_completed === 1)
-            : (b.is_completed === 1 || (b.total_pages > 0 && b.pages_read >= b.total_pages));
-          const hasUnfinishedSiblings = Number(b.has_unfinished_siblings || 0) === 1;
-          return !isCompleted || hasUnfinishedSiblings;
-        });
-      }
+      // 완료 판정은 홈 이력 줄과 같은 규칙이다(history_completion.js: 오디오북·영상은 완료 상태만 본다).
+      if (state.hideCompletedInHistory) books = books.filter(keepInHistory);
       renderHistoryGrid(books);
     } else {
-      container.innerHTML = `<div class="loading-spinner">${i18n.t('book_list.history_fail', {error: data.error || ''})}</div>`;
+      console.error('히스토리 로드 실패:', data.error);
+      showListLoadFailure(container, loadReadingHistory, data);
     }
   } catch (e) {
     if (e.name === 'AbortError' || !isCurrentListRequest(request)) return;
-    container.innerHTML = `<div class="loading-spinner">${i18n.t('book_list.server_error')}</div>`;
+    showListLoadFailure(container, loadReadingHistory, e);
     console.error('히스토리 로드 오류:', e);
   } finally {
     if (activeListRequest === request) state.isLoading = false;
@@ -587,13 +708,12 @@ export function filterBooks() {
 export function updateSearchActionButtonUI(query) {
   const btn = document.getElementById('btn-library-search-action');
   if (!btn) return;
-  if (query) {
-    btn.innerHTML = `<i class="fa-solid fa-xmark" aria-hidden="true"></i> <span class="sr-only">${i18n.t('common.reset')}</span>`;
-    btn.title = i18n.t('common.reset');
-  } else {
-    btn.innerHTML = `<i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> <span class="sr-only">${i18n.t('common.search')}</span>`;
-    btn.title = i18n.t('common.search');
-  }
+  // 키를 함께 적어 두어 언어를 바꾸면 translateDOM이 이름과 도움말을 다시 번역한다.
+  const key = query ? 'common.reset' : 'common.search';
+  const icon = query ? 'fa-xmark' : 'fa-magnifying-glass';
+  btn.innerHTML = `<i class="fa-solid ${icon}" aria-hidden="true"></i> <span class="sr-only" data-i18n="${key}">${i18n.t(key)}</span>`;
+  btn.title = i18n.t(key);
+  btn.dataset.i18nTitle = key;
 }
 
 export function clearLibrarySearchQuery() {
@@ -608,6 +728,22 @@ export function clearLibrarySearchQuery() {
   state.searchQuery = '';
   updateSearchActionButtonUI('');
 }
+
+// 빈 목록 안내의 '검색 지우기', '필터 모두 해제', '검색과 필터 지우기'(list_empty_state.js).
+// 목록은 한 번만 다시 불러온다: resetAllFilters()도 filterBooks()를 부르므로 둘 다 부르지 않는다.
+function clearListConditionsFromEmptyState({ search = false, filters = false } = {}) {
+  const resetFilters = filters && hasFilterConditions() && typeof window.resetAllFilters === 'function';
+  if (search) clearLibrarySearchQuery();
+  if (resetFilters) window.resetAllFilters();
+  else if (typeof window.filterBooks === 'function') window.filterBooks();
+  else filterBooks();
+  // 누른 버튼은 목록을 다시 그리며 사라진다. 다음에 쓸 자리(검색창, 없으면 필터 버튼)로 초점을 옮긴다.
+  const target = [search ? 'library-search' : 'btn-open-filter', 'library-search', 'btn-open-filter']
+    .map(id => document.getElementById(id))
+    .find(element => element && !element.disabled && element.getClientRects().length > 0);
+  target?.focus({ preventScroll: true });
+}
+setListConditionClearer(clearListConditionsFromEmptyState);
 
 export function restoreLibrarySearchQuery(query = '') {
   const rawQuery = String(query || '').trim();
@@ -628,19 +764,19 @@ export function updateSortButtonUI() {
   let currentLabelKey = 'book_list.sort_asc';
   if (currentSort === 'asc') {
     currentLabelKey = 'book_list.sort_asc';
-    btn.innerHTML = `<i class="fa-solid fa-sort-alpha-down"></i> <span class="sr-only">${i18n.t('book_list.sort_asc')}</span>`;
+    btn.innerHTML = `<i aria-hidden="true" class="fa-solid fa-sort-alpha-down"></i> <span class="sr-only">${i18n.t('book_list.sort_asc')}</span>`;
   } else if (currentSort === 'desc') {
     currentLabelKey = 'book_list.sort_desc';
-    btn.innerHTML = `<i class="fa-solid fa-sort-alpha-up"></i> <span class="sr-only">${i18n.t('book_list.sort_desc')}</span>`;
+    btn.innerHTML = `<i aria-hidden="true" class="fa-solid fa-sort-alpha-up"></i> <span class="sr-only">${i18n.t('book_list.sort_desc')}</span>`;
   } else if (currentSort === 'date_desc') {
     currentLabelKey = 'book_list.sort_date_desc';
-    btn.innerHTML = `<i class="fa-solid fa-sort-numeric-down-alt"></i> <span class="sr-only">${i18n.t('book_list.sort_date_desc')}</span>`;
+    btn.innerHTML = `<i aria-hidden="true" class="fa-solid fa-sort-numeric-down-alt"></i> <span class="sr-only">${i18n.t('book_list.sort_date_desc')}</span>`;
   } else if (currentSort === 'date_asc') {
     currentLabelKey = 'book_list.sort_date_asc';
-    btn.innerHTML = `<i class="fa-solid fa-sort-numeric-up"></i> <span class="sr-only">${i18n.t('book_list.sort_date_asc')}</span>`;
+    btn.innerHTML = `<i aria-hidden="true" class="fa-solid fa-sort-numeric-up"></i> <span class="sr-only">${i18n.t('book_list.sort_date_asc')}</span>`;
   } else if (currentSort === 'rating_desc' || currentSort === 'rating_asc') {
     const label = currentSort === 'rating_desc' ? '내 별점 높은 순' : '내 별점 낮은 순';
-    btn.innerHTML = `<i class="fa-solid fa-star"></i><span class="sr-only">${label}</span>`;
+    btn.innerHTML = `<i aria-hidden="true" class="fa-solid fa-star"></i><span class="sr-only">${label}</span>`;
     btn.title = `${i18n.t('header.sort_title')}: ${label}`;
     return;
   }
@@ -772,10 +908,10 @@ export function jumpToIndex(targetIndex) {
         const mainRect = mainContent.getBoundingClientRect();
         const relativeTop = cardRect.top - mainRect.top;
         const y = Math.max(0, mainContent.scrollTop + relativeTop - 80);
-        mainContent.scrollTo({ top: y, behavior: 'smooth' });
+        mainContent.scrollTo({ top: y, behavior: scrollBehavior() });
       } else {
         const y = cards[targetIndex].getBoundingClientRect().top + window.scrollY - 80;
-        window.scrollTo({ top: y, behavior: 'smooth' });
+        window.scrollTo({ top: y, behavior: scrollBehavior() });
       }
       
       // 사용자에게 시각적 피드백 제공 (깜빡임 효과)

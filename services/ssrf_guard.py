@@ -46,10 +46,9 @@ def _is_unsafe_ip(ip_str):
         ip = ipaddress.ip_address(ip_str)
     except ValueError:
         return True  # 파싱 불가한 주소는 안전하지 않은 것으로 취급
-    return (
-        ip.is_private or ip.is_loopback or ip.is_link_local
-        or ip.is_reserved or ip.is_multicast or ip.is_unspecified
-    )
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not ip.is_global or ip.is_multicast or ip.is_reserved
 
 
 def validate_target_url(url, whitelist_patterns):
@@ -57,6 +56,7 @@ def validate_target_url(url, whitelist_patterns):
     반환: (ok: bool, error_code: str, host: str|None)"""
     try:
         parts = urlsplit(str(url).strip())
+        port = parts.port
     except Exception:
         return False, 'invalid_url', None
 
@@ -70,7 +70,9 @@ def validate_target_url(url, whitelist_patterns):
     if not host_matches_whitelist(host, whitelist_patterns):
         return False, 'not_whitelisted', host
 
-    port = parts.port or (443 if parts.scheme == 'https' else 80)
+    if port == 0 or parts.username is not None or parts.password is not None:
+        return False, 'invalid_url', host
+    port = port or (443 if parts.scheme == 'https' else 80)
     try:
         addr_infos = socket.getaddrinfo(host, port)
     except Exception:
@@ -93,6 +95,7 @@ def validate_public_http_url(url):
     반환: (ok: bool, error_code: str, host: str|None)"""
     try:
         parts = urlsplit(str(url).strip())
+        port = parts.port
     except Exception:
         return False, 'invalid_url', None
 
@@ -103,7 +106,9 @@ def validate_public_http_url(url):
     if not host:
         return False, 'invalid_url', None
 
-    port = parts.port or (443 if parts.scheme == 'https' else 80)
+    if port == 0 or parts.username is not None or parts.password is not None:
+        return False, 'invalid_url', host
+    port = port or (443 if parts.scheme == 'https' else 80)
     try:
         addr_infos = socket.getaddrinfo(host, port)
     except Exception:
@@ -213,12 +218,21 @@ def read_capped(response, max_bytes, chunk_size=65536):
     return bytes(buf)
 
 
+class DownloadDestinationExists(FileExistsError):
+    """The response body has not been read and can use a different file name."""
+
+
 def write_capped_to_file(response, dest_path, max_bytes, chunk_size=65536):
     """응답 본문을 max_bytes까지만 디스크로 스트리밍 저장한다 (다운로드용, 큰 캡 전제).
     초과 시 부분 파일을 삭제하고 예외를 던진다. 반환: 실제로 쓴 바이트 수."""
+    try:
+        destination = open(dest_path, 'xb')
+    except FileExistsError as error:
+        raise DownloadDestinationExists() from error
+
     written = 0
     try:
-        with open(dest_path, 'wb') as f:
+        with destination as f:
             for chunk in response.iter_content(chunk_size=chunk_size):
                 if not chunk:
                     continue

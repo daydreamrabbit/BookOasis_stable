@@ -4,10 +4,13 @@
 // 그리드 콘텐츠(강좌 카드)만 전용 렌더러로 대체한다. 카드 클릭은 오디오북과 동일하게 공용 상세화면
 // 파이프라인(openBookDetail)을 그대로 타서, 상세화면/에피소드 목록/재생시간 저장 UI가 오디오북과 일치한다.
 import { openBookDetail } from './detail/index.js';
-import { updateLibraryTotalCount, updateSearchActionButtonUI } from './book_list.js?rev=20260920-mobile-request-cancel-v4';
+import { updateLibraryTotalCount, updateSearchActionButtonUI } from './book_list.js';
 import { positionMenuAtPoint, hideFloatingMenu, bindFloatingMenuOutsideClose } from './context_menu_manager.js';
 import { state } from './state.js';
-import { formatDurationLong } from './utils/time.js';
+import { renderState, focusStateAction, isSessionEnded, sessionEndedState, errorReference } from './app_state.js';
+import { listEmptyState, NO_LIBRARIES_CHANGED_EVENT } from './list_empty_state.js';
+import { toggleSeriesFavorite } from './api.js';
+import { readNextFavoriteStatus, isFavoritePending, setFavoritePending, showFavoriteFailure } from './favorite_toggle.js';
 
 function escapeHtml(str) {
   return String(str || '').replace(/[&<>"']/g, (ch) => ({
@@ -15,8 +18,21 @@ function escapeHtml(str) {
   }[ch]));
 }
 
+// 언어 팩 문구. 사전이 없거나 키가 없으면(키가 그대로 오면) 한국어 기본 문구에 같은 변수를 넣어 쓴다.
+function tr(key, fallback, vars = {}) {
+  const text = window.i18n?.t?.(key, vars);
+  if (typeof text === 'string' && text && text !== key) return text;
+  return fallback.replace(/\{(\w+)\}/g, (match, name) => (name in vars ? String(vars[name]) : match));
+}
+
+// 강좌 전체 길이. 공용 formatDurationLong은 한국어로만 쓰므로 같은 규칙(0초면 '분석전', 시간이 있으면 시간·분)을 언어 팩으로 쓴다.
 function formatDuration(totalSeconds) {
-  return formatDurationLong(totalSeconds);
+  const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  if (sec <= 0) return tr('detail.not_analyzed', '분석전');
+  const hours = Math.floor(sec / 3600);
+  const minutes = Math.floor((sec % 3600) / 60);
+  if (hours > 0) return tr('video_library.duration_hours', '{hours}시간 {minutes}분', { hours, minutes });
+  return tr('video_library.duration_minutes', '{minutes}분', { minutes });
 }
 
 let lastLoadedVideos = [];
@@ -68,11 +84,11 @@ function showVideoContextMenu(x, y, card, libraryId) {
 
   const title = card.getAttribute('data-video-title') || '';
   const titleEl = document.getElementById('video-ctx-title');
-  if (titleEl) titleEl.textContent = title || '강좌 메뉴';
+  if (titleEl) titleEl.textContent = title || tr('context_menu.video_menu_title', '강좌 메뉴');
 
   const favBtn = card.querySelector('[data-role="video-course-favorite"]');
   const favLabelEl = document.getElementById('video-ctx-favorite-label');
-  if (favLabelEl) favLabelEl.textContent = favBtn?.classList.contains('active') ? '즐겨찾기 해제' : '즐겨찾기 추가';
+  if (favLabelEl) favLabelEl.textContent = favBtn?.classList.contains('active') ? tr('detail.favorite_remove', '즐겨찾기 해제') : tr('detail.favorite_add', '즐겨찾기 추가');
 
   positionMenuAtPoint('video-context-menu', x, y, { zIndex: 20060 });
 }
@@ -82,15 +98,45 @@ function updateVideoTotalCount(videos) {
   updateLibraryTotalCount(videos, { total_series_count: videos.length, total_book_count: totalEpisodes });
 }
 
-function renderVideoCourseCards(videos, libraryId, emptyMessage) {
+// 강좌 목록이 고른 빈 안내. 고르는 함수를 안내에 붙여 두어, 서재가 하나도 없는지 나중에 알게 되면
+// 같은 조건으로 안내만 다시 고른다(목록이 사이드바의 서재 목록보다 먼저 그려질 수 있다).
+const videoEmptyChoosers = new WeakMap();
+
+function renderVideoEmptyState(container, choose) {
+  const block = renderState(container, choose());
+  if (block) {
+    block.dataset.emptySource = 'video';
+    videoEmptyChoosers.set(block, choose);
+  }
+  return block;
+}
+
+window.addEventListener(NO_LIBRARIES_CHANGED_EVENT, (event) => {
+  if (state.currentLibraryType !== 'video' || event.detail?.type !== 'video') return;
+  const container = document.getElementById('books-list-container');
+  const block = container?.querySelector(':scope > .app-state[data-empty-source="video"]');
+  const choose = block && videoEmptyChoosers.get(block);
+  if (!choose) return;
+  const hadFocus = block.contains(document.activeElement);
+  renderVideoEmptyState(container, choose);
+  if (hadFocus) container.querySelector('.app-state__action')?.focus({ preventScroll: true });
+});
+
+// 강좌가 하나도 안 보일 때: 검색 때문인지(검색어와 '검색 지우기'), 서재가 비었는지 구분해 알린다.
+function renderVideoCourseCards(videos, libraryId, query = '') {
   const container = document.getElementById('books-list-container');
   if (!container) return;
 
   if (videos.length === 0) {
-    container.innerHTML = `<div class="loading-spinner">${escapeHtml(emptyMessage)}</div>`;
+    const typed = String(document.getElementById('library-search')?.value || '').trim();
+    renderVideoEmptyState(container, () => listEmptyState({ search: !!query, filters: false, query: typed || query, content: 'courses' }));
     return;
   }
 
+  const addToCollection = escapeHtml(tr('collections.add_title', '컬렉션에 추가'));
+  // 별 단추는 눌림 상태(aria-pressed)를 알리므로 이름은 '즐겨찾기' 하나다.
+  const favoriteLabel = escapeHtml(tr('video_library.favorite', '즐겨찾기'));
+  const episodeBadge = count => escapeHtml(tr(count === 1 ? 'video_library.episode_badge_one' : 'video_library.episode_badge', '{count}편', { count }));
   // #books-list-container 자체가 이미 .books-grid(display:grid) 클래스를 갖고 있으므로,
   // 일반 도서 그리드와 동일하게 카드를 컨테이너의 직속 자식으로 주입해야 한다.
   // (내부에 .books-grid로 한 번 더 감싸면 그리드가 중첩되어 카드가 1열로 무너지고 커버 이미지가 넘친다.)
@@ -101,14 +147,14 @@ function renderVideoCourseCards(videos, libraryId, emptyMessage) {
       <div class="book-card-cover">
         <div class="book-card-overlay"></div>
         <img src="/api/media/videos/${v.id}/cover" alt="${escapeHtml(v.title)}" decoding="async" loading="lazy" onload="this.classList.add('is-loaded')">
-        <div class="book-badge-count">${v.total_episodes || 0}편</div>
-        <button class="btn-card-fav-toggle" data-role="video-course-add-collection" title="컬렉션에 추가"
-                style="position:absolute; top:8px; left:8px; background: rgba(var(--app-panel-rgb), 0.75); border:none; color:var(--app-accent-hover); width:1.9rem; height:1.9rem; border-radius:50%; cursor:pointer; display:flex; align-items:center; justify-content:center; z-index:2;">
-          <i class="fa-solid fa-folder-plus"></i>
+        <div class="book-badge-count">${episodeBadge(Number(v.total_episodes) || 0)}</div>
+        <button class="btn-card-fav-toggle" data-role="video-course-add-collection" title="${addToCollection}"
+                style="position:absolute; top:8px; left:8px; background: rgba(var(--app-panel-rgb), 0.75); border:none; color:var(--app-accent-text); width:1.9rem; height:1.9rem; border-radius:50%; cursor:pointer; display:flex; align-items:center; justify-content:center; z-index:2;">
+          <i class="fa-solid fa-folder-plus" aria-hidden="true"></i>
         </button>
-        <button class="btn-card-fav-toggle ${isFav ? 'active' : ''}" data-role="video-course-favorite" data-next-status="${isFav ? 0 : 1}" title="즐겨찾기 토글"
+        <button type="button" class="btn-card-fav-toggle ${isFav ? 'active' : ''}" data-role="video-course-favorite" data-next-status="${isFav ? 0 : 1}" aria-pressed="${isFav ? 'true' : 'false'}" title="${favoriteLabel}"
                 style="position:absolute; top:8px; right:8px; background: rgba(var(--app-panel-rgb), 0.75); border:none; color:${isFav ? '#eab308' : '#94a3b8'}; width:1.9rem; height:1.9rem; border-radius:50%; cursor:pointer; display:flex; align-items:center; justify-content:center; z-index:2;">
-          <i class="${isFav ? 'fa-solid' : 'fa-regular'} fa-star"></i>
+          <i aria-hidden="true" class="${isFav ? 'fa-solid' : 'fa-regular'} fa-star"></i>
         </button>
       </div>
       <div class="book-card-info">
@@ -139,34 +185,32 @@ function renderVideoCourseCards(videos, libraryId, emptyMessage) {
       event.preventDefault();
       const card = el.closest('[data-role="video-course-card"]');
       const title = card?.getAttribute('data-video-title') || '';
-      const nextStatus = parseInt(el.getAttribute('data-next-status'), 10) === 1;
-      if (!title) return;
+      // 요청이 끝나기 전 재클릭은 무시한다. 다음 상태는 지금 별 상태에서 계산한다.
+      if (!title || isFavoritePending(el)) return;
+      const nextStatus = readNextFavoriteStatus(el) === 1;
 
-      // 낙관적 UI 갱신
       const icon = el.querySelector('i');
-      el.classList.toggle('active', nextStatus);
-      el.setAttribute('data-next-status', nextStatus ? 0 : 1);
-      el.style.color = nextStatus ? '#eab308' : '#94a3b8';
-      if (icon) icon.className = nextStatus ? 'fa-solid fa-star' : 'fa-regular fa-star';
+      const paint = (active) => {
+        el.classList.toggle('active', active);
+        el.setAttribute('data-next-status', active ? 0 : 1);
+        el.setAttribute('aria-pressed', active ? 'true' : 'false');
+        el.style.color = active ? '#eab308' : '#94a3b8';
+        if (icon) icon.className = active ? 'fa-solid fa-star' : 'fa-regular fa-star';
+      };
 
-      try {
-        const res = await fetch('/api/media/series/favorite', {
-          method: 'POST',
-          body: new URLSearchParams({ type: 'video', series_name: title, is_favorite: nextStatus ? '1' : '0' })
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || 'favorite toggle failed');
-
+      // 낙관적 UI 갱신. 실패하면 원래 상태로 되돌리고 서버가 보낸 이유와 문의 번호를 알린다(초점은 별에 그대로 둔다).
+      setFavoritePending(el, true);
+      paint(nextStatus);
+      const data = await toggleSeriesFavorite('video', title, nextStatus);
+      setFavoritePending(el, false);
+      if (data?.success) {
         const videoId = parseInt(card?.getAttribute('data-video-id'), 10);
         const cached = lastLoadedVideos.find(v => v.id === videoId);
         if (cached) cached.is_favorite = nextStatus ? 1 : 0;
-      } catch (e) {
-        console.error('[VideoLibrary] favorite toggle failed:', e);
-        // 실패 시 되돌림
-        el.classList.toggle('active', !nextStatus);
-        el.setAttribute('data-next-status', nextStatus ? 1 : 0);
-        el.style.color = !nextStatus ? '#eab308' : '#94a3b8';
-        if (icon) icon.className = !nextStatus ? 'fa-solid fa-star' : 'fa-regular fa-star';
+      } else {
+        console.error('[VideoLibrary] favorite toggle failed:', data);
+        paint(!nextStatus);
+        showFavoriteFailure(data);
       }
     });
   });
@@ -201,17 +245,67 @@ export async function loadVideoLibraryView() {
   }
 }
 
+// 강좌 목록을 불러오지 못했을 때: 목록 화면과 같은 안내와 '다시 시도', 서버 문의 번호를 보여 준다.
+function showVideoLoadFailure(container, libraryId, failure) {
+  const block = renderState(container, isSessionEnded(failure) ? sessionEndedState() : {
+    kind: 'error',
+    titleKey: 'book_list.load_failed_title',
+    descKey: 'common.try_again_later',
+    reference: errorReference(failure),
+    actions: [{
+      id: 'retry', labelKey: 'common.retry', icon: 'fa-rotate-right', primary: true,
+      onClick: () => retryKeepingFocus(container, libraryId),
+    }],
+  });
+  focusStateAction(block);
+}
+
+// '다시 시도'로 다시 그리면 누른 버튼이 사라진다. 초점을 잃었으면 새로 그린 목록 안의 첫 버튼·링크로,
+// 없으면 목록 자리로 옮긴다(강좌 카드는 Tab으로 닿지 않는다).
+async function retryKeepingFocus(container, libraryId) {
+  await loadVideoCourseGrid(libraryId);
+  const active = document.activeElement;
+  if ((active && active !== document.body && active.isConnected) || history.state?.view === 'viewer') return;
+  const target = container.querySelector('button, a[href], [tabindex="0"]');
+  if (target) {
+    target.focus({ preventScroll: true });
+    return;
+  }
+  if (container.hasAttribute('tabindex')) {
+    container.focus({ preventScroll: true });
+    return;
+  }
+  // 목록 자리는 이번 한 번만 초점을 받는다. 초점이 떠나면 원래대로 Tab 순서에서 빠진다.
+  container.setAttribute('tabindex', '-1');
+  container.addEventListener('blur', () => container.removeAttribute('tabindex'), { once: true });
+  container.focus({ preventScroll: true });
+}
+
+// 가장 최근에 연 강좌 목록. 그사이 다른 서재나 다른 종류로 옮겼으면 늦게 온 응답으로 화면을 덮지 않는다.
+let videoGridSerial = 0;
+
 // tab_media_library.js의 selectCategory()가 data-library-type="video"일 때 위임하는 진입점
 export async function loadVideoCourseGrid(libraryId) {
   const container = document.getElementById('books-list-container');
   if (!container) return;
-  container.innerHTML = '<div class="loading-spinner">강좌 목록을 불러오는 중...</div>';
+  const serial = ++videoGridSerial;
+  const isCurrent = () => serial === videoGridSerial && state.currentLibraryType === 'video'
+    && String(state.currentLibraryId ?? '') === String(libraryId);
+  renderState(container, { kind: 'loading', titleKey: 'book_list.loading' });
 
   try {
     const res = await fetch(`/api/media/videos?library_id=${libraryId}&_=${Date.now()}`, { cache: 'no-store' });
-    const data = await res.json();
+    // 서버 오류 페이지처럼 JSON이 아닌 본문도 실패로 다룬다(문의 번호는 헤더에서 읽는다).
+    const parsed = await res.json().catch(() => null);
+    const data = parsed && typeof parsed === 'object' ? parsed : { success: false };
+    if (!isCurrent()) return;
     if (!data.success) {
-      container.innerHTML = `<div class="loading-spinner">강좌 목록을 불러오지 못했습니다: ${escapeHtml(data.error || '')}</div>`;
+      if (!res.ok) {
+        data.http_status ??= res.status;
+        if (!data.error_id && res.status >= 500) data.error_id = res.headers.get('X-Request-ID') || '';
+      }
+      console.warn('[VideoLibrary] course list load failed:', data.error);
+      showVideoLoadFailure(container, libraryId, data);
       return;
     }
 
@@ -226,14 +320,11 @@ export async function loadVideoCourseGrid(libraryId) {
       : lastLoadedVideos;
 
     updateVideoTotalCount(visibleVideos);
-    renderVideoCourseCards(
-      visibleVideos,
-      libraryId,
-      query ? '검색 결과가 없습니다.' : '이 라이브러리에는 아직 스캔된 강좌가 없습니다. 사이드바에서 우클릭(또는 메뉴)으로 스캔을 실행해 주세요.'
-    );
+    renderVideoCourseCards(visibleVideos, libraryId, query);
   } catch (e) {
-    container.innerHTML = '<div class="loading-spinner">서버 요청 중 오류가 발생했습니다.</div>';
+    if (!isCurrent()) return;
     console.error('[VideoLibrary] course list load failed:', e);
+    showVideoLoadFailure(container, libraryId, e);
   }
 }
 
@@ -265,11 +356,7 @@ export function sortVideoCourses() {
     : lastLoadedVideos;
 
   updateVideoTotalCount(visibleVideos);
-  renderVideoCourseCards(
-    visibleVideos,
-    lastLoadedLibraryId,
-    query ? '검색 결과가 없습니다.' : '이 라이브러리에는 아직 스캔된 강좌가 없습니다.'
-  );
+  renderVideoCourseCards(visibleVideos, lastLoadedLibraryId, query);
 }
 window.sortVideoCourses = sortVideoCourses;
 
@@ -286,7 +373,7 @@ export function filterVideoCourses() {
     : lastLoadedVideos;
 
   updateVideoTotalCount(filtered);
-  renderVideoCourseCards(filtered, lastLoadedLibraryId, query ? '검색 결과가 없습니다.' : '이 라이브러리에는 아직 스캔된 강좌가 없습니다.');
+  renderVideoCourseCards(filtered, lastLoadedLibraryId, query);
 }
 
 window.loadVideoLibraryView = loadVideoLibraryView;

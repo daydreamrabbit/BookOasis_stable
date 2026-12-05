@@ -16,7 +16,10 @@
 .reading-activity-day[data-level="3"],.reading-activity-legend i[data-level="3"] { background:color-mix(in srgb,var(--reading-activity-color,#39d353) 75%,var(--app-bg-card)); }
 .reading-activity-day[data-level="4"],.reading-activity-legend i[data-level="4"] { background:var(--reading-activity-color,#39d353); }
 .reading-activity-day[data-date] { position:relative; transition:transform .16s ease,box-shadow .16s ease; }
-.reading-activity-day[data-date]:hover,.reading-activity-day[data-date]:focus-visible { outline:1px solid var(--reading-activity-color,var(--app-accent)); outline-offset:1px; transform:translateY(-1px) scale(1.12); box-shadow:0 2px 5px #0003; z-index:1; }
+.reading-activity-day[data-date]:hover,.reading-activity-day[data-date]:focus-visible { outline-offset:1px; transform:translateY(-1px) scale(1.12); box-shadow:0 2px 5px #0003; z-index:1; }
+.reading-activity-day[data-date]:hover { outline:1px solid var(--reading-activity-color,var(--app-accent)); }
+/* 키보드 포커스는 사용자가 고른 활동 색(기본 초록) 1px 대신 테마의 포커스 색 2px로 그린다. 밝은 테마에서 활동 색 테두리는 바탕과 1.9:1이었다. */
+.reading-activity-day[data-date]:focus-visible { outline:2px solid var(--app-focus-ring,var(--app-accent)); }
 .profile-hover-tooltip[data-kind="activity"] { border:1px solid color-mix(in srgb,var(--reading-activity-color,var(--app-accent)) 35%,transparent); text-align:center; }
 @media(prefers-reduced-motion:reduce) { .reading-activity-day[data-date] { transition:none; } }
 .reading-activity-footer { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; color:var(--app-text-muted); font-size:11px; }
@@ -32,7 +35,9 @@
 .reading-activity-mini-scroll::-webkit-scrollbar { display:none; width:0; height:0; }
 .reading-activity-mini-grid { display:grid; grid-template-columns:repeat(var(--activity-mini-weeks,53),8px); grid-template-rows:repeat(7,8px); grid-auto-flow:column; gap:2px; width:max-content; }
 .reading-activity-mini-grid .reading-activity-day { aspect-ratio:1; }
-.reading-activity-mini-legend { display:flex; justify-content:space-between; margin-top:8px; font-size:9px; color:var(--app-text-muted); }
+/* Home card legend: secondary text size and colour shared with the other Home cards. */
+.reading-activity-mini-legend { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:4px 8px; margin-top:8px; font-size:12px; color:var(--app-text-secondary); }
+.reading-activity-mini-legend span { white-space:nowrap; }
 .reading-activity-mini-legend .reading-activity-legend { gap:3px; }
 .reading-activity-mini-legend i { width:6px; height:6px; }
 .dashboard-activity-heading { display:flex; gap:8px; align-items:center; font-size:13px; margin-bottom:10px; }

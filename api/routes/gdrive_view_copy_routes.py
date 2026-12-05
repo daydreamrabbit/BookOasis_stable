@@ -10,23 +10,17 @@ gdrive_view_copy_routes.py – 구글 드라이브 "책 단위 사전복사(뷰�
 
 실험적 기능이라 다른 gdrive API와 동일하게 DEVELOP=true + admin_required로 가드한다.
 """
-from api.helpers.route_helpers import error_response
-import os
 from flask import Blueprint, request, jsonify
 from api.auth import admin_required
+from api.helpers.drive_api import (drive_body, drive_media_type, drive_mode_enabled,
+                                  drive_rejection, private_drive_response)
+from api.helpers.validation import parse_media_id
+from api.query_errors import query_failure
 
 gdrive_view_copy_bp = Blueprint('gdrive_view_copy', __name__)
 
 
-def _develop_mode_enabled():
-    return os.environ.get('DEVELOP', 'false').lower() == 'true'
-
-
-def _normalize_db_type(value):
-    db_type = str(value or 'general').strip().lower()
-    if db_type not in ('general', 'adult', 'audiobook', 'video'):
-        return None
-    return db_type
+gdrive_view_copy_bp.after_request(private_drive_response)
 
 
 @gdrive_view_copy_bp.route('/api/gdrive-view-copy/libraries', methods=['GET'])
@@ -35,12 +29,12 @@ def list_gdrive_view_copy_libraries():
     """gdrive 공유 링크가 포함된 카테고리 목록과, 각 카테고리의 뷰-복사 연결 설정
     (리모트/마운트 루트, 설정 완료 여부)을 반환한다. 플러그인이 "어느 카테고리가
     사전복사 대상인지"를 스스로 조회할 수 있게 하기 위한 메타 조회 API다."""
-    if not _develop_mode_enabled():
-        return jsonify({'success': False, 'error': '지원하지 않는 기능입니다.'}), 404
+    if not drive_mode_enabled():
+        return drive_rejection(404, 'unavailable')
 
-    db_type = _normalize_db_type(request.args.get('type'))
+    db_type = drive_media_type(request.args.get('type'))
     if not db_type:
-        return jsonify({'success': False, 'error': '알 수 없는 db_type 입니다.'}), 400
+        return drive_rejection(400, 'invalid_media_type')
 
     try:
         from services.category_service import CategoryService
@@ -61,8 +55,8 @@ def list_gdrive_view_copy_libraries():
                 'configured': bool(remote and mirror_path),
             })
         return jsonify({'success': True, 'type': db_type, 'libraries': items})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return query_failure(error)
 
 
 @gdrive_view_copy_bp.route('/api/gdrive-view-copy/status', methods=['GET'])
@@ -70,25 +64,24 @@ def list_gdrive_view_copy_libraries():
 def get_gdrive_view_copy_status():
     """책 한 권의 뷰-복사 상태를 뷰어를 열지 않고 조회한다. 실제 복사를 트리거하지
     않는 순수 조회 전용 엔드포인트 — 복사를 시키려면 /prefetch를 쓴다."""
-    if not _develop_mode_enabled():
-        return jsonify({'success': False, 'error': '지원하지 않는 기능입니다.'}), 404
+    if not drive_mode_enabled():
+        return drive_rejection(404, 'unavailable')
 
-    db_type = _normalize_db_type(request.args.get('type'))
+    db_type = drive_media_type(request.args.get('type'))
     if not db_type:
-        return jsonify({'success': False, 'error': '알 수 없는 db_type 입니다.'}), 400
+        return drive_rejection(400, 'invalid_media_type')
 
-    try:
-        book_id = int(request.args.get('book_id'))
-    except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'book_id가 올바르지 않습니다.'}), 400
+    book_id = parse_media_id(request.args.get('book_id'))
+    if book_id is None:
+        return drive_rejection(400, 'invalid_book_id')
 
     try:
         result = _lookup_gdrive_view_copy_status(db_type, book_id)
         if result is None:
-            return jsonify({'success': False, 'error': '도서를 찾을 수 없습니다.'}), 404
+            return drive_rejection(404, 'book_not_found')
         return jsonify({'success': True, **result})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return query_failure(error)
 
 
 @gdrive_view_copy_bp.route('/api/gdrive-view-copy/prefetch', methods=['POST'])
@@ -99,18 +92,19 @@ def prefetch_gdrive_view_copy():
     "이 카테고리 전체를 여행 전에 미리 당겨두기" 같은 플러그인을 만들 수 있다.
     동기 호출이며(내부에서 최대 수 초의 VFS 가시성 폴링 포함), 여러 권을 한 번에
     미리 복사하려는 플러그인은 이 엔드포인트를 book_id별로 순차 호출해야 한다."""
-    if not _develop_mode_enabled():
-        return jsonify({'success': False, 'error': '지원하지 않는 기능입니다.'}), 404
+    if not drive_mode_enabled():
+        return drive_rejection(404, 'unavailable')
 
-    data = request.get_json(silent=True) or {}
-    db_type = _normalize_db_type(data.get('type'))
+    data = drive_body()
+    if data is None:
+        return drive_rejection(400, 'json_object_required')
+    db_type = drive_media_type(data.get('type'))
     if not db_type:
-        return jsonify({'success': False, 'error': '알 수 없는 db_type 입니다.'}), 400
+        return drive_rejection(400, 'invalid_media_type')
 
-    try:
-        book_id = int(data.get('book_id'))
-    except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'book_id가 올바르지 않습니다.'}), 400
+    book_id = parse_media_id(data.get('book_id'))
+    if book_id is None:
+        return drive_rejection(400, 'invalid_book_id')
 
     try:
         from repositories.book_repository import BookRepository
@@ -120,7 +114,7 @@ def prefetch_gdrive_view_copy():
 
         row = BookRepository.get_book_file_path_with_permission(db_type, book_id, '', [])
         if not row:
-            return jsonify({'success': False, 'error': '도서를 찾을 수 없습니다.'}), 404
+            return drive_rejection(404, 'book_not_found')
 
         file_path = row['file_path']
         if not is_gdrive_url(file_path):
@@ -136,8 +130,8 @@ def prefetch_gdrive_view_copy():
             'resolved_locally': not is_gdrive_url(resolved_path),
             **status_result,
         })
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return query_failure(error)
 
 
 def _lookup_gdrive_view_copy_status(db_type, book_id):

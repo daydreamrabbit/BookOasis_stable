@@ -1,5 +1,5 @@
 # 1. Base Image
-FROM python:3.10-slim
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # 2. Environment Variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -19,7 +19,7 @@ WORKDIR /app
 # 둘 다 Debian에서 amd64 전용 패키지(iGPU/dGPU 자체가 x86 하드웨어라 arm64에는 없음).
 # GHCR 멀티아키텍처 빌드(linux/amd64,linux/arm64)가 arm64에서 apt-get install 시
 # "Unable to locate package"로 실패하는 것을 막기 위해 TARGETARCH가 amd64일 때만 설치한다.
-# tzdata: python:3.10-slim 베이스에는 /usr/share/zoneinfo가 없어, 이게 없으면 docker-compose의
+# tzdata: slim 베이스에는 /usr/share/zoneinfo가 없어, 이게 없으면 docker-compose의
 # TZ 환경변수를 설정해도 조용히 무시되고 컨테이너는 계속 UTC로 동작한다.
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -28,6 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gosu \
     tzdata \
     curl \
+    sqlite3 \
     unzip \
     && if [ "$TARGETARCH" = "amd64" ]; then \
          apt-get install -y --no-install-recommends intel-media-va-driver mesa-va-drivers libva2 vainfo; \
@@ -40,12 +41,42 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # (v2.4.3 CHANGELOG 참조). 이미지에 미리 심어두면 이 설치 단계 자체가 사라진다.
 # 일반 rclone이 아닌 mod 빌드를 쓰는 이유는 국내 커뮤니티에서 흔히 쓰는 구글 드라이브
 # 관련 확장 기능 때문 — 표준 rclone 릴리스와 CLI 호환.
-RUN curl -fsSL https://raw.githubusercontent.com/wiserain/rclone/mod/install.sh | bash
+# 릴리스의 SHA256SUMS와 대조한 압축 파일만 설치한다.
+ARG TARGETVARIANT
+RUN set -eu; \
+    release='v1.76.0-341'; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}/${TARGETVARIANT:-}" in \
+      amd64/*) arch=amd64; sha256=772ee2f7ab8a2089c87fa488b6a405569adfa38c79c008b014ce6ad9bf9482d0 ;; \
+      arm64/*) arch=arm64; sha256=a7afecb045799b23662a14f169dfca1ab973ef1199fa17c3abcd8d612d577384 ;; \
+      386/*|i386/*) arch=386; sha256=0708899bbca50af3f03cc6e983f23ba9202315337cd317944c4a83b1519cf7f4 ;; \
+      arm/v7|armhf/*) arch=arm-v7; sha256=704a34448dce930cfe67ddd16e48ae2875bc254df327d5b854f37aac3d5c3e90 ;; \
+      arm/v6) arch=arm-v6; sha256=b538df379488e07b97313627dfb5fdf104fa70a7e10f0327c70f1b584514259d ;; \
+      arm/*|armel/*) arch=arm; sha256=6924fc60bb117f7a6e0b73f7ceedbc9a0d22b687608124c11726389bda9a3b12 ;; \
+      *) echo "Unsupported rclone target architecture" >&2; exit 2 ;; \
+    esac; \
+    archive="rclone-${release}-linux-${arch}"; \
+    curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
+      "https://github.com/wiserain/rclone/releases/download/${release}/${archive}.zip" -o /tmp/rclone.zip; \
+    printf '%s  %s\n' "$sha256" /tmp/rclone.zip | sha256sum -c -; \
+    unzip -p /tmp/rclone.zip "${archive}/rclone" > /usr/bin/rclone; \
+    chmod 0755 /usr/bin/rclone; \
+    rm /tmp/rclone.zip
 
 # 5. Install Python Dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements-docker-pip.lock requirements-docker-py312.lock ./
+RUN set -eu; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64|arm64) \
+        python -m pip install --no-cache-dir --require-hashes --only-binary=:all: \
+          -r requirements-docker-pip.lock && \
+        python -m pip install --no-cache-dir --require-hashes --only-binary=:all: \
+          -r requirements-docker-py312.lock && \
+        python -m pip install --no-index --dry-run -r requirements.txt && \
+        python -m pip check ;; \
+      *) \
+        pip install --no-cache-dir --upgrade pip && \
+        pip install --no-cache-dir -r requirements.txt ;; \
+    esac
 
 # 6. Copy Source Code and Entrypoint
 COPY . .

@@ -1,12 +1,14 @@
 // navigation.js — 페이지 이동 관련 API
-import * as Renderer from './renderer.js?rev=20260928-comic-state-v2';
+import * as Renderer from './renderer.js';
 import * as Settings from './reader_settings.js';
-import { saveProgress } from '../viewer_progress.js?rev=20260927-tts-session-v8';
+import { saveProgress } from '../viewer_progress.js';
 import { state } from '../state.js'; // window.state 대신 ES 모듈 import 사용
 import { syncViewerFullscreenState, isMobileDevice } from './fullscreen_controller.js';
 import { getViewerControlCapabilities, normalizeViewerOverlayTab } from './control_capabilities.js';
 import { getAdjacentSpreadPage, getSpreadPageIndices } from './spread_layout.js';
 import { showViewerBoundaryNotice } from '../view_manager.js';
+import { focusViewerControl, focusViewerPanel, isViewerFocusLost } from './viewer_focus.js';
+import { scrollBehavior } from '../utils/motion.js';
 
 function isViewerDebugEnabled() {
   const v = String(localStorage.getItem('DEBUG_VIEWER') || '').toLowerCase();
@@ -199,11 +201,23 @@ export function toggleComicOverlay(options = {}) {
     }
   }
 
+  const openerButton = document.getElementById('btn-viewer-settings');
+  const focusWasOnButton = Boolean(openerButton) && document.activeElement === openerButton;
+  const focusWasInMenu = menu.contains(document.activeElement);
   menu.style.display = isOpening ? 'flex' : 'none';
   const settingsButton = document.querySelector('[data-action="toggle-overlay"]');
   if (settingsButton) {
     settingsButton.classList.toggle('is-active', isOpening);
     settingsButton.setAttribute('aria-pressed', String(isOpening));
+  }
+  // 설정 버튼으로 열면 초점을 설정 영역으로 옮긴다. 닫을 때 초점이 설정 안에 있었으면
+  // 화면이 정리된 뒤 설정 버튼(숨었으면 뷰어)으로 돌려 초점이 body로 빠지지 않게 한다.
+  if (isOpening && focusWasOnButton) {
+    focusViewerPanel(menu.querySelector('.ridi-view-settings'));
+  } else if (!isOpening && (focusWasInMenu || options.restoreFocus)) {
+    requestAnimationFrame(() => {
+      if (options.restoreFocus || isViewerFocusLost()) focusViewerControl(openerButton);
+    });
   }
   if (pdfNavBar) pdfNavBar.style.display = isOpening ? 'flex' : 'none';
   if (epubNavBar) epubNavBar.style.display = isOpening ? 'flex' : 'none';
@@ -334,7 +348,7 @@ export function markAsCompleted() {
 
     const { page: physicalPage, total: physicalTotal } = Renderer.getPhysicalProgress();
     saveProgress(state.activeBookId, physicalPage, physicalTotal);
-    import('../viewer_progress.js?rev=20260927-tts-session-v8').then(m => m.flushProgress());
+    import('../viewer_progress.js').then(m => m.flushProgress());
 
     alert(window.i18n.t('viewer.read_completed'));
     toggleComicOverlay();
@@ -353,7 +367,7 @@ export function nextComicPage() {
     if (atBottom) {
       import('../viewer_next_episode.js').then(m => m.handleNextEpisode(state.activeBookId));
     } else {
-      wrapper.scrollBy({ top: wrapper.clientHeight * 0.85, behavior: 'smooth' });
+      wrapper.scrollBy({ top: wrapper.clientHeight * 0.85, behavior: scrollBehavior() });
     }
   } else {
     const step = Settings.getComicPageStep ? Settings.getComicPageStep() : 1;
@@ -392,7 +406,7 @@ export function prevComicPage() {
       showViewerBoundaryNotice('start');
       return;
     }
-    wrapper.scrollBy({ top: -wrapper.clientHeight * 0.85, behavior: 'smooth' });
+    wrapper.scrollBy({ top: -wrapper.clientHeight * 0.85, behavior: scrollBehavior() });
   } else {
     const step = Settings.getComicPageStep ? Settings.getComicPageStep() : 1;
     const currentPage = Renderer.getComicCurrentPage();

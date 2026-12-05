@@ -1,7 +1,8 @@
 // 전역 검색 미리보기: 입력 중인 초안은 현재 목록에 적용하지 않고 작은 결과 패널로만 보여준다.
 import { state } from './state.js';
-import * as api from './api.js?rev=20260920-scan-response-v1';
-import { getBookCoverSrc } from './cover_fallback.js';
+import * as api from './api.js';
+import { getBookCoverSrc, handleCoverError } from './cover_fallback.js';
+import { createErrorReference, errorReference } from './app_state.js';
 
 let previewTimer = null;
 let previewController = null;
@@ -16,6 +17,15 @@ function escapeText(value) {
   return String(value ?? '').replace(/[&<>'"]/g, char => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
   })[char]);
+}
+
+// 미리보기 문구는 search 번역 키로 둔다. 화면 언어로 바뀐 글도 innerHTML에 넣기 전에 이스케이프한다.
+function translate(key, variables = {}) {
+  return window.i18n?.t?.(key, variables) ?? key;
+}
+
+function syncPreviewLabel(target) {
+  target?.setAttribute('aria-label', translate('search.preview_label'));
 }
 
 export function closeLibrarySearchPreview() {
@@ -35,8 +45,9 @@ export function closeLibrarySearchPreview() {
 function renderPreview(query, rows) {
   const target = panel();
   if (!target) return;
+  syncPreviewLabel(target);
   if (!rows.length) {
-    target.innerHTML = '<div class="library-search-preview-empty">검색 결과가 없습니다.</div>';
+    target.innerHTML = `<div class="library-search-preview-empty">${escapeText(translate('search.preview_empty'))}</div>`;
     target.hidden = false;
     return;
   }
@@ -55,7 +66,8 @@ function renderPreview(query, rows) {
       <button type="button" class="library-search-preview-item" data-search-preview-result
           data-series-name="${escapeText(seriesName)}" data-display-title="${escapeText(displayTitle)}"
           data-library-id="${escapeText(item.library_id)}" data-book-id="${escapeText(bookId)}">
-        <img class="library-search-preview-cover" src="${escapeText(cover)}" alt="" loading="lazy">
+        <img class="library-search-preview-cover" src="${escapeText(cover)}" alt="" loading="lazy"
+            data-format="${escapeText(item.file_format)}">
         <span class="library-search-preview-text">
           <span class="library-search-preview-title">${escapeText(displayTitle)}</span>
           <span class="library-search-preview-author">${escapeText(item.author || '')}</span>
@@ -63,7 +75,27 @@ function renderPreview(query, rows) {
       </button>`;
   }).join('');
 
-  target.innerHTML = `${items}<button type="button" class="library-search-preview-more" data-search-preview-more>“${escapeText(query)}” 전체 검색 결과 보기</button>`;
+  target.innerHTML = `${items}<button type="button" class="library-search-preview-more" data-search-preview-more>${escapeText(translate('search.preview_more', { query }))}</button>`;
+  for (const image of target.querySelectorAll('.library-search-preview-cover')) {
+    const title = image.closest('[data-search-preview-result]').dataset.displayTitle;
+    const showCoverFallback = () => handleCoverError(image, title, image.dataset.format);
+    image.addEventListener('error', showCoverFallback, { once: true });
+    if (image.complete && image.naturalWidth === 0) showCoverFallback();
+  }
+  target.hidden = false;
+}
+
+function renderPreviewFailure(target, failure) {
+  previewKey = null;
+  if (!target) return;
+  syncPreviewLabel(target);
+  const message = document.createElement('div');
+  message.className = 'library-search-preview-empty';
+  message.setAttribute('role', 'alert');
+  message.textContent = translate('search.preview_failed');
+  const reference = createErrorReference(errorReference(failure));
+  if (reference) message.append(reference);
+  target.replaceChildren(message);
   target.hidden = false;
 }
 
@@ -73,7 +105,8 @@ async function loadPreview(query, serial) {
   previewController = controller;
   const target = panel();
   if (target && (target.hidden || !target.innerHTML)) {
-    target.innerHTML = '<div class="library-search-preview-status"><i class="fa-solid fa-circle-notch fa-spin"></i> 검색 중...</div>';
+    syncPreviewLabel(target);
+    target.innerHTML = `<div class="library-search-preview-status"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> ${escapeText(translate('search.preview_loading'))}</div>`;
     target.hidden = false;
   }
 
@@ -92,13 +125,11 @@ async function loadPreview(query, serial) {
       signal: controller.signal,
     });
     if (serial !== previewSerial || controller.signal.aborted) return;
-    renderPreview(query, data.success ? (data.series || []) : []);
+    if (data.success) renderPreview(query, data.series || []);
+    else renderPreviewFailure(target, data);
   } catch (error) {
     if (error.name === 'AbortError' || serial !== previewSerial) return;
-    if (target) {
-      target.innerHTML = '<div class="library-search-preview-empty">검색 결과를 불러오지 못했습니다.</div>';
-      target.hidden = false;
-    }
+    renderPreviewFailure(target, error);
   }
 }
 
@@ -107,10 +138,14 @@ export function handleLibrarySearchDraft(value) {
   const action = document.getElementById('btn-library-search-action');
   if (action) {
     const isCommitted = !!state.searchQuery && (!query || query.toLowerCase() === String(state.searchQuery).toLowerCase());
+    // book_list.js의 updateSearchActionButtonUI와 같은 이름을 써서, 어느 쪽이 그려도 버튼 이름이 같다.
+    const actionKey = isCommitted ? 'common.reset' : 'common.search';
+    const actionLabel = escapeText(translate(actionKey));
     action.innerHTML = isCommitted
-      ? '<i class="fa-solid fa-xmark" aria-hidden="true"></i><span class="sr-only">검색 초기화</span>'
-      : '<i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><span class="sr-only">검색</span>';
-    action.title = isCommitted ? '검색 초기화' : '검색';
+      ? `<i class="fa-solid fa-xmark" aria-hidden="true"></i><span class="sr-only" data-i18n="${actionKey}">${actionLabel}</span>`
+      : `<i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><span class="sr-only" data-i18n="${actionKey}">${actionLabel}</span>`;
+    action.title = translate(actionKey);
+    action.dataset.i18nTitle = actionKey;
   }
   const key = JSON.stringify([state.currentLibraryType, query]);
   if (query && key === previewKey) return;

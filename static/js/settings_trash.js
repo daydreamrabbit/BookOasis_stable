@@ -1,6 +1,22 @@
-// settings_trash.js - 휴지통(삭제 관리) 클라이언트 처리 로직
+// settings_trash.js - 휴지통 클라이언트 처리 로직
+// 화면 문구는 settings.trash_* 키(언어팩)로 만들고, 언어를 바꾸면 마지막 목록을 새 언어로 다시 그린다.
+// 서버 문구는 아직 한국어만 있으므로 성공 안내는 화면에서 만들고, 실패는 번역된 안내에 서버 사유를 붙인다.
 let trashLibraryFilter = null;
 let trashListSerial = 0;
+let trashView = null;   // 마지막으로 그린 내용: { list } 또는 { failure }
+// 문의 번호 표시는 다른 화면과 같은 공용 모듈을 쓴다(이 파일은 일반 스크립트라 동적으로 불러온다).
+const trashAppState = import('./app_state.js').catch(() => null);
+const TRASH_DB_LABEL_KEYS = {
+    general: 'header.general_books',
+    adult: 'header.adult_books',
+    audiobook: 'header.audiobooks',
+    video: 'header.videos'
+};
+
+function trashT(key, vars = {}) {
+    const fullKey = key.includes('.') ? key : `settings.${key}`;
+    return window.i18n ? window.i18n.t(fullKey, vars) : fullKey;
+}
 window.setTrashLibraryFilter = (type,id,name) => {
     document.getElementById('trash-db-type').value = type;
     trashLibraryFilter = {id:Number(id),name:String(name || '')};
@@ -10,7 +26,7 @@ function updateTrashFilterLabel() {
     if (!label) return;
     label.hidden = !trashLibraryFilter;
     label.style.display = trashLibraryFilter ? 'inline-flex' : 'none';
-    label.textContent = trashLibraryFilter ? `${trashLibraryFilter.name} · 전체 카테고리 보기 ×` : '';
+    label.textContent = trashLibraryFilter ? trashT('trash_filter_active', {name: trashLibraryFilter.name}) : '';
 }
 function refreshTrashSidebar() {
     window.refreshLibraryCounts?.()?.catch(error=>console.warn('휴지통 카테고리 표시 갱신 실패',error));
@@ -91,46 +107,114 @@ function loadTrashList() {
         selectAllCheckbox.checked = false;
     }
     
-    body.innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 2rem; color: var(--app-text-muted);"><i class="fa-solid fa-circle-notch fa-spin"></i> 목록 로딩 중...</td></tr>';
+    trashView = null;
+    body.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 2rem; color: var(--app-text-muted);"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> ${escapeHtml(trashT('trash_loading'))}</td></tr>`;
     emptyState.style.display = 'none';
 
-    fetch('/api/admin/trash?'+params,{cache:'no-store',headers:{Accept:'application/json'}})
-        .then(res => {
-            if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) throw new Error('휴지통 목록 조회 실패');
-            return res.json();
-        })
+    return fetch('/api/admin/trash?'+params,{cache:'no-store',headers:{Accept:'application/json'}})
+        .then(readTrashResponse)
         .then(data => {
             if (serial !== trashListSerial) return;
-            if (!data.success) {
-                body.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 2rem; color: #ef4444;">데이터 로드 실패: ${escapeHtml(data.error)}</td></tr>`;
-                return;
-            }
-
-            const list = data[dbType] || [];
-            if (list.length === 0) {
-                body.innerHTML = '';
-                emptyState.style.display = 'block';
-                return;
-            }
-
-            body.innerHTML = list.map(item => `
-                <tr>
-                    <td class="trash-select-cell"><input type="checkbox" class="trash-item-checkbox" value="${item.id}" aria-label="도서 선택"></td>
-                    <td class="trash-title-cell">${escapeHtml(item.title)}</td>
-                    <td class="trash-path-cell">${escapeHtml(item.file_path)}</td>
-                    <td><span class="trash-library-badge">${escapeHtml(item.library_name)}</span></td>
-                    <td class="trash-date-cell">${item.deleted_at || '-'}</td>
-                    <td class="trash-actions-cell"><div class="trash-row-actions">
-                        <button type="button" class="trash-button" data-role="trash-restore-single" data-book-id="${item.id}">복구</button>
-                        <button type="button" class="trash-button trash-button-danger-outline" data-role="trash-delete-single" data-book-id="${item.id}">삭제</button>
-                    </div></td>
-                </tr>
-            `).join('');
+            renderTrashList(data[dbType] || []);
         })
-        .catch(err => {
+        .catch(failure => {
             if (serial !== trashListSerial) return;
-            body.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 2rem; color: #ef4444;">API 통신 오류: ${escapeHtml(err.message)}</td></tr>`;
+            return renderTrashFailure(failure);
         });
+}
+
+// JSON 응답이면 본문을, 실패면 { status, data } 모양의 실패를 던진다(연결 실패는 status 없음).
+function readTrashResponse(res) {
+    const json = res.headers.get('content-type')?.includes('application/json');
+    return (json ? res.json().catch(() => null) : Promise.resolve(null)).then(data => {
+        if (res.ok && data && data.success !== false) return data;
+        throw { status: res.status, data: data || {} };
+    });
+}
+
+// 실패 사유 한 줄과 문의 번호. 문의 번호도 오류 코드도 없는 5xx 문구는 번역되지 않은 예전 형식이므로
+// 공통 안내로 바꾼다. 연결 실패도 공통 안내를 쓴다.
+async function describeTrashFailure(failure) {
+    const helpers = await trashAppState;
+    const data = failure?.data || {};
+    const reference = helpers ? helpers.errorReference(data) : '';
+    let message = helpers ? helpers.stripErrorReference(data.error, reference) : String(data.error || '');
+    if (!failure?.status || (failure.status >= 500 && !data.error_code && !reference) || !message) {
+        message = trashT('common.try_again_later');
+    }
+    return { message, reference, helpers };
+}
+
+// 알림 창처럼 글만 쓸 수 있는 곳: 문의 번호를 이름표와 함께 한 번 붙인다.
+async function trashFailureText(failure) {
+    const { message, reference } = await describeTrashFailure(failure);
+    return reference ? `${message} · ${trashT('common.error_reference_label')}: ${reference}` : message;
+}
+
+function renderTrashList(list) {
+    const body = document.getElementById('trash-list-body');
+    const emptyState = document.getElementById('trash-empty-state');
+    trashView = { list };
+    if (list.length === 0) {
+        body.innerHTML = '';
+        emptyState.style.display = 'block';
+        return;
+    }
+    emptyState.style.display = 'none';
+    const checked = new Set(getSelectedTrashIds());
+    // 좁은 화면의 카드 배치에서 머리글 대신 시각 앞에 보여 줄 이름표(머리글 글자를 그대로 쓴다).
+    const dateLabel = escapeHtml(document.querySelector('.trash-table thead th:nth-child(5)')?.textContent.trim() || '');
+    const restore = escapeHtml(trashT('trash_restore'));
+    const remove = escapeHtml(trashT('trash_delete'));
+    body.innerHTML = list.map(item => `
+        <tr>
+            <td class="trash-select-cell"><label class="trash-select-hit"><input type="checkbox" class="trash-item-checkbox" value="${item.id}"${checked.has(Number(item.id)) ? ' checked' : ''} aria-label="${escapeHtml(trashT('trash_select_item', {title: item.title || ''}))}"></label></td>
+            <td class="trash-title-cell">${escapeHtml(item.title)}</td>
+            <td class="trash-path-cell">${escapeHtml(item.file_path)}</td>
+            <td class="trash-library-cell"><span class="trash-library-badge">${escapeHtml(item.library_name)}</span></td>
+            <td class="trash-date-cell" data-label="${dateLabel}">${escapeHtml(item.deleted_at) || '-'}</td>
+            <td class="trash-actions-cell"><div class="trash-row-actions">
+                <button type="button" class="trash-button" data-role="trash-restore-single" data-book-id="${item.id}">${restore}</button>
+                <button type="button" class="trash-button trash-button-danger-outline" data-role="trash-delete-single" data-book-id="${item.id}">${remove}</button>
+            </div></td>
+        </tr>
+    `).join('');
+}
+
+async function renderTrashFailure(failure) {
+    const serial = trashListSerial;
+    const { message, reference, helpers } = await describeTrashFailure(failure);
+    if (serial !== trashListSerial) return;
+    trashView = { failure };
+    const body = document.getElementById('trash-list-body');
+    const row = document.createElement('tr');
+    const cell = document.createElement('td');
+    cell.colSpan = 6;
+    cell.setAttribute('role', 'alert');
+    cell.style.cssText = 'text-align: center; padding: 2rem; color: var(--trash-danger-text);';
+    const text = document.createElement('p');
+    text.style.margin = '0';
+    text.textContent = `${trashT('trash_load_failed')} ${message}`;
+    cell.append(text);
+    const line = reference && helpers ? helpers.createErrorReference(reference) : null;
+    if (line) cell.append(line);
+    row.append(cell);
+    body.replaceChildren(row);
+    document.getElementById('trash-empty-state').style.display = 'none';
+}
+
+// 작업 뒤 목록을 다시 그리면 누른 줄의 버튼이 사라진다. 그때는 초점을 목록 영역으로 옮긴다.
+function keepTrashFocus(previous) {
+    if (previous && previous.isConnected && previous !== document.body) return;
+    document.querySelector('#settings-tab-trash .trash-table-scroll')?.focus({preventScroll: true});
+}
+
+function reloadTrashAfterChange(message, previous) {
+    alert(message);
+    return Promise.resolve(loadTrashList()).then(() => {
+        keepTrashFocus(previous);
+        refreshTrashSidebar();
+    });
 }
 
 function toggleAllTrashCheckboxes(master) {
@@ -150,7 +234,7 @@ function restoreSingleTrash(bookId) {
 function restoreSelectedTrash() {
     const ids = getSelectedTrashIds();
     if (ids.length === 0) {
-        alert('복구할 항목을 하나 이상 선택해 주세요.');
+        alert(trashT('trash_restore_none'));
         return;
     }
     restoreTrashBooks(ids);
@@ -158,8 +242,9 @@ function restoreSelectedTrash() {
 
 function restoreTrashBooks(bookIds) {
     const dbType = document.getElementById('trash-db-type').value;
+    const previous = document.activeElement;
     
-    if (!confirm(`${bookIds.length}권의 도서를 복구하시겠습니까? 복구 시 즉시 일반 도서 목록에 재노출됩니다.`)) {
+    if (!confirm(trashT('trash_restore_confirm', {count: bookIds.length}))) {
         return;
     }
     
@@ -168,17 +253,9 @@ function restoreTrashBooks(bookIds) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ db_type: dbType, book_ids: bookIds })
     })
-    .then(res => res.json())
-    .then(data => {
-        if (data.success) {
-            alert(data.message);
-            loadTrashList();
-            refreshTrashSidebar();
-        } else {
-            alert('복구 실패: ' + data.error);
-        }
-    })
-    .catch(err => alert('오류: ' + err.message));
+    .then(readTrashResponse)
+    .then(() => reloadTrashAfterChange(trashT('trash_restore_done', {count: bookIds.length}), previous))
+    .catch(async failure => alert(trashT('trash_restore_failed', {error: await trashFailureText(failure)})));
 }
 
 function deleteSingleTrash(bookId) {
@@ -188,7 +265,7 @@ function deleteSingleTrash(bookId) {
 function deleteSelectedTrash() {
     const ids = getSelectedTrashIds();
     if (ids.length === 0) {
-        alert('영구 삭제할 항목을 하나 이상 선택해 주세요.');
+        alert(trashT('trash_delete_none'));
         return;
     }
     deleteTrashBooks(ids);
@@ -196,80 +273,72 @@ function deleteSelectedTrash() {
 
 function deleteTrashBooks(bookIds) {
     const dbType = document.getElementById('trash-db-type').value;
+    const previous = document.activeElement;
     
-    if (!confirm(`선택한 ${bookIds.length}권의 도서를 DB에서 영구 삭제하시겠습니까?\n이 작업은 되돌릴 수 없으며 독서 진척도 정보도 함께 삭제됩니다.`)) {
+    if (!confirm(trashT('trash_delete_confirm', {count: bookIds.length}))) {
         return;
     }
 
     // 오버레이 표시 — 삭제 완료 전 다른 클릭 차단
-    _showTrashOverlay(`선택한 ${bookIds.length}권의 도서 데이터를 DB에서 영구 삭제 중입니다.\n잠시만 기다려 주세요.`);
+    _showTrashOverlay(trashT('trash_deleting', {count: bookIds.length}));
     
     fetch('/api/admin/trash/empty', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ db_type: dbType, book_ids: bookIds })
     })
-    .then(res => res.json())
-    .then(data => {
+    .then(readTrashResponse)
+    .then(() => {
         _hideTrashOverlay();
-        if (data.success) {
-            alert(data.message);
-            loadTrashList();
-            refreshTrashSidebar();
-        } else {
-            alert('삭제 실패: ' + data.error);
-        }
+        return reloadTrashAfterChange(trashT('trash_delete_done', {count: bookIds.length}), previous);
     })
-    .catch(err => {
+    .catch(async failure => {
         _hideTrashOverlay();
-        alert('오류: ' + err.message);
+        alert(trashT('trash_delete_failed', {error: await trashFailureText(failure)}));
     });
 }
 
-const TRASH_DB_LABELS = {
-    general: '일반',
-    adult: '성인',
-    audiobook: '오디오북',
-    video: '영상강좌'
-};
-
 function emptyTrashAll() {
     const dbType = document.getElementById('trash-db-type').value;
-    const dbLabel = TRASH_DB_LABELS[dbType] || dbType;
+    const dbLabel = trashT(TRASH_DB_LABEL_KEYS[dbType] || TRASH_DB_LABEL_KEYS.general);
     const libraryId = trashLibraryFilter?.id;
-    const scopeLabel = trashLibraryFilter ? `${dbLabel} · ${trashLibraryFilter.name} 카테고리` : `${dbLabel} 데이터베이스`;
+    const scopeLabel = trashLibraryFilter ? trashT('trash_scope_library', {type: dbLabel, name: trashLibraryFilter.name}) : dbLabel;
+    const previous = document.activeElement;
     
-    if (!confirm(`주의! 현재 ${scopeLabel} 휴지통 내의 모든 도서 데이터를 영구 삭제하시겠습니까?\n이 작업은 모든 읽기 상태와 기록을 완전히 삭제하며 되돌릴 수 없습니다.`)) {
+    if (!confirm(trashT('trash_empty_confirm', {scope: scopeLabel}))) {
         return;
     }
 
     // 오버레이 표시 — 비우기 완료 전 다른 클릭 차단
-    _showTrashOverlay(`휴지통 내의 모든 도서 및 표지 데이터를 영구 삭제 중입니다.\n잠시만 기다려 주세요.`);
+    _showTrashOverlay(trashT('trash_emptying'));
 
     fetch('/api/admin/trash/empty', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ db_type: dbType, ...(libraryId ? {library_id:libraryId} : {}) })
     })
-    .then(res => res.json())
-    .then(data => {
+    .then(readTrashResponse)
+    .then(() => {
         _hideTrashOverlay();
-        if (data.success) {
-            alert(data.message);
-            loadTrashList();
-            refreshTrashSidebar();
-        } else {
-            alert('휴지통 비우기 실패: ' + data.error);
-        }
+        return reloadTrashAfterChange(trashT('trash_empty_done'), previous);
     })
-    .catch(err => {
+    .catch(async failure => {
         _hideTrashOverlay();
-        alert('오류: ' + err.message);
+        alert(trashT('trash_empty_failed', {error: await trashFailureText(failure)}));
     });
 }
 
+// 언어를 바꾸면 이미 그린 줄(버튼 이름, 체크박스 이름, 실패 안내)과 서재 필터 안내를 새 언어로 다시 그린다.
+window.addEventListener('bookoasis_language_changed', () => {
+    if (!document.getElementById('trash-list-body')) return;
+    updateTrashFilterLabel();
+    if (trashView?.list) renderTrashList(trashView.list);
+    else if (trashView?.failure) renderTrashFailure(trashView.failure);
+});
+
 function escapeHtml(text) {
-    if (!text) return '';
+    if (text === null || text === undefined || text === '') return '';
+    text = String(text);
     const map = {
         '&': '&amp;',
         '<': '&lt;',

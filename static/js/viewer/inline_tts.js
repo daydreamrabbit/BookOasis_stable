@@ -1,12 +1,13 @@
 import { state } from '../state.js';
-import { getActiveViewerInstance } from './lifecycle_controller.js?rev=20260927-tts-session-v8';
-import { reportReadNow, getCurrentReadPosition } from './tts_sync.js?rev=20260927-tts-session-v8';
+import { vt } from './viewer_i18n.js';
+import { getActiveViewerInstance } from './lifecycle_controller.js';
+import { reportReadNow, getCurrentReadPosition } from './tts_sync.js';
 import {
   getTxtPageAdvanceWidth,
   getTxtPageMaxScroll,
   getTxtPageScrollLeft,
   setTxtPageScrollLeft,
-} from './txt_page_utils.js?rev=20260922-reader-session-v45';
+} from './txt_page_utils.js';
 
 const HOST_ID = 'viewer-tts-host';
 let host = null;
@@ -241,8 +242,8 @@ function onPlayerMessage(event) {
     playerPaused = !!message.paused;
     const button = document.getElementById('viewer-inline-tts-play');
     if (button) {
-      button.innerHTML = `<i class="fa-solid fa-${playerPaused ? 'play' : 'pause'}"></i>`;
-      button.title = playerPaused ? 'TTS 재생' : 'TTS 일시정지';
+      button.innerHTML = `<i aria-hidden="true" class="fa-solid fa-${playerPaused ? 'play' : 'pause'}"></i>`;
+      button.title = playerPaused ? vt('viewer.chrome.tts_play', 'TTS 재생') : vt('viewer.chrome.tts_pause', 'TTS 일시정지');
       button.setAttribute('aria-label', button.title);
     }
     if (playerPaused) { positionSequence += 1; clearHighlight(); }
@@ -300,7 +301,7 @@ async function ensureInlinePlayer({ autoplay = false, openSettings = false } = {
     host.id = HOST_ID;
     host.className = 'viewer-tts-host';
     frame = document.createElement('iframe');
-    frame.title = 'TTS 음성 재생 컨트롤';
+    frame.title = vt('viewer.chrome.tts_frame', 'TTS 음성 재생 컨트롤');
     frame.allow = 'autoplay; clipboard-write';
     frame.src = `/listen?book_id=${encodeURIComponent(bookId)}&db_type=${encodeURIComponent(dbType)}&embed=1&autoplay=${autoplay ? '1' : '0'}`;
     if (startPosition) frame.src += `#start=${encodeURIComponent(JSON.stringify(startPosition))}`;
@@ -315,9 +316,9 @@ async function ensureInlinePlayer({ autoplay = false, openSettings = false } = {
     play.id = 'viewer-inline-tts-play';
     play.className = 'seekbar-btn';
     play.type = 'button';
-    play.title = 'TTS 재생';
+    play.title = vt('viewer.chrome.tts_play', 'TTS 재생');
     play.setAttribute('aria-label', play.title);
-    play.innerHTML = '<i class="fa-solid fa-play"></i>';
+    play.innerHTML = '<i aria-hidden="true" class="fa-solid fa-play"></i>';
     play.onclick = () => {
       unlockPlayerAudio();
       postToPlayer({ type: 'toggle-play' });

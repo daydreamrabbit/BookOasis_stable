@@ -240,7 +240,7 @@ def detect_mount_root_via_rc(rc_urls, physical_path):
         print("[Vfs-MountDetect] physical_path가 비어 있어 감지를 건너뜀")
         return None
 
-    print(f"[Vfs-MountDetect] 감지 시작: physical_path='{physical_path}', rc_urls={rc_urls}")
+    print("[Vfs-MountDetect] rclone RC 후보 확인")
 
     for rc_url in rc_urls:
         try:
@@ -251,32 +251,32 @@ def detect_mount_root_via_rc(rc_urls, physical_path):
                 raw_body = resp.read().decode('utf-8')
                 payload = json.loads(raw_body)
         except Exception as e:
-            print(f"[Vfs-MountDetect] RC 서버 '{rc_url}' 조회 실패(다음 후보로 계속): {e}{_docker_localhost_rc_hint(rc_url)}")
+            print(f"[Vfs-MountDetect] RC 조회 실패: {type(e).__name__}{_docker_localhost_rc_hint(rc_url)}")
             continue
 
-        print(f"[Vfs-MountDetect] RC 서버 '{rc_url}' 응답: {raw_body}")
 
         mount_points = payload.get('mountPoints') if isinstance(payload, dict) else None
         if not isinstance(mount_points, list):
-            print(f"[Vfs-MountDetect] RC 서버 '{rc_url}' 응답에 mountPoints 배열이 없음 (payload keys: {list(payload.keys()) if isinstance(payload, dict) else type(payload)})")
+            print("[Vfs-MountDetect] RC 응답에 mountPoints 목록이 없음")
             continue
         if not mount_points:
-            print(f"[Vfs-MountDetect] RC 서버 '{rc_url}': 현재 활성 마운트가 0개 (rclone mount로 마운트된 게 아니라 rclone.conf 상의 원격 자체를 다른 방식(fstab 등)으로 마운트했을 가능성)")
+            print("[Vfs-MountDetect] RC에 활성 마운트가 없음")
 
         best_match = None
         for entry in mount_points:
+            if not isinstance(entry, dict):
+                continue
             mp = str(entry.get('MountPoint') or '').replace('\\', '/').rstrip('/')
-            print(f"[Vfs-MountDetect]   후보 마운트: Fs='{entry.get('Fs')}', MountPoint='{mp}' -> {'일치' if (physical_path == mp or physical_path.startswith(mp + '/')) else '불일치'}")
             if not mp:
                 continue
             if physical_path == mp or physical_path.startswith(mp + '/'):
                 if best_match is None or len(mp) > len(best_match):
                     best_match = mp
         if best_match:
-            print(f"[Vfs-MountDetect] 감지 성공: '{best_match}'")
+            print("[Vfs-MountDetect] RC에서 일치하는 마운트 확인")
             return best_match
 
-    print(f"[Vfs-MountDetect] 감지 실패: physical_path='{physical_path}'를 포함하는 마운트를 못 찾음")
+    print("[Vfs-MountDetect] RC에서 일치하는 마운트를 찾지 못함")
     return None
 
 

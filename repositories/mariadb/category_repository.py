@@ -2,7 +2,27 @@
 """
 category_repository.py – MariaDB 전용 카테고리(도서관) 관리 및 커버 스캔 데이터 액세스 레이어
 """
+import pymysql
+
 import database
+from utils.library_errors import LibraryFormError
+from utils.media_types import DEFAULT_LIBRARY_KINDS, UNSPECIFIED_LIBRARY_KIND
+from repositories.mariadb.favorite_backfill import mark_personal_favorite_write
+from repositories.library_access import has_library_access
+from repositories.library_group_errors import LibraryGroupNotFound
+
+
+def _lock_library_kind(cursor, code):
+    """Serialize assignment and deletion of this kind until the caller commits."""
+    cursor.execute("SELECT is_builtin FROM library_kinds WHERE code = %s FOR UPDATE", (code,))
+    return cursor.fetchone()
+
+
+def _require_library_kind_for_write(cursor, code):
+    if code in (None, '', UNSPECIFIED_LIBRARY_KIND) or code in DEFAULT_LIBRARY_KINDS:
+        return
+    if _lock_library_kind(cursor, code) is None:
+        raise LibraryFormError('invalid_content_kind', 'api.library_mutation.invalid_content_kind')
 
 
 def _dynamic_insert(cursor, table, row, overrides=None, exclude=('id',)):
@@ -61,7 +81,10 @@ class CategoryRepository:
         try:
             cursor.execute("UPDATE library_groups SET name = %s WHERE id = %s", (name, group_id))
             if cursor.rowcount == 0:
-                raise ValueError('그룹을 찾을 수 없습니다.')
+                # MariaDB also reports zero changed rows when the name is unchanged.
+                cursor.execute("SELECT 1 FROM library_groups WHERE id = %s", (group_id,))
+                if cursor.fetchone() is None:
+                    raise LibraryGroupNotFound('그룹을 찾을 수 없습니다.')
             conn.commit()
         except Exception:
             conn.rollback()
@@ -78,7 +101,7 @@ class CategoryRepository:
             cursor.execute("DELETE FROM plugin_group_assignments WHERE group_id = %s", (group_id,))
             cursor.execute("DELETE FROM library_groups WHERE id = %s", (group_id,))
             if cursor.rowcount == 0:
-                raise ValueError('그룹을 찾을 수 없습니다.')
+                raise LibraryGroupNotFound('그룹을 찾을 수 없습니다.')
             conn.commit()
         except Exception:
             conn.rollback()
@@ -120,8 +143,10 @@ class CategoryRepository:
                 (code, name)
             )
             conn.commit()
-        except Exception:
+        except Exception as error:
             conn.rollback()
+            if isinstance(error, pymysql.err.IntegrityError) and error.args and error.args[0] == 1062:
+                raise LibraryFormError('library_kind_duplicate', 'api.library_kind.duplicate') from error
             raise
         finally:
             conn.close()
@@ -133,10 +158,14 @@ class CategoryRepository:
         try:
             cursor.execute("UPDATE library_kinds SET name = %s WHERE code = %s", (name, code))
             if cursor.rowcount == 0:
-                raise ValueError('속성을 찾을 수 없습니다.')
+                cursor.execute("SELECT 1 FROM library_kinds WHERE code = %s", (code,))
+                if not cursor.fetchone():
+                    raise LibraryFormError('library_kind_missing', 'api.library_kind.not_found')
             conn.commit()
-        except Exception:
+        except Exception as error:
             conn.rollback()
+            if isinstance(error, pymysql.err.IntegrityError) and error.args and error.args[0] == 1062:
+                raise LibraryFormError('library_kind_duplicate', 'api.library_kind.duplicate') from error
             raise
         finally:
             conn.close()
@@ -147,16 +176,15 @@ class CategoryRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
-            cursor.execute("SELECT is_builtin FROM library_kinds WHERE code = %s", (code,))
-            row = cursor.fetchone()
+            row = _lock_library_kind(cursor, code)
             if not row:
-                raise ValueError('속성을 찾을 수 없습니다.')
+                raise LibraryFormError('library_kind_missing', 'api.library_kind.not_found')
             if int(row['is_builtin'] or 0) == 1:
-                raise ValueError('기본 속성은 삭제할 수 없습니다. 이름만 바꿀 수 있습니다.')
+                raise LibraryFormError('library_kind_builtin', 'api.library_kind.builtin')
             cursor.execute("SELECT COUNT(*) AS used FROM libraries WHERE content_kind = %s", (code,))
             used = int(cursor.fetchone()['used'] or 0)
             if used > 0:
-                raise ValueError(f'{used}개 카테고리가 이 속성을 사용 중이라 삭제할 수 없습니다.')
+                raise LibraryFormError('library_kind_in_use', 'api.library_kind.in_use', count=used)
             cursor.execute("DELETE FROM library_kinds WHERE code = %s", (code,))
             conn.commit()
         except Exception:
@@ -240,6 +268,7 @@ class CategoryRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
+            _require_library_kind_for_write(cursor, content_kind)
             cursor.execute(
                 """
                 INSERT INTO libraries
@@ -271,6 +300,7 @@ class CategoryRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
+            _require_library_kind_for_write(cursor, content_kind)
             cursor.execute(
                 """
                 UPDATE libraries
@@ -389,11 +419,12 @@ class CategoryRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
+            _require_library_kind_for_write(cursor, content_kind)
             cursor.execute(
                 """
                 INSERT INTO libraries
-                (name, physical_path, cron_schedule, last_scanned_at, scan_status, is_remote, vfs_refresh_before_scan, rclone_rc_url, icon, color, hide_cover, gdrive_copy_remote, gdrive_view_local_mirror_path, cover_aspect_ratio, hide_title, use_folder_cover, content_kind)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (name, physical_path, cron_schedule, last_scanned_at, scan_status, is_remote, vfs_refresh_before_scan, rclone_rc_url, icon, color, hide_cover, gdrive_copy_remote, gdrive_view_local_mirror_path, cover_aspect_ratio, hide_title, use_folder_cover, content_kind, schedule_changed_epoch)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, UNIX_TIMESTAMP())
                 """,
                 (name, physical_path, cron_schedule, last_scanned_at, scan_status, is_remote, vfs_refresh_before_scan, rclone_rc_url, icon, color, hide_cover, gdrive_copy_remote, gdrive_view_local_mirror_path, cover_aspect_ratio, hide_title, use_folder_cover, content_kind)
             )
@@ -424,8 +455,16 @@ class CategoryRepository:
         cursor_dst = conn_dst.cursor()
         
         try:
+            cursor_src.execute(
+                "SELECT 1 FROM user_favorites f JOIN books b ON b.id = f.book_id "
+                "WHERE b.library_id = %s LIMIT 1", (library_id,)
+            )
+            if cursor_src.fetchone():
+                mark_personal_favorite_write(cursor_dst)
+
             # 목적지 DB에 카테고리 삽입 — new_lib_data(SELECT * 결과)의 컬럼을 그대로 옮기므로
             # group_id/sort_order를 포함해 스키마의 모든 컬럼이 자동으로 함께 이관된다.
+            _require_library_kind_for_write(cursor_dst, new_lib_data.get('content_kind'))
             new_lib_id = _dynamic_insert(cursor_dst, 'libraries', new_lib_data, overrides={'name': new_lib_name})
 
             book_id_map = {}
@@ -525,33 +564,20 @@ class CategoryRepository:
         finally:
             conn.close()
 
-    @staticmethod
-    def check_user_category_access(db_type, user_id, library_id):
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                "SELECT 1 FROM user_category_permissions WHERE user_id = %s AND library_id = %s AND has_access = 1",
-                (user_id, library_id)
-            )
-            row = cursor.fetchone()
-            return row is not None
-        except Exception:
-            return True
-        finally:
-            conn.close()
+    check_user_category_access = staticmethod(has_library_access)
 
     @staticmethod
-    def update_library_scan_success(db_type, library_id, end_str):
+    def update_library_scan_success(db_type, library_id, end_str, *, end_iso=None):
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
             cursor.execute("""
                 UPDATE libraries 
                 SET scan_status = 'ready', 
-                    last_scanned_at = %s 
+                    last_scanned_at = %s,
+                    last_scanned_at_iso = %s
                 WHERE id = %s
-            """, (end_str, library_id))
+            """, (end_str, end_iso, library_id))
             conn.commit()
             return True
         except Exception as e:
@@ -567,11 +593,13 @@ class CategoryRepository:
         try:
             cursor.execute("""
                 UPDATE libraries 
-                SET cron_schedule = %s, 
+                SET schedule_changed_epoch = CASE WHEN NOT (BINARY cron_schedule <=> BINARY %s)
+                    THEN UNIX_TIMESTAMP() ELSE schedule_changed_epoch END,
+                    cron_schedule = %s,
                     vfs_refresh_before_scan = %s, 
                     rclone_rc_url = %s 
                 WHERE id = %s
-            """, (cron_schedule, vfs_refresh_before_scan, rclone_rc_url, library_id))
+            """, (cron_schedule, cron_schedule, vfs_refresh_before_scan, rclone_rc_url, library_id))
             conn.commit()
             return True
         except Exception as e:
@@ -588,9 +616,11 @@ class CategoryRepository:
         try:
             cursor.execute("""
                 UPDATE libraries
-                SET schedule_enabled = %s
+                SET schedule_changed_epoch = CASE WHEN NOT (schedule_enabled <=> %s)
+                    THEN UNIX_TIMESTAMP() ELSE schedule_changed_epoch END,
+                    schedule_enabled = %s
                 WHERE id = %s
-            """, (1 if enabled else 0, library_id))
+            """, (int(bool(enabled)), int(bool(enabled)), library_id))
             conn.commit()
             return True
         except Exception as e:

@@ -1,0 +1,423 @@
+/* 설정 > 스캔 스케줄·대기열, 스캔 리포트, 메타데이터 수집 이력 표의 좁은 화면 배치.
+ *
+ * 넓은 화면의 표(머리글, 열 폭, 동작)는 그대로 둔다. 같은 <table>의 행을 카드 한 장씩으로 쌓아
+ * 이름·상태·작업이 가로 스크롤 없이 한 화면에 보이게 한다. 나머지 열은 카드 안에서 머리글 문구를 라벨로 달고 이어진다.
+ *
+ * 언제 쌓는가
+ * - 768px 이하(휴대폰): 항상 쌓는다. 스크립트 없이 이 파일만으로 된다.
+ * - 769~1024px(태블릿): 표로 그리면 감싼 틀보다 넓어 옆으로 넘칠 때만 쌓는다. static/js/settings/stacked_table.js가
+ *   실제 폭을 재서, 표로 그려도 들어가는 표에 data-table-fits를 붙인다. 그 표는 아래 카드 규칙에서 빠져 예전 표 그대로다.
+ *   스크립트가 돌지 않으면 이 폭에서도 카드로 보인다(읽을 수는 있다).
+ * - 1025px 이상: 이 파일의 카드 규칙이 닿지 않는다.
+ *
+ * - 칸의 열 이름(data-col)과 라벨(data-label)은 stacked_table.js가 머리글에서 복사한다.
+ *   그 스크립트가 돌지 않아도 칸은 문서 순서대로 한 줄씩 쌓이므로 가로 스크롤은 생기지 않는다.
+ * - 대기열 표는 queue.js가 행의 innerHTML을 비교해 다시 그릴지 정한다. 칸에 속성을 더하면 매번 새로 그리게 되므로
+ *   이 표만 열 순서(nth-child)로 배치한다.
+ * - 카드는 줄바꿈되는 flex다. 칸은 기본으로 한 줄을 다 쓰고, 한 줄에 나란히 둘 칸만 폭을 따로 정한다.
+ *   나란히 둔 칸은 자리가 모자라면(320px, 긴 번역) 다음 줄로 내려가므로 카드 밖으로 밀리지 않는다.
+ * - 한 표 안에서는 모든 열에 order를 주거나 하나도 주지 않는다. 일부에만 주면 order가 없는 칸(0)이 맨 앞으로 온다.
+ * - 포커스를 받는 요소의 보이는 순서는 문서 순서(Tab 순서)와 같게 둔다.
+ * - !important는 행을 그리는 코드의 인라인 style과 mobile.css의 !important를 넘어야 하는 선언에만 쓴다.
+ */
+
+/* ── 0. 모든 화면 폭: 키보드·터치로 쓰는 데 필요한 것만. 표의 모양과 자리는 바꾸지 않는다 ───────── */
+
+/* '사용' 스위치의 실제 체크박스는 화면에 보이지 않는다. 키보드 포커스는 스위치에 표시한다. */
+table[data-stack-table="schedule"] [data-role="schedule-enabled-toggle"]:focus-visible + .toggle-switch-slider {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: 2px;
+}
+
+/* 스캔 정보(점 + '3달 전')는 누르면 자동 스캔 여부와 정확한 시각이 펼쳐지는 버튼이다.
+   마우스를 올려야만 보이던 내용을 터치와 키보드로도 볼 수 있다. 버튼의 기본 모양을 지워 예전 글자 그대로 보이게 한다. */
+table[data-stack-table="schedule"] .schedule-scan-info {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-align: inherit;
+    cursor: pointer;                /* style.css의 help(물음표)는 '올려 두면 보인다'는 뜻이었다 */
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+/* 글자 크기는 그대로 두고 누를 수 있는 자리만 칸 전체로 넓힌다. 칸 밖으로는 나가지 않으므로 옆 행을 가리지 않는다. */
+table[data-stack-table="schedule"] td[data-role="schedule-scan-info"] {
+    position: relative;
+}
+
+table[data-stack-table="schedule"] .schedule-scan-info::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+}
+
+table[data-stack-table="schedule"] .schedule-scan-info:focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+
+/* 펼친 내용. 칸 폭 안에서 줄을 바꾼다(mobile.css는 칸에 nowrap을 준다). */
+table[data-stack-table="schedule"] .schedule-scan-detail:not([hidden]) {
+    display: block;
+    margin-top: .3rem;
+    color: var(--app-text-secondary);
+    font-size: .75rem;
+    line-height: 1.4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+/* 작업 메뉴: 키보드로 옮겨 다니는 항목을 표시한다. 마우스로 열었을 때는 나타나지 않는다. */
+#schedule-action-context-menu .context-menu-item:focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: -2px;
+    background: color-mix(in srgb, var(--app-accent) 20%, transparent);
+    color: var(--app-text-primary);
+}
+
+@media (max-width: 1024px) {
+    /* ── 1. 표 → 카드 목록 ─────────────────────────────────────────────── */
+    table[data-stack-table]:not([data-table-fits]) {
+        display: block;
+        width: 100%;
+        /* mobile.css 800px, style.css 900px, 수집 이력 표의 인라인 600px */
+        min-width: 0 !important;
+    }
+
+    table[data-stack-table]:not([data-table-fits]) > thead {
+        display: none;
+    }
+
+    table[data-stack-table]:not([data-table-fits]) > tbody {
+        display: block;
+    }
+
+    table[data-stack-table]:not([data-table-fits]) > tbody > tr {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: .4rem .75rem;
+        padding: .9rem .75rem;
+        border-top: 1px solid var(--app-border);
+        /* 행의 인라인 구분선(흰색 5%)은 밝은 테마에서 보이지 않아 위쪽 구분선으로 바꾼다. */
+        border-bottom: 0 !important;
+    }
+
+    table[data-stack-table]:not([data-table-fits]) > tbody > tr:first-child {
+        border-top: 0;
+    }
+
+    table[data-stack-table]:not([data-table-fits]) > tbody > tr > td {
+        display: block;
+        flex: 1 1 100%;
+        min-width: 0;
+        padding: 0 !important;
+        border: 0 !important;
+        font-size: .88rem;
+        line-height: 1.45;
+        text-align: start !important;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    /* 불러오는 중·비어 있음·오류 안내처럼 한 칸이 행 전체를 쓰는 경우 */
+    table[data-stack-table]:not([data-table-fits]) > tbody > tr > td[colspan] {
+        padding: .6rem 0 !important;
+        text-align: center !important;
+    }
+
+    /* 카드의 제목: 서재 이름, 대기열의 대상, 파일 이름, 작품 이름 */
+    table[data-stack-table="schedule"]:not([data-table-fits]) td[data-col="name"],
+    table[data-stack-table="queue"]:not([data-table-fits]) > tbody > tr > td:nth-child(4),
+    table[data-stack-table="scan-history"]:not([data-table-fits]) td[data-col="name"],
+    table[data-stack-table="report-errors"]:not([data-table-fits]) td[data-col="file"],
+    table[data-stack-table="metadata-history"]:not([data-table-fits]) td:is([data-col="category"], [data-col="title"]) {
+        color: var(--app-text-primary);
+        font-size: 1rem;
+        font-weight: 650;
+    }
+
+    /* ── 2. 머리글이 사라진 자리의 라벨 ─────────────────────────────────── */
+    /* 값만으로 뜻을 알기 어려운 열에 머리글 문구를 그대로 붙인다. 이름·상태 배지·버튼에는 붙이지 않는다. */
+    table[data-stack-table="schedule"]:not([data-table-fits]) td:is([data-col="enabled"], [data-col="scan"])::before,
+    table[data-stack-table="scan-history"]:not([data-table-fits]) td:is([data-col="elapsed"], [data-col="started"], [data-col="finished"])::before,
+    table[data-stack-table="report-errors"]:not([data-table-fits]) td[data-col="detail"]::before,
+    table[data-stack-table="metadata-history"]:not([data-table-fits]) td:is([data-col="status"], [data-col="started"], [data-col="counts"],
+                                                                             [data-col="source"], [data-col="reason"], [data-col="updated"])::before {
+        content: attr(data-label);
+        flex: none;
+        color: var(--app-text-secondary);
+        font-size: .78rem;
+        font-weight: 600;
+    }
+
+    /* 짧은 값: 라벨 옆에 값을 두고, 자리가 모자라면 값이 다음 줄로 내려간다. */
+    table[data-stack-table="schedule"]:not([data-table-fits]) td:is([data-col="enabled"], [data-col="scan"]),
+    table[data-stack-table="scan-history"]:not([data-table-fits]) td:is([data-col="elapsed"], [data-col="started"], [data-col="finished"]),
+    table[data-stack-table="metadata-history"]:not([data-table-fits]) td:is([data-col="status"], [data-col="started"], [data-col="source"],
+                                                                             [data-col="reason"], [data-col="updated"]) {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: .1rem .6rem;
+    }
+
+    /* 긴 라벨이나 여러 줄 값: 라벨을 값 위에 둔다. */
+    table[data-stack-table="report-errors"]:not([data-table-fits]) td[data-col="detail"]::before,
+    table[data-stack-table="metadata-history"]:not([data-table-fits]) td[data-col="counts"]::before {
+        display: block;
+        margin-bottom: .15rem;
+    }
+
+    /* ── 3. 스캔 스케줄: 이름 / 상태 / 경로 / 사용 / 스캔 정보 / 설정 · 작업 ── */
+    /* 스캔 정보는 누르는 버튼이므로 문서에서 앞선 경로·사용 스위치보다 아래에 둔다(Tab 순서 = 보이는 순서). */
+    table[data-stack-table="schedule"]:not([data-table-fits]) td[data-col="name"] {
+        order: 1;
+    }
+
+    table[data-stack-table="schedule"]:not([data-table-fits]) td[data-col="status"] {
+        order: 2;
+        flex: 0 0 auto;
+    }
+
+    table[data-stack-table="schedule"]:not([data-table-fits]) td[data-col="path"] {
+        order: 3;
+    }
+
+    table[data-stack-table="schedule"]:not([data-table-fits]) td[data-col="enabled"] {
+        order: 4;
+        align-items: center;
+        justify-content: space-between;
+        min-height: 44px;
+    }
+
+    table[data-stack-table="schedule"]:not([data-table-fits]) td[data-col="scan"] {
+        order: 5;
+        align-items: center;
+    }
+
+    /* 설정 · 작업 버튼은 반씩 나눠 쓴다. 글자가 버튼 폭보다 길면 버튼이 한 줄씩 차지한다. */
+    table[data-stack-table="schedule"]:not([data-table-fits]) td:is([data-col="config"], [data-col="action"]) {
+        display: flex;
+        flex: 1 1 5rem;
+        min-width: min-content;
+    }
+
+    table[data-stack-table="schedule"]:not([data-table-fits]) td[data-col="config"] {
+        order: 6;
+    }
+
+    table[data-stack-table="schedule"]:not([data-table-fits]) td[data-col="action"] {
+        order: 7;
+    }
+
+    table[data-stack-table="schedule"]:not([data-table-fits]) td:is([data-col="config"], [data-col="action"]) .btn-toggle {
+        flex: 1 1 auto;
+        justify-content: center;
+        font-size: .85rem !important;   /* 인라인 0.75rem */
+    }
+
+    /* 넓은 화면에서는 테두리 없는 글자 버튼이다. 카드에서는 누르는 자리가 보이도록 테두리를 둔다. */
+    table[data-stack-table="schedule"]:not([data-table-fits]) td[data-col="config"] .btn-toggle {
+        border: 1px solid var(--app-border);
+    }
+
+    /* 경로: 누르면 전체 경로가 펼쳐진다. 펼칠 내용이 있는 경로(aria-expanded)만 점선 밑줄로 알린다. */
+    table[data-stack-table="schedule"]:not([data-table-fits]) .schedule-path-toggle {
+        min-height: 44px;
+        font-size: .85rem;
+    }
+
+    table[data-stack-table="schedule"]:not([data-table-fits]) .schedule-path-toggle[aria-expanded] {
+        text-decoration: underline dotted;
+        text-underline-offset: .2em;
+    }
+
+    /* 스캔 정보: 버튼 자체를 44px로 키우고(칸 전체로 넓힌 자리는 거둔다), 경로처럼 점선 밑줄로 펼칠 내용이 있음을 알린다. */
+    table[data-stack-table="schedule"]:not([data-table-fits]) .schedule-scan-info {
+        min-width: 44px;
+        min-height: 44px;
+        justify-content: flex-start;
+    }
+
+    table[data-stack-table="schedule"]:not([data-table-fits]) .schedule-scan-info::after {
+        content: none;
+    }
+
+    table[data-stack-table="schedule"]:not([data-table-fits]) .schedule-scan-info .schedule-scan-time {
+        text-decoration: underline dotted;
+        text-underline-offset: .2em;
+    }
+
+    /* 펼친 내용은 라벨·버튼 아래의 한 줄을 다 쓴다. */
+    table[data-stack-table="schedule"]:not([data-table-fits]) .schedule-scan-detail:not([hidden]) {
+        flex: 1 1 100%;
+        margin-top: 0;
+        font-size: .82rem;
+    }
+
+    /* 스위치 모양(44 x 24px)은 그대로 두고 누를 수 있는 자리만 44 x 44px로 넓힌다.
+       스위치의 테두리가 1px이므로 테두리 바깥쪽 기준으로 위아래 10px씩이다. */
+    table[data-stack-table="schedule"]:not([data-table-fits]) td[data-col="enabled"] .toggle-switch-slider::after {
+        content: "";
+        position: absolute;
+        top: -11px;
+        right: -1px;
+        bottom: -11px;
+        left: -1px;
+    }
+
+    /* ── 4. 대기열: #순번 · 대상 / 작업 종류 / 상태(대기 취소) / 시각(실행 취소) ── */
+    table[data-stack-table="queue"]:not([data-table-fits]) > tbody > tr > td:nth-child(1):not([colspan]) {
+        order: 1;
+        flex: 0 0 auto;
+    }
+
+    table[data-stack-table="queue"]:not([data-table-fits]) > tbody > tr > td:nth-child(1):not([colspan])::before {
+        content: "#";
+    }
+
+    /* 순번 옆의 남는 폭을 모두 쓴다. 긴 이름은 그 안에서 줄바꿈된다. */
+    table[data-stack-table="queue"]:not([data-table-fits]) > tbody > tr > td:nth-child(4) {
+        order: 2;
+        flex: 1 1 0;
+    }
+
+    table[data-stack-table="queue"]:not([data-table-fits]) > tbody > tr > td:nth-child(3) {
+        order: 3;
+    }
+
+    table[data-stack-table="queue"]:not([data-table-fits]) > tbody > tr > td:nth-child(2) {
+        order: 4;
+    }
+
+    table[data-stack-table="queue"]:not([data-table-fits]) > tbody > tr > td:nth-child(5) {
+        order: 5;
+    }
+
+    table[data-stack-table="queue"]:not([data-table-fits]) .queue-row-layout {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: .5rem;
+    }
+
+    table[data-stack-table="queue"]:not([data-table-fits]) .action-btn {
+        min-width: 44px;
+        margin-left: 0 !important;      /* 인라인 8px. 간격은 위의 gap이 맡는다. */
+        justify-content: center;
+    }
+
+    /* ── 5. 최근 스캔 히스토리: 이름 / 상태 · 종류 / 경과 / 시작 / 종료 (+ 실패 원인) ── */
+    table[data-stack-table="scan-history"]:not([data-table-fits]) td[data-col="name"] {
+        order: 1;
+    }
+
+    table[data-stack-table="scan-history"]:not([data-table-fits]) td[data-col="status"] {
+        order: 2;
+        flex: 0 0 auto;
+    }
+
+    table[data-stack-table="scan-history"]:not([data-table-fits]) td[data-col="trigger"] {
+        order: 3;
+        flex: 1 1 auto;
+    }
+
+    table[data-stack-table="scan-history"]:not([data-table-fits]) td[data-col="elapsed"] {
+        order: 4;
+    }
+
+    table[data-stack-table="scan-history"]:not([data-table-fits]) td[data-col="started"] {
+        order: 5;
+    }
+
+    table[data-stack-table="scan-history"]:not([data-table-fits]) td[data-col="finished"] {
+        order: 6;
+    }
+
+    /* 실패 원인은 바로 위 카드에 붙여 보여 준다. */
+    table[data-stack-table="scan-history"]:not([data-table-fits]) > tbody > tr.scan-history-failure-reason {
+        padding-top: 0;
+        border-top: 0;
+    }
+
+    table[data-stack-table="scan-history"]:not([data-table-fits]) > tbody > tr.scan-history-failure-reason > td[colspan] {
+        padding: 0 !important;
+        text-align: start !important;
+    }
+
+    /* ── 6. 메타데이터 수집 이력 ─────────────────────────────────────────── */
+    /* 작업 목록: 카테고리 / 상태 / 시작 시각 / 건수 / 작품별 결과 버튼
+       작품별 결과: 작품명 / 상태 / 수집원 / 결과·사유 / 갱신 시각 */
+    table[data-stack-table="metadata-history"]:not([data-table-fits]) td:is([data-col="category"], [data-col="title"]) {
+        order: 1;
+    }
+
+    table[data-stack-table="metadata-history"]:not([data-table-fits]) td[data-col="status"] {
+        order: 2;
+    }
+
+    table[data-stack-table="metadata-history"]:not([data-table-fits]) td:is([data-col="started"], [data-col="source"]) {
+        order: 3;
+    }
+
+    table[data-stack-table="metadata-history"]:not([data-table-fits]) td:is([data-col="counts"], [data-col="reason"]) {
+        order: 4;
+    }
+
+    table[data-stack-table="metadata-history"]:not([data-table-fits]) td:is([data-col="details"], [data-col="updated"]) {
+        order: 5;
+    }
+
+    table[data-stack-table="metadata-history"]:not([data-table-fits]) td[data-col="details"] button {
+        width: 100%;
+    }
+
+    /* ── 7. 카드 안에서 손가락으로 누르는 크기(44px) ───────────────────────── */
+    table[data-stack-table]:not([data-table-fits]) :is(.btn-toggle, .action-btn),
+    table[data-stack-table="metadata-history"]:not([data-table-fits]) button {
+        min-height: 44px;
+    }
+
+    /* 인라인 min-height: 32px */
+    table[data-stack-table="schedule"]:not([data-table-fits]) [data-role="folder-watch-settings"] {
+        min-height: 44px !important;
+    }
+
+    /* 작업 메뉴의 항목도 같은 크기로 누른다. */
+    #schedule-action-context-menu .context-menu-item {
+        box-sizing: border-box;
+        min-height: 44px;
+    }
+}
+
+@media (max-width: 768px) {
+    /* ── 8. 휴대폰: 표 밖의 버튼·선택 상자도 44px, 쪽 번호는 줄바꿈 ─────────── */
+    #settings-tab-schedule :is(.btn-toggle, .action-btn),
+    #settings-tab-reports :is(.btn-toggle, select),
+    #settings-tab-metadata-history :is(button, input, select) {
+        min-height: 44px;
+    }
+
+    /* 인라인 min-height: 32px */
+    #settings-tab-schedule [data-role="folder-watch-settings"] {
+        min-height: 44px !important;
+    }
+
+    #report-pagination-container,
+    #settings-tab-metadata-history .metadata-history-pager {
+        flex-wrap: wrap;
+    }
+
+    #report-pagination-container .btn-toggle,
+    #settings-tab-metadata-history .metadata-history-pager button {
+        min-width: 44px;
+    }
+}

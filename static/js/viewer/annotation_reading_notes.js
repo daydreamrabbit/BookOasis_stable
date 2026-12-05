@@ -2,6 +2,8 @@
 // 본문 형광펜 모드의 삭제와 같은 사용자 소유권 API를 사용하며, 책갈피는 다루지 않는다.
 import { state } from '../state.js';
 import { removeAnnotationLocal } from './annotation_state.js';
+import { vt } from './viewer_i18n.js';
+import { readReaderNoteResponse, showReaderNoteFailure } from './reader_note_feedback.js';
 
 function removeRenderedAnnotationMarks(annotationId) {
   const safeId = String(annotationId).replace(/["\\]/g, '\\$&');
@@ -21,17 +23,17 @@ export async function deleteReadingNoteAnnotation(annotation, { confirm = true }
   if (confirm) {
     const note = String(annotation?.note || '').trim();
     const message = note
-      ? `이 형광펜과 메모를 삭제할까요?\n메모: ${note}`
-      : '이 형광펜을 삭제할까요?';
+      ? vt('viewer.highlight.delete_note_confirm_memo', '이 형광펜과 메모를 삭제할까요?\n메모: {note}', { note })
+      : vt('viewer.highlight.delete_note_confirm', '이 형광펜을 삭제할까요?');
     if (!window.confirm(message)) return false;
   }
 
   const dbType = encodeURIComponent(state.currentLibraryType || 'general');
   try {
     const response = await fetch(`/api/v1/annotations/${annotationId}?db_type=${dbType}`, { method: 'DELETE' });
-    const data = await response.json().catch(() => null);
-    if (!response.ok || !data?.success) {
-      window.showToast?.(data?.error || '형광펜 메모 삭제에 실패했습니다.', 'error');
+    const result = await readReaderNoteResponse(response);
+    if (!result.ok) {
+      showReaderNoteFailure(result.failure, 'viewer.highlight.delete_failed', '형광펜 메모 삭제에 실패했습니다.');
       return false;
     }
 
@@ -40,7 +42,7 @@ export async function deleteReadingNoteAnnotation(annotation, { confirm = true }
     return true;
   } catch (error) {
     console.error('[Annotation] reading note delete failed', error);
-    window.showToast?.('형광펜 메모 삭제 중 오류가 발생했습니다.', 'error');
+    showReaderNoteFailure({}, 'viewer.highlight.delete_error', '형광펜 메모 삭제 중 오류가 발생했습니다.');
     return false;
   }
 }

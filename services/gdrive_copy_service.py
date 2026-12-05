@@ -19,6 +19,12 @@ from utils.rclone_gdrive_copy import (
 )
 
 
+class DriveCopyInputError(ValueError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
 class GdriveCopyService:
     @staticmethod
     def parse_source_links(raw_links):
@@ -38,16 +44,17 @@ class GdriveCopyService:
         dest_local_path = str(dest_local_path or '').strip()
         mount_root_override = str(mount_root_override or '').strip()
         if not remote:
-            raise ValueError('연결할 리모트를 선택해 주세요.')
+            raise DriveCopyInputError('remote_required')
         if not dest_local_path:
-            raise ValueError('저장할 로컬 폴더 경로를 입력해 주세요.')
+            raise DriveCopyInputError('destination_required')
 
         links = GdriveCopyService.parse_source_links(source_links)
         if not links:
-            raise ValueError('구글 드라이브 공유 폴더 링크를 입력해 주세요.')
+            raise DriveCopyInputError('source_required')
 
         enqueued = scanner_queue.enqueue(
             'gdrive_copy',
+            raise_on_error=True,
             db_type=db_type,
             remote=remote,
             dest_local_path=dest_local_path,
@@ -56,7 +63,7 @@ class GdriveCopyService:
             source_links=links,
         )
         if not enqueued:
-            raise ValueError('이 폴더에 대한 복사 작업이 이미 진행 중이거나 대기 중입니다.')
+            raise DriveCopyInputError('already_queued')
         return True
 
     @staticmethod

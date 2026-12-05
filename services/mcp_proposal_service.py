@@ -15,6 +15,18 @@ import json
 
 from repositories import McpPendingChangesRepository
 from services.mcp_admin_tools_service import McpAdminToolsService, _validate_db_type
+from services.series_metadata_patch import SeriesMetadataError, preview_fields
+from utils.http_errors import failure_details
+
+
+class McpProposalStateError(ValueError):
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
+
+
+def _proposal_target_failure(error):
+    return {'success': False, **failure_details(error, 'mcp_proposal_target_failed', 'api.mcp_proposal.target_failed')}
 
 
 class McpProposalService:
@@ -32,6 +44,7 @@ class McpProposalService:
         from services.book_detail_service import BookDetailService
         allowed_fields = McpAdminToolsService.METADATA_ALLOWED_FIELDS
         preview = {}
+        targets = {}
         not_found = []
         for series_name in series_names:
             series_name = str(series_name or '').strip()
@@ -41,10 +54,19 @@ class McpProposalService:
             if not current_books:
                 not_found.append(series_name)
                 continue
-            before = {k: current_meta.get(k, '') for k in allowed_fields}
-            after = dict(before)
-            after.update({k: v for k, v in fields.items() if v is not None})
-            changed = {k: {'before': before[k], 'after': after[k]} for k in allowed_fields if before[k] != after[k]}
+            if db_type in ('general', 'adult'):
+                try:
+                    changed, target = preview_fields(db_type, series_name, library_id, fields)
+                    if changed:
+                        targets[series_name] = target
+                except SeriesMetadataError:
+                    not_found.append(series_name)
+                    continue
+            else:
+                before = {k: current_meta.get(k, '') for k in allowed_fields}
+                after = dict(before)
+                after.update({k: v for k, v in fields.items() if v is not None})
+                changed = {k: {'before': before[k], 'after': after[k]} for k in allowed_fields if before[k] != after[k]}
             if changed:
                 preview[series_name] = changed
 
@@ -52,6 +74,8 @@ class McpProposalService:
             raise ValueError('변경될 내용이 없거나(이미 동일한 값) 모든 시리즈를 찾을 수 없습니다: ' + ', '.join(not_found or series_names))
 
         payload = {'series_names': list(preview.keys()), 'library_id': library_id, 'fields': fields}
+        if targets:
+            payload['targets'] = targets
         target = f"{len(preview)}개 시리즈"
         change_id = McpPendingChangesRepository.create(
             'bulk_update_book_metadata', db_type, target,
@@ -95,9 +119,9 @@ class McpProposalService:
     def approve(change_id, admin_user_id):
         row = McpPendingChangesRepository.get(change_id)
         if not row:
-            raise ValueError(f'변경 ID {change_id}를 찾을 수 없습니다.')
+            raise McpProposalStateError('not_found')
         if row['status'] != 'pending':
-            raise ValueError(f"이미 처리된 제안입니다 (status={row['status']}).")
+            raise McpProposalStateError('already_decided')
 
         payload = json.loads(row['payload'])
         tool_name = row['tool_name']
@@ -109,23 +133,26 @@ class McpProposalService:
             # 승인 시점에도 검증을 다시 돌린다 - 제안이 오래 대기하는 동안 정책이 바뀌었을 수 있고,
             # 이 큐에 다른 경로로 잘못된 행이 들어왔을 가능성에 대한 방어심층화이기도 하다.
             McpAdminToolsService._validate_metadata_fields(fields)
+            targets = payload.get('targets', {})
             for series_name in payload['series_names']:
                 try:
+                    target = targets.get(series_name, {})
                     changed, success, message = McpAdminToolsService._apply_book_metadata(
-                        db_type, series_name, payload.get('library_id', 'all'), fields
+                        db_type, series_name, target.get('library_id', payload.get('library_id', 'all')), fields,
+                        representative_book_id=target.get('representative_book_id'),
                     )
                     results[series_name] = {'success': bool(success), 'changed': changed}
                 except Exception as e:
-                    results[series_name] = {'success': False, 'error': str(e)}
+                    results[series_name] = _proposal_target_failure(e)
         elif tool_name == 'bulk_set_favorite':
             from repositories.book_repository import BookRepository
             try:
                 BookRepository.update_favorites_bulk(db_type, payload['book_ids'], payload['is_favorite'], payload['user_id'])
                 results['book_ids'] = {'success': True, 'count': len(payload['book_ids'])}
             except Exception as e:
-                results['book_ids'] = {'success': False, 'error': str(e)}
+                results['book_ids'] = _proposal_target_failure(e)
         else:
-            raise ValueError(f"알 수 없는 tool_name입니다: {tool_name}")
+            raise McpProposalStateError('unsupported_tool')
 
         McpPendingChangesRepository.update_status(change_id, 'approved', admin_user_id, None)
         McpAdminToolsService._write_audit_log(f'{tool_name}_approved', db_type, row['target'], {'change_id': change_id, 'results': results, 'decided_by': admin_user_id})
@@ -136,9 +163,9 @@ class McpProposalService:
     def reject(change_id, admin_user_id, note=None):
         row = McpPendingChangesRepository.get(change_id)
         if not row:
-            raise ValueError(f'변경 ID {change_id}를 찾을 수 없습니다.')
+            raise McpProposalStateError('not_found')
         if row['status'] != 'pending':
-            raise ValueError(f"이미 처리된 제안입니다 (status={row['status']}).")
+            raise McpProposalStateError('already_decided')
 
         McpPendingChangesRepository.update_status(change_id, 'rejected', admin_user_id, note)
         McpAdminToolsService._write_audit_log(f"{row['tool_name']}_rejected", row['db_type'], row['target'], {'change_id': change_id, 'decided_by': admin_user_id, 'note': note})

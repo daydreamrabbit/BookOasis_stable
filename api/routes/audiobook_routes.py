@@ -2,7 +2,6 @@
 """
 audiobook_routes.py – 오디오북 전용 MP3 오디오 스트리밍 및 재생 진행도 API
 """
-from api.helpers.route_helpers import error_response
 import os
 import re
 import sqlite3
@@ -10,10 +9,33 @@ import subprocess
 import shutil
 import json
 from flask import Blueprint, request, Response, jsonify, session
+from werkzeug.exceptions import RequestedRangeNotSatisfiable
 from api.auth import login_required, check_adult_permission
+from api.helpers.validation import parse_media_id
 import database
+from api.media_poster_access import current_media_poster
+
+from api.media_progress import (
+    MediaProgress, ProgressInputError, private_progress, progress_percent, title_progress_percent,
+)
+from repositories.media_progress import get_part_position
+from api.query_errors import query_failure
+from utils.http_errors import failure_response, protect_reference, request_rejection
+from utils.request_reference import request_reference
+from utils.safe_file_response import byte_range_offsets, request_byte_range, stream_file_safely
 
 audiobook_bp = Blueprint('audiobook_api', __name__)
+
+AUDIO_MIMETYPE_MAP = {
+    'mp3': 'audio/mpeg',
+    'm4a': 'audio/mp4',
+    'm4b': 'audio/mp4',
+    'flac': 'audio/flac',
+    'aac': 'audio/aac',
+    'ogg': 'audio/ogg',
+    'wav': 'audio/wav',
+    'opus': 'audio/opus',
+}
 
 UNSUPPORTED_BROWSER_AUDIO_EXTS = {'wma', 'ape', 'dts', 'ac3', 'ra', 'ram', 'au', 'voc', 'wv'}
 
@@ -287,12 +309,20 @@ def _send_audio_range_response(file_path):
     MP3 오디오 파일 Range Request (206 Partial Content) 스트리밍 서빙
     """
     if not os.path.exists(file_path):
-        return jsonify({'success': False, 'error': 'Audio file not found'}), 404
+        return request_rejection(404, 'audio_file_not_found', 'api.err_file_not_found')
 
     ext = os.path.splitext(file_path)[1].lstrip('.').lower()
     needs_transcode, probed_duration = _needs_audio_transcode(file_path, ext)
+    range_header = request_byte_range()
 
-    if needs_transcode:
+    if needs_transcode and request.method == 'HEAD':
+        if shutil.which('ffmpeg'):
+            response = Response(mimetype='audio/mpeg')
+            response.automatically_set_content_length = False
+            response.headers['Cache-Control'] = 'no-cache, no-transform'
+            response.headers['Accept-Ranges'] = 'bytes'
+            return response
+    elif needs_transcode:
         # 트랜스코딩 출력은 고정 비트레이트(TRANSCODE_BYTES_PER_SEC)이므로, 요청받은 byte
         # offset을 시간으로 환산해 ffmpeg -ss로 그 지점부터 다시 인코딩하면 시킹이 된다.
         if not probed_duration:
@@ -300,7 +330,6 @@ def _send_audio_range_response(file_path):
 
         start_time = 0.0
         content_range_header = None
-        range_header = request.headers.get('Range', None)
         if range_header and probed_duration > 0:
             match = re.search(r'bytes=(\d+)-(\d*)', range_header)
             if match and match.group(1):
@@ -317,74 +346,34 @@ def _send_audio_range_response(file_path):
             print(f"[Audio-Transcode] On-the-fly MP3 transcoding served for {ext} (start={start_time:.1f}s): {file_path}")
             return transcoded
 
-    # FLAC은 재생용 최소 헤더 + 원본 프레임의 가상 스트림으로 보낸다(_flac_clean_layout 참고)
-    prefix, body_offset = b'', 0
-    if ext == 'flac':
-        layout = _flac_clean_layout(file_path)
+    mimetype = AUDIO_MIMETYPE_MAP.get(ext, 'audio/mpeg')
+    try:
+        layout = _flac_clean_layout(file_path) if ext == 'flac' else None
         if layout:
             prefix, body_offset = layout
-    file_size = len(prefix) + os.path.getsize(file_path) - body_offset
-    range_header = request.headers.get('Range', None)
-
-    mimetype_map = {
-        'mp3': 'audio/mpeg',
-        'm4a': 'audio/mp4',
-        'm4b': 'audio/mp4',
-        'flac': 'audio/flac',
-        'aac': 'audio/aac',
-        'ogg': 'audio/ogg',
-        'wav': 'audio/wav',
-        'opus': 'audio/opus'
-    }
-    mimetype = mimetype_map.get(ext, 'audio/mpeg')
-
-    if range_header:
-        byte1, byte2 = 0, None
-        match = re.search(r'bytes=(\d+)-(\d+)?', range_header)
-        if match:
-            groups = match.groups()
-            if groups[0]:
-                byte1 = int(groups[0])
-            if groups[1]:
-                byte2 = int(groups[1])
-
-        if byte2 is None or byte2 >= file_size:
-            byte2 = file_size - 1
-
-        if byte1 >= file_size:
-            rv = Response(status=416)
-            rv.headers.add('Content-Range', f'bytes */{file_size}')
-            rv.headers.add('Accept-Ranges', 'bytes')
-            rv.headers.add('Cache-Control', 'no-transform')
-            return rv
-
-        length = byte2 - byte1 + 1
-
-        rv = Response(
-            _iter_prefixed_file_chunks(file_path, prefix, body_offset, byte1, length),
-            206,
-            mimetype=mimetype,
-            content_type=mimetype,
-            direct_passthrough=True
-        )
-        rv.headers.add('Content-Range', f'bytes {byte1}-{byte2}/{file_size}')
-        rv.headers.add('Accept-Ranges', 'bytes')
-        rv.headers.add('Content-Length', str(length))
-        rv.headers.add('Cache-Control', 'no-transform')
-        return rv
-
-    else:
-        rv = Response(
-            _iter_prefixed_file_chunks(file_path, prefix, body_offset, 0, file_size),
-            200,
-            mimetype=mimetype,
-            content_type=mimetype,
-            direct_passthrough=True
-        )
-        rv.headers.add('Accept-Ranges', 'bytes')
-        rv.headers.add('Content-Length', str(file_size))
-        rv.headers.add('Cache-Control', 'no-transform')
-        return rv
+            size = len(prefix) + os.path.getsize(file_path) - body_offset
+            start, end = byte_range_offsets(range_header, size) if range_header is not None else (0, size)
+            response = Response(
+                _iter_prefixed_file_chunks(file_path, prefix, body_offset, start, end - start),
+                status=206 if range_header is not None else 200,
+                mimetype=mimetype,
+                direct_passthrough=True,
+            )
+            response.content_length = end - start
+            if range_header is not None:
+                response.headers['Content-Range'] = f'bytes {start}-{end - 1}/{size}'
+        else:
+            response = stream_file_safely(file_path, mimetype, chunk_size=256 * 1024, range_header=range_header)
+    except RequestedRangeNotSatisfiable as error:
+        response = request_rejection(416, 'audio_range_invalid', 'api.err_pdf_range')
+        response.headers['Content-Range'] = f'bytes */{error.length}'
+    except FileNotFoundError:
+        return request_rejection(404, 'audio_file_not_found', 'api.err_file_not_found')
+    except OSError as error:
+        return failure_response(error, 503, 'audio_file_unavailable', 'api.err_file_temporarily_unavailable')
+    response.headers['Accept-Ranges'] = 'bytes'
+    response.cache_control.no_transform = True
+    return response
 
 
 _COVER_ROW_UNSET = object()
@@ -407,8 +396,8 @@ def get_audiobook_track_cover(aid, tid):
     """곡별 커버(음악 카테고리): 그 곡 파일의 내장 앨범 아트. 없으면 앨범 커버로 대신한다.
     차트 모음처럼 곡마다 원래 앨범이 다른 폴더에서 재생 중인 곡에 맞는 아트를 보여 주기 위함."""
     from repositories.audiobook_repository import AudiobookRepository
-    row = AudiobookRepository.get_audiobook_by_id(aid)
-    if not _has_audiobook_library_access(aid, row=row):
+    row = current_media_poster('audiobook', aid)
+    if not row:
         return jsonify({'success': False, 'error': '오디오북 접근 권한이 없습니다.'}), 403
 
     track = AudiobookRepository.get_track_by_id_and_audiobook_id(tid, aid)
@@ -419,7 +408,7 @@ def get_audiobook_track_cover(aid, tid):
         if cache_path:
             from api.stream import send_cached_cover_file
             return send_cached_cover_file(cache_path)
-    return get_audiobook_cover(aid)
+    return _audiobook_cover_response(aid, row)
 
 
 @audiobook_bp.route('/api/media/audiobooks/<int:aid>/tracks/<int:tid>/lyrics', methods=['GET'])
@@ -428,30 +417,38 @@ def get_audiobook_track_lyrics(aid, tid):
     """곡 가사 (album.yaml → 곡 파일 태그). {success, source, synced, lines:[{t, text}]}"""
     from repositories.audiobook_repository import AudiobookRepository
     from services.music_lyrics_service import get_track_lyrics
-    row = AudiobookRepository.get_audiobook_by_id(aid)
-    if not row or not _has_audiobook_library_access(aid, row=row):
-        return jsonify({'success': False, 'error': '오디오북 접근 권한이 없습니다.'}), 403
 
-    tracks = AudiobookRepository.get_audiobook_tracks(aid)
-    index = next((i for i, t in enumerate(tracks) if int(t['id']) == int(tid)), -1)
-    if index < 0:
-        return jsonify({'success': False, 'error': 'Track not found'}), 404
-    track = tracks[index]
-    lyrics = get_track_lyrics(row.get('folder_path'), track.get('file_path'),
-                              track.get('title') or track.get('filename'), index, len(tracks))
-    return jsonify({'success': True, **lyrics})
+    try:
+        row = AudiobookRepository.get_audiobook_by_id(aid) if parse_media_id(aid) is not None else None
+        if not _has_audiobook_library_access(aid, row=row):
+            return request_rejection(403, 'lyrics_access_forbidden', 'header.library_access_denied_audiobook')
+
+        tracks = AudiobookRepository.get_audiobook_tracks(aid) if parse_media_id(tid) is not None else ()
+        index = next((i for i, track in enumerate(tracks) if int(track['id']) == tid), -1)
+        if index < 0:
+            return request_rejection(404, 'lyrics_track_not_found', 'api.lyrics_track_not_found')
+        track = tracks[index]
+        lyrics = get_track_lyrics(
+            row.get('folder_path'), track.get('file_path'),
+            track.get('title') or track.get('filename'), index, len(tracks),
+        )
+        return protect_reference(jsonify(success=True, **lyrics), request_reference())
+    except Exception as error:
+        return query_failure(error)
 
 
 @audiobook_bp.route('/api/media/audiobooks/<int:aid>/cover', methods=['GET'])
 def get_audiobook_cover(aid):
     """오디오북 대표 앨범 포스터 이미지 서빙"""
-    from repositories.audiobook_repository import AudiobookRepository
-    row = AudiobookRepository.get_audiobook_by_id(aid)
-
-    if not _has_audiobook_library_access(aid, row=row):
+    row = current_media_poster('audiobook', aid)
+    if not row:
         return jsonify({'success': False, 'error': '오디오북 접근 권한이 없습니다.'}), 403
 
-    if row and row.get('poster'):
+    return _audiobook_cover_response(aid, row)
+
+
+def _audiobook_cover_response(aid, row):
+    if row.get('poster'):
         from utils.cover_helper import get_or_cache_remote_poster_webp
         cache_path = get_or_cache_remote_poster_webp(row['poster'], 'audio', library_id=row.get('library_id'))
         if cache_path:
@@ -498,7 +495,7 @@ def stream_audiobook_track(aid, tid):
         return jsonify({'success': False, 'error': 'Track not found'}), 404
 
     from services.music_enrich_service import needs_enrich, schedule_track_enrich
-    if needs_enrich(row):
+    if request.method == 'GET' and needs_enrich(row):
         # 원격 카테고리는 스캔 때 파일을 열지 않아 길이(음악은 태그도)가 비어 있다. 지금 재생되며 캐시되는
         # 이 파일에서 잠시 뒤 채운다(공유 드라이브 추가 요청 없음).
         schedule_track_enrich(aid, row)
@@ -528,101 +525,62 @@ def audiobook_track_transcode_status(aid, tid):
     return jsonify({'success': True, 'needs_transcode': needs_transcode})
 
 @audiobook_bp.route('/api/media/audiobooks/<int:aid>/progress', methods=['GET', 'POST'])
+@private_progress
 @login_required
 def audiobook_progress_api(aid):
-    if not _has_audiobook_library_access(aid):
-        return jsonify({'success': False, 'error': '오디오북 접근 권한이 없습니다.'}), 403
-
-    user_id = session.get('user_id', 1)
     from repositories.audiobook_repository import AudiobookRepository
 
-    if request.method == 'POST':
-        data = request.get_json(force=True, silent=True)
-        if not data and request.data:
-            try:
-                import json as _json
-                data = _json.loads(request.data.decode('utf-8'))
-            except Exception:
-                data = {}
-        data = data or {}
-        track_id = data.get('current_track_id')
-        current_time = float(data.get('current_time', 0.0))
-        playback_rate = float(data.get('playback_rate', 1.0))
-        is_completed = 1 if data.get('is_completed') else 0
-        track_row = None
+    try:
+        title = AudiobookRepository.get_audiobook_by_id(aid)
+        if not _has_audiobook_library_access(aid, title):
+            return request_rejection(403, 'media_progress_forbidden', 'api.media_progress.forbidden')
+        user_id = session['user_id']
+        if request.method != 'POST':
+            progress = AudiobookRepository.get_audiobook_progress(aid, user_id)
+            return jsonify(success=True, progress=progress)
 
-        # 현재 오디오북에 속하지 않는 track_id가 저장되지 않도록 방어한다.
-        if track_id is not None:
-            try:
-                track_id_int = int(track_id)
-            except (TypeError, ValueError):
-                return jsonify({'success': False, 'error': 'Invalid current_track_id'}), 400
+        update = MediaProgress.read('current_track_id')
+        part = None
+        if update.part_id is not None:
+            part = get_part_position('audiobook', aid, update.part_id)
+            if not part:
+                raise ProgressInputError('foreign_part')
 
-            track_row = AudiobookRepository.get_track_by_id_and_audiobook_id(track_id_int, aid)
-            if not track_row:
-                return jsonify({'success': False, 'error': 'Track does not belong to audiobook'}), 400
-            track_id = track_id_int
+        total_pct = 100.0
+        if not update.is_completed:
+            total_pct = title_progress_percent(update.current_time, title.get('total_duration'), part)
 
-        # 총 진행율 계산
-        total_pct = 100.0 if is_completed else 0.0
-        if not is_completed:
-            try:
-                ab_row = AudiobookRepository.get_audiobook_by_id(aid)
-                if ab_row and ab_row.get('total_duration') and ab_row['total_duration'] > 0:
-                    total_pct = min(100.0, (current_time / ab_row['total_duration']) * 100.0)
-            except Exception:
-                pass
+        part_pct = progress_percent(update.current_time, part['duration'] if part else None)
+        if update.is_completed:
+            tracks = AudiobookRepository.get_audiobook_tracks(aid)
+            track_progress = [
+                (int(track['id']), float(track.get('duration') or 0.0), 100.0, 1) for track in tracks
+            ]
+            part_pct, part_completed = 100.0, 1
+        else:
+            part_completed = int(part_pct >= 95.0)
+            track_progress = [(update.part_id, update.current_time, part_pct, part_completed)] if update.part_id else []
 
+        AudiobookRepository.save_audiobook_progress(
+            aid, user_id, update.part_id, update.current_time, total_pct, update.playback_rate,
+            update.is_completed, track_progress=track_progress,
+        )
+    except ProgressInputError as error:
+        reason = str(error)
+        return request_rejection(400, f'media_progress_{reason}', f'api.media_progress.{reason}')
+    except Exception as error:
+        return query_failure(error)
+
+    try:
+        from utils.redis_helper import redis_delete_pattern
+        redis_delete_pattern(f'cache:history*:audiobook:{user_id}:*')
+    except Exception:
+        pass
+    if update.is_completed:
         try:
-            AudiobookRepository.save_audiobook_progress(aid, user_id, track_id, current_time, total_pct, playback_rate, is_completed)
-            track_progress_pct = 0.0
-            track_is_completed = 0
-            completed_track_count = 0
-            if track_id is not None and track_row:
-                track_duration = float(track_row.get('duration') or 0.0)
-                if track_duration > 0:
-                    track_progress_pct = min(100.0, max(0.0, (current_time / track_duration) * 100.0))
-                    track_is_completed = 1 if track_progress_pct >= 95.0 else 0
-                AudiobookRepository.save_audiobook_track_progress(
-                    aid,
-                    user_id,
-                    track_id,
-                    current_time,
-                    track_progress_pct,
-                    track_is_completed,
-                )
-
-            if is_completed:
-                try:
-                    tracks = AudiobookRepository.get_audiobook_tracks(aid)
-                    completed_track_count = AudiobookRepository.mark_audiobook_tracks_completed(aid, int(user_id), tracks)
-                    track_progress_pct = 100.0
-                    track_is_completed = 1
-                except Exception:
-                    completed_track_count = 0
-
-            # 최근 읽은 도서 캐시를 즉시 무효화하여 대시보드 반영 지연(최대 1시간)을 방지
-            try:
-                from utils.redis_helper import redis_delete_pattern
-                redis_delete_pattern(f"cache:history*:{'audiobook'}:{user_id}:*")
-            except Exception:
-                pass
-            if is_completed:
-                try:
-                    from services.series_service import SeriesService
-                    SeriesService.invalidate_all_books_cache()
-                except Exception:
-                    pass
-
-            return jsonify({
-                'success': True,
-                'track_id': track_id,
-                'track_progress_pct': track_progress_pct,
-                'track_is_completed': track_is_completed,
-                'completed_track_count': completed_track_count,
-            })
-        except Exception as e:
-            return error_response(e)
-    else:
-        progress_row = AudiobookRepository.get_audiobook_progress(aid, user_id)
-        return jsonify({'success': True, 'progress': progress_row})
+            from services.series_service import SeriesService
+            SeriesService.invalidate_all_books_cache()
+        except Exception:
+            pass
+    return jsonify(success=True, track_id=update.part_id, track_progress_pct=part_pct,
+                   track_is_completed=part_completed, completed_track_count=len(track_progress) if update.is_completed else 0)

@@ -2,28 +2,31 @@
     <div class="section-header" style="margin-bottom: 1.2rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;">
         <div>
             <h3 class="section-title" style="margin: 0; color: var(--app-text-primary); font-size: 1.2rem; font-weight: 700;">
-                <i class="fa-solid fa-gears" style="color: var(--app-accent); margin-right: 0.5rem;"></i> <span data-i18n="settings.schedule_title">라이브러리 자동 스캔 &amp; 스케줄 설정</span>
+                <i class="fa-solid fa-calendar-days" style="color: var(--app-accent); margin-right: 0.5rem;" aria-hidden="true"></i> <span data-i18n="settings.schedule_title">라이브러리 자동 스캔 &amp; 스케줄 설정</span>
             </h3>
-            <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.schedule_subtitle">각 카테고리의 동기화 스캔 스케줄(Cron) 주기를 일괄 관리하고 즉시 실행할 수 있습니다.</p>
-            <p style="font-size: 0.76rem; color: var(--app-text-muted); margin: 0.3rem 0 0 0;" data-i18n="settings.schedule_rclone_tip">💡 Tip! : Rclone RC 통신에 ID/비밀번호가 필요한 경우 http://id:password@localhost:5572 형식으로 등록하면 됩니다.</p>
+            <p style="font-size: 0.82rem; color: var(--app-text-secondary); margin: 0.4rem 0 0 0;" data-i18n="settings.schedule_subtitle">각 카테고리의 동기화 스캔 스케줄(Cron) 주기를 일괄 관리하고 즉시 실행할 수 있습니다.</p>
+            <p data-i18n="settings.libraries_scope">스캔 일정과 Rclone 주소는 선택한 서재에 적용됩니다. 서버 기본 Rclone 주소는 고급 설정에서 관리합니다.</p>
+            <p style="font-size: 0.76rem; color: var(--app-text-secondary); margin: 0.3rem 0 0 0;" data-i18n="settings.schedule_rclone_tip">💡 Tip! : Rclone RC 통신에 ID/비밀번호가 필요한 경우 http://id:password@localhost:5572 형식으로 등록하면 됩니다.</p>
         </div>
-        <button type="button" data-role="schedule-scan-all" class="btn-toggle" style="background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, black) 100%); color: var(--app-accent-contrast); border: none; padding: 0.5rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 0.4rem; height: 36px; font-size: 0.85rem; box-shadow: 0 4px 12px color-mix(in srgb, var(--app-accent) 25%, transparent);">
-            <i class="fa-solid fa-play"></i> <span data-i18n="settings.btn_scan_all">일괄 스캔</span>
+        <button type="button" data-role="schedule-scan-all" class="btn-toggle" style="background: linear-gradient(135deg, var(--app-accent) 0%, var(--app-accent-deep) 100%); color: var(--app-accent-contrast); border: none; padding: 0.5rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 0.4rem; height: 36px; font-size: 0.85rem; box-shadow: 0 4px 12px color-mix(in srgb, var(--app-accent) 25%, transparent);">
+            <i aria-hidden="true" class="fa-solid fa-play"></i> <span data-i18n="settings.btn_scan_all">일괄 스캔</span>
         </button>
     </div>
     
-    <p id="schedule-refresh-status" role="status" hidden style="color:var(--app-text-muted); font-size:0.85rem;"></p>
+    <p id="schedule-refresh-status" role="status" hidden style="color:var(--app-text-secondary); font-size:0.85rem;"></p>
     <div class="settings-table-wrapper" style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; overflow-x: auto; backdrop-filter: blur(10px);">
-        <table class="settings-table schedule-settings-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem;">
+        <!-- data-stack-table / data-col: 좁은 화면(휴대폰은 항상, 태블릿은 표가 넘칠 때)에서 행을 카드로 쌓는 배치(css/settings_operations.css)가 쓰는 표와 열의 이름.
+             자산 주소는 reports_tab.html에서 불러온다. 이 파일은 테스트가 Jinja 없이 원문을 읽으므로 주소를 두지 않는다. -->
+        <table class="settings-table schedule-settings-table" data-stack-table="schedule" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem;">
             <thead>
-                <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-muted);">
-                    <th style="padding: 1rem; width: 24%;" data-i18n="settings.col_category">카테고리명</th>
-                    <th style="padding: 1rem; width: 36%;" data-i18n="settings.col_path">서버 물리 경로</th>
-                    <th style="padding: 1rem; width: 60px; text-align: center;" data-i18n="settings.col_schedule_enabled">사용</th>
-                    <th style="padding: 1rem; width: 100px; text-align: center;" data-i18n="settings.col_status">상태</th>
-                    <th style="padding: 1rem; width: 110px; text-align: center;" data-i18n="settings.col_scan_info">스캔 정보</th>
-                    <th style="padding: 1rem; width: 100px; text-align: center;" data-i18n="settings.col_config">설정</th>
-                    <th style="padding: 1rem; width: 100px; text-align: center;" data-i18n="settings.col_action">작업</th>
+                <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-secondary);">
+                    <th data-col="name" style="padding: 1rem; width: 24%;" data-i18n="settings.col_category">카테고리명</th>
+                    <th data-col="path" style="padding: 1rem; width: 36%;" data-i18n="settings.col_path">서버 물리 경로</th>
+                    <th data-col="enabled" style="padding: 1rem; width: 60px; text-align: center;" data-i18n="settings.col_schedule_enabled">사용</th>
+                    <th data-col="status" style="padding: 1rem; width: 100px; text-align: center;" data-i18n="settings.col_status">상태</th>
+                    <th data-col="scan" style="padding: 1rem; width: 110px; text-align: center;" data-i18n="settings.col_scan_info">스캔 정보</th>
+                    <th data-col="config" style="padding: 1rem; width: 100px; text-align: center;" data-i18n="settings.col_config">설정</th>
+                    <th data-col="action" style="padding: 1rem; width: 100px; text-align: center;" data-i18n="settings.col_action">작업</th>
                 </tr>
             </thead>
             <tbody id="settings-libraries-list">
@@ -33,52 +36,54 @@
     </div>
 </div>
 
-<!-- 카테고리 스캔 설정 모달 -->
+<!-- 서재 스캔 설정 모달. 실행 시각은 서버 시간대 기준이다(scheduler.js가 일반 설정의 시간대를 읽어 안내 문구를 채운다). -->
 <div id="library-scan-settings-modal" class="library-modal" style="display: none; z-index: 10005;">
     <div class="library-modal-content" style="max-width: 480px;">
         <div class="library-modal-header">
-            <h3 id="scan-settings-modal-title" style="margin: 0; color: var(--app-text-primary); font-size: 1.25rem;"><i class="fa-solid fa-gears" style="color: var(--app-accent); margin-right: 0.5rem;"></i> 카테고리 설정</h3>
+            <h3 id="scan-settings-modal-title" style="margin: 0; color: var(--app-text-primary); font-size: 1.25rem;"><i class="fa-solid fa-gears" style="color: var(--app-accent); margin-right: 0.5rem;" aria-hidden="true"></i> <span data-role="scan-settings-title-text" data-i18n="scheduler.scan_settings_heading">서재 스캔 설정</span></h3>
             <span class="library-modal-close" data-role="schedule-modal-close">&times;</span>
         </div>
-        <div style="display: flex; flex-direction: column; gap: 1.2rem; color: var(--app-text-muted);">
+        <fieldset style="display: flex; flex-direction: column; gap: 1.2rem; color: var(--app-text-secondary); min-width: 0; border: 0; margin: 0; padding: 0;">
             <input type="hidden" id="scan-settings-library-id">
             
             <div class="library-form-group">
-                <label style="display: block; margin-bottom: 0.5rem; font-weight: 600; color: var(--app-text-primary);">Rclone RC 주소</label>
+                <label for="scan-settings-rclone" style="display: block; margin-bottom: 0.5rem; font-weight: 600; color: var(--app-text-primary);" data-i18n="settings.col_rclone">Rclone RC 주소</label>
                 <div id="scan-settings-rclone-container">
                     <!-- JS에서 동적 분기 -->
                 </div>
             </div>
             
             <div class="library-form-group">
-                <label style="display: block; margin-bottom: 0.5rem; font-weight: 600; color: var(--app-text-primary);">스케줄 주기 (Cron식)</label>
+                <label for="scan-settings-cron" style="display: block; margin-bottom: 0.5rem; font-weight: 600; color: var(--app-text-primary);" data-i18n="scheduler.cron_field_label">실행 일정 (Cron 예약식)</label>
                 <div style="background: rgba(var(--app-panel-rgb), 0.38); border: 1px solid rgba(var(--app-panel-border-rgb), 0.08); border-radius: 8px; padding: 0.8rem; margin-bottom: 0.7rem;">
                     <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.55rem; flex-wrap: wrap;">
-                        <span style="font-size: 0.82rem; color: #c4b5fd; font-weight: 700;"><i class="fa-solid fa-wand-magic-sparkles"></i> 스케줄 도우미</span>
-                        <span style="font-size: 0.74rem; color: var(--app-text-muted);">쉬운 설정을 Cron식으로 자동 변환</span>
+                        <span style="font-size: 0.82rem; color: var(--app-text-primary); font-weight: 700;"><i class="fa-solid fa-wand-magic-sparkles" style="color: var(--app-accent);" aria-hidden="true"></i> <span data-i18n="scheduler.helper_title">일정 도우미</span></span>
+                        <span style="font-size: 0.76rem; color: var(--app-text-secondary);" data-i18n="scheduler.helper_desc">간단한 선택을 Cron 예약식으로 바꿉니다</span>
                     </div>
 
                     <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.55rem;">
                         <div>
-                            <label for="scan-settings-helper-mode" style="display:block; margin-bottom: 0.3rem; font-size: 0.76rem; color: var(--app-text-muted);">반복 유형</label>
+                            <label for="scan-settings-helper-mode" style="display:block; margin-bottom: 0.3rem; font-size: 0.78rem; color: var(--app-text-secondary);" data-i18n="scheduler.helper_mode">반복</label>
                             <select id="scan-settings-helper-mode" data-role="schedule-helper-mode" class="form-control" style="width: 100%; box-sizing: border-box; background: rgba(var(--app-panel-rgb), 0.62); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.45rem 0.6rem; border-radius: 6px;">
-                                <option value="custom">직접 입력</option>
-                                <option value="daily">매일</option>
-                                <option value="weekdays">평일</option>
-                                <option value="weekend">주말</option>
-                                <option value="weekly_once">매주 특정 요일</option>
-                                <option value="monthly">매월 특정 일자</option>
+                                <option value="custom" data-i18n="scheduler.mode_custom">직접 입력</option>
+                                <option value="daily" data-i18n="scheduler.mode_daily">매일</option>
+                                <option value="weekdays" data-i18n="scheduler.mode_weekdays">평일</option>
+                                <option value="weekend" data-i18n="scheduler.mode_weekend">주말</option>
+                                <option value="weekly_once" data-i18n="scheduler.mode_weekly">매주 특정 요일</option>
+                                <option value="monthly" data-i18n="scheduler.mode_monthly">매월 특정 날짜</option>
                             </select>
                         </div>
                         <div>
-                            <label for="scan-settings-helper-time" style="display:block; margin-bottom: 0.3rem; font-size: 0.76rem; color: var(--app-text-muted);">실행 시간</label>
-                            <input type="time" id="scan-settings-helper-time" value="03:00" data-role="schedule-helper-time" class="form-control" style="width: 100%; box-sizing: border-box; background: rgba(var(--app-panel-rgb), 0.62); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.45rem 0.6rem; border-radius: 6px;">
+                            <label for="scan-settings-helper-time" style="display:block; margin-bottom: 0.3rem; font-size: 0.78rem; color: var(--app-text-secondary);" data-i18n="scheduler.run_time_label">실행 시각 (서버 시간)</label>
+                            <input type="time" id="scan-settings-helper-time" value="03:00" data-role="schedule-helper-time" aria-describedby="scan-settings-helper-tz" class="form-control" style="width: 100%; box-sizing: border-box; background: rgba(var(--app-panel-rgb), 0.62); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.45rem 0.6rem; border-radius: 6px;">
                         </div>
                     </div>
+                    <p id="scan-settings-helper-tz" style="margin: 0.45rem 0 0; font-size: 0.76rem; line-height: 1.45; color: var(--app-text-secondary);" data-i18n="scheduler.run_time_zone_pending">서버 시간대를 기준으로 실행합니다.</p>
 
                     <div id="scan-settings-helper-weekday-wrap" style="display:none; margin-top: 0.55rem;">
-                        <label for="scan-settings-helper-weekday" style="display:block; margin-bottom: 0.3rem; font-size: 0.76rem; color: var(--app-text-muted);">요일</label>
+                        <label for="scan-settings-helper-weekday" style="display:block; margin-bottom: 0.3rem; font-size: 0.78rem; color: var(--app-text-secondary);" data-i18n="scheduler.helper_weekday">요일</label>
                         <select id="scan-settings-helper-weekday" data-role="schedule-helper-weekday" class="form-control" style="width: 100%; box-sizing: border-box; background: rgba(var(--app-panel-rgb), 0.62); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.45rem 0.6rem; border-radius: 6px;">
+                            <!-- 요일 이름은 cron_helper.js가 화면 언어로 채운다. -->
                             <option value="0">일요일</option>
                             <option value="1">월요일</option>
                             <option value="2">화요일</option>
@@ -90,28 +95,28 @@
                     </div>
 
                     <div id="scan-settings-helper-monthday-wrap" style="display:none; margin-top: 0.55rem;">
-                        <label for="scan-settings-helper-monthday" style="display:block; margin-bottom: 0.3rem; font-size: 0.76rem; color: var(--app-text-muted);">일자(1~31)</label>
+                        <label for="scan-settings-helper-monthday" style="display:block; margin-bottom: 0.3rem; font-size: 0.78rem; color: var(--app-text-secondary);" data-i18n="scheduler.helper_monthday">날짜 (1~31)</label>
                         <input type="number" id="scan-settings-helper-monthday" value="1" min="1" max="31" data-role="schedule-helper-monthday" class="form-control" style="width: 100%; box-sizing: border-box; background: rgba(var(--app-panel-rgb), 0.62); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.45rem 0.6rem; border-radius: 6px;">
                     </div>
 
-                    <div id="scan-settings-helper-summary" style="margin-top: 0.55rem; font-size: 0.76rem; color: #93c5fd; min-height: 1.1rem;"></div>
+                    <div id="scan-settings-helper-summary" aria-live="polite" style="margin-top: 0.55rem; font-size: 0.78rem; color: var(--app-text-secondary); min-height: 1.1rem; overflow-wrap: anywhere;"></div>
 
                     <div style="display:flex; justify-content:flex-end; margin-top: 0.6rem;">
-                        <button type="button" class="btn-toggle" data-role="schedule-apply-helper" style="padding: 0.33rem 0.75rem; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 0.3rem;">
-                            <i class="fa-solid fa-wand-magic-sparkles"></i> Cron에 적용
+                        <button type="button" class="btn-toggle" data-role="schedule-apply-helper" style="min-height: 32px; padding: 0.33rem 0.75rem; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 0.3rem;">
+                            <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> <span data-i18n="scheduler.helper_apply">예약식에 적용</span>
                         </button>
                     </div>
                 </div>
 
-                <input type="text" id="scan-settings-cron" class="form-control" placeholder="예: 0 3 * * *" style="width: 100%; box-sizing: border-box; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.5rem 0.8rem; border-radius: 6px;">
+                <input type="text" id="scan-settings-cron" class="form-control" data-i18n-placeholder="scheduler.cron_placeholder" placeholder="예: 0 3 * * *" spellcheck="false" autocomplete="off" aria-describedby="scan-settings-helper-tz" style="width: 100%; box-sizing: border-box; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.5rem 0.8rem; border-radius: 6px;">
                 <div id="scan-settings-vfs-container" style="margin-top: 0.5rem;">
                     <!-- JS에서 동적 분기 -->
                 </div>
             </div>
-        </div>
+        </fieldset>
         <div class="library-modal-footer" style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1.5rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 1rem;">
-            <button type="button" class="btn-toggle" data-role="schedule-modal-close" style="padding: 0.4rem 1rem;">취소</button>
-            <button type="button" class="btn-toggle active" data-role="schedule-modal-save" style="padding: 0.4rem 1rem;">저장</button>
+            <button type="button" class="btn-toggle" data-role="schedule-modal-close" style="padding: 0.4rem 1rem;" data-i18n="common.cancel">취소</button>
+            <button type="button" class="btn-toggle active" data-role="schedule-modal-save" style="padding: 0.4rem 1rem;" data-i18n="common.save">저장</button>
         </div>
     </div>
 </div>

@@ -240,13 +240,15 @@ def scan_library(db_path, library_id, physical_path, force=False, skip_vfs_refre
     result_summary = {}
     conn = database.get_connection(db_type)
     try:
-        _scan_library_internal(
-            conn, db_path, library_id, physical_path, force, db_type, target_paths,
-            is_remote, threads_to_use, library_errors,
-            progress_callback=progress_callback,
-            cancel_event=cancel_event,
-            result_summary=result_summary,
-        )
+        from services.scan_delivery import producing
+        with producing(db_type, 'library', force):
+            _scan_library_internal(
+                conn, db_path, library_id, physical_path, force, db_type, target_paths,
+                is_remote, threads_to_use, library_errors,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+                result_summary=result_summary,
+            )
     finally:
         try:
             conn.close()
@@ -344,16 +346,18 @@ def scan_library_path(
     conn = database.get_connection(db_type)
     try:
         from tools.scanner.path_utils import canonical_path
-        _scan_library_internal(
-            conn, db_path, library_id, target_path, force, db_type,
-            [target_path], is_remote, threads_to_use, library_errors,
-            path_scope=path_scope or canonical_path(target_path),
-            gdrive_subpath=gdrive_subpath,
-            allow_missing=allow_missing,
-            gdrive_listing=gdrive_listing,
-            moves_reconciled=moves_reconciled,
-            result_summary=result_summary,
-        )
+        from services.scan_delivery import producing
+        with producing(db_type, 'series', force):
+            _scan_library_internal(
+                conn, db_path, library_id, target_path, force, db_type,
+                [target_path], is_remote, threads_to_use, library_errors,
+                path_scope=path_scope or canonical_path(target_path),
+                gdrive_subpath=gdrive_subpath,
+                allow_missing=allow_missing,
+                gdrive_listing=gdrive_listing,
+                moves_reconciled=moves_reconciled,
+                result_summary=result_summary,
+            )
     finally:
         try:
             conn.close()

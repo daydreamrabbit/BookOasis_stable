@@ -79,7 +79,7 @@ def ensure_page_index(db_type, book_id, file_path):
                 conn.commit()
             from repositories.book_offset_repository import BookOffsetRepository
             BookOffsetRepository.invalidate_book_offsets(db_type, book_id)
-            from api.cache import image_cache, zip_cache, namelist_cache
+            from utils.stream_cache import image_cache, zip_cache, namelist_cache
             with image_cache.lock:
                 for entry in list(image_cache.cache):
                     if isinstance(entry, tuple) and entry[0] == file_path:

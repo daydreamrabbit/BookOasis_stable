@@ -11,11 +11,13 @@
 .schedule-path-toggle {
     display: block;
     width: 100%;
+    /* 넓은 화면에서도 누르는 자리를 24px 이상으로 둔다(터치 화면은 아래에서 44px). 셀 안쪽 여백 안에서만 커져 이웃 칸과 겹치지 않는다. */
+    min-height: 24px;
     padding: 0;
     overflow: hidden;
     border: 0;
     background: transparent;
-    color: var(--app-text-muted);
+    color: var(--app-text-secondary);
     font-family: monospace;
     font-size: 0.8rem;
     line-height: 1.5;
@@ -32,7 +34,15 @@
 
 .schedule-path-toggle:hover,
 .schedule-path-toggle:focus-visible {
-    color: #c4b5fd;
+    color: var(--app-text-primary);
+    text-decoration: underline;
+    text-underline-offset: .2em;
+}
+
+@media (pointer: coarse) {
+    .schedule-path-toggle {
+        min-height: 44px;
+    }
 }
 
 .schedule-scan-info {
@@ -61,14 +71,102 @@
 }
 
 .schedule-scan-time {
-    color: var(--app-text-muted);
+    color: var(--app-text-secondary);
     font-size: 0.8rem;
     white-space: nowrap;
 }
 
-/* 스케줄 OFF 행 - 자동 실행에서 제외됐다는 걸 한눈에 알 수 있게 흐리게 표시 (수동 스캔은 여전히 가능) */
+/* 스케줄 OFF 행 - 자동 실행에서 제외됐다는 걸 바탕색으로 알린다 (수동 스캔은 여전히 가능).
+   행 전체를 반투명하게 하면 이름·상태 글자가 2.5:1까지 떨어지므로 글자는 흐리게 하지 않는다. 꺼진 스위치와 빨간 점이 상태를 함께 보여 준다. */
 .schedule-row-disabled {
-    opacity: 0.5;
+    background: color-mix(in srgb, var(--app-text-secondary) 8%, transparent);
+}
+
+/* 서재 이름 아래 폴더 감시 상태. 보조 글자색으로 모든 테마에서 4.5:1을 넘긴다. */
+.folder-watch-summary {
+    display: block;
+    margin-top: 6px;
+    color: var(--app-text-secondary);
+    font-size: 0.8rem;
+    font-weight: 400;
+}
+
+.folder-watch-dialog {
+    width: min(480px, calc(100vw - 32px));
+    max-height: 80dvh;
+    overflow: auto;
+    box-sizing: border-box;
+    padding: 20px;
+    border: 1px solid var(--app-border, #555);
+    border-radius: 12px;
+    background: var(--app-bg-card, #222);
+    color: var(--app-text-primary, #eee);
+}
+
+.folder-watch-dialog h3 {
+    margin: 0 0 12px;
+}
+
+.folder-watch-form {
+    display: grid;
+    gap: 14px;
+}
+
+.folder-watch-form h3 {
+    margin: 0;
+}
+
+.folder-watch-form label {
+    display: grid;
+    gap: 6px;
+}
+
+.folder-watch-form .folder-watch-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 24px;
+}
+
+.folder-watch-form :is(select, textarea, input[type="number"]) {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 32px;
+}
+
+.folder-watch-form small,
+.folder-watch-status {
+    color: var(--app-text-secondary);
+}
+
+.folder-watch-status {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.folder-watch-error {
+    padding: 8px 10px;
+    border-left: 3px solid #ef4444;
+    border-radius: 6px;
+    background: color-mix(in srgb, #ef4444 12%, transparent);
+    color: var(--app-text-primary);
+}
+
+.folder-watch-error p {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.folder-watch-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    justify-content: flex-end;
+}
+
+.folder-watch-actions .btn-toggle {
+    min-height: 32px;
 }
 
 .ui-hover-insights-edit-btn:hover {
@@ -114,12 +212,18 @@
     --app-bg-card: #27292e;
     --app-bg-card-hover: #30333a;
     --app-text-primary: #f0f0ef;
-    --app-text-muted: #6a6b6d;
+    /* 흐린 글자. 카드보다 밝은 설정 패널(#30333a, #33303e)에서도 4.5:1 이상이다. */
+    --app-text-muted: #9c9da0;
     --app-text-secondary: #a6a7a9;
+    /* 별점 별 색(기본 상세 화면). 바탕(--app-bg-main, --app-bg-card)과 4.5:1 이상이다. */
+    --app-rating-star: #eab308;
     --app-accent: #4f8ef0;
     --app-accent-hover: #7db6f0;
     --app-accent-soft: rgba(79, 142, 240, 0.14);
-    --app-accent-contrast: #ffffff;
+    /* 강조색 위 글자. 흰 글자는 이 파랑 위에서 3.25:1이라 어두운 잉크를 쓴다(6.2:1). */
+    --app-accent-contrast: #020617;
+    /* 키보드 포커스 테두리 색. 강조색이 주변 바탕과 3:1에 못 미치는 테마만 따로 정한다. */
+    --app-focus-ring: var(--app-accent);
     --app-border: rgba(255, 255, 255, 0.12);
     --app-border-light: rgba(255, 255, 255, 0.09);
     --app-input-bg: #1c1d20;
@@ -135,6 +239,32 @@
     --library-session-divider: rgba(255, 255, 255, 0.08);
     --library-session-header-sheen: rgba(255, 255, 255, 0.03);
     --app-card-shadow: 0 3px 12px rgba(0, 0, 0, 0.28);
+}
+
+/* 테마와 무관한 간격·글자 토큰과 별칭. 표 보기(.series-table-*)와 듣기 버튼(.btn-listen)이 쓴다. */
+:root {
+    --app-space-1: 0.25rem;
+    --app-space-1-5: 0.375rem;
+    --app-space-2: 0.5rem;
+    --app-space-3: 0.75rem;
+    --app-space-4: 1rem;
+    --app-fs-xs: 0.75rem;
+    --app-fs-sm: 0.8125rem;
+    --app-fw-medium: 500;
+    --app-fw-semibold: 600;
+    --app-surface: var(--app-bg-card);
+    --app-text: var(--app-text-primary);
+    /* 채운 버튼 그라데이션의 어두운 끝(.btn-submit 등). 흰 글자 테마는 강조색을 30% 어둡게 한다. */
+    --app-accent-deep: color-mix(in srgb, var(--app-accent) 70%, black);
+    /* 강조색을 글자로 쓸 때(활성 토글, 설정 값, 단축키 표시). 마우스를 올린 색이 바탕 위 4.5:1 이상인 테마는 그 색을 쓴다.
+       강조색 자체는 글자로 쓰기에 어두운 테마가 있다(세피아 3.4:1, 아쿠아마린 3.35:1, 아이언맨 3.15:1). */
+    --app-accent-text: var(--app-accent-hover);
+}
+
+/* 강조색 위에 어두운 잉크를 쓰는 테마는 그라데이션 끝을 조금만 어둡게 해서 글자가 끝까지 4.5:1 이상이다. */
+[data-app-theme="purple"],
+[data-app-theme="aquamarine"] {
+    --app-accent-deep: color-mix(in srgb, var(--app-accent) 88%, black);
 }
 
 /* 타입별 미세 변주: 기본(일반)은 무변화, 성인/오디오는 약한 틴트만 적용 */
@@ -184,9 +314,11 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
     --app-text-primary: #f1f5f9;
     --app-text-muted: #a0a0a0;
     --app-text-secondary: #d1d5db;
+    --app-rating-star: #eab308;
     --app-accent: #38bdf8;
     --app-accent-hover: #7dd3fc;
-    --app-accent-contrast: #0f172a;
+    /* 그라데이션의 어두운 끝(강조색 70%)에서도 4.5:1 이상인 잉크 */
+    --app-accent-contrast: #020617;
     --app-border: #333333;
     --app-border-light: #2a2a2a;
     --app-input-bg: #1a1a1a;
@@ -205,8 +337,10 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
     --app-text-primary: #0f172a;
     --app-text-muted: #475569;
     --app-text-secondary: #334155;
-    --app-accent: #6366f1;
-    --app-accent-hover: #4f46e5;
+    --app-rating-star: #875a00;
+    /* 흰 글자와 5.4:1, 페이지 바탕(#e9eef5) 위 글자·포커스 테두리로 4.6:1 */
+    --app-accent: #5054ef;
+    --app-accent-hover: #4338ca;
     --app-accent-contrast: #ffffff;
     --app-border: #cbd5e1;
     --app-border-light: #e2e8f0;
@@ -255,7 +389,7 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
 }
 
 [data-app-theme="light"] .settings-tab-btn.active {
-    background: #6366f1 !important;
+    background: var(--app-accent) !important;
     color: var(--app-accent-contrast) !important;
 }
 
@@ -329,8 +463,10 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
     --app-text-primary: #3b2a1a;
     --app-text-muted: #6b5744;
     --app-text-secondary: #4a3828;
+    --app-rating-star: #7a5200;
     --app-accent: #b45309;
-    --app-accent-hover: #d97706;
+    /* 마우스를 올린 버튼 바탕(흰 글자 7.1:1)과 글자색(바탕 위 5.5:1)을 함께 쓰므로 강조색보다 어둡다. */
+    --app-accent-hover: #92400e;
     --app-accent-contrast: #ffffff;
     --app-border: #ccb78e;
     --app-border-light: #ebdcc0;
@@ -470,8 +606,10 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
     --app-bg-card: #173253;
     --app-bg-card-hover: #214369;
     --app-text-primary: #e6f1ff;
-    --app-text-muted: #8892b0;
+    /* 흐린 글자. 카드(#173253)와 밝은 패널(#214369)에서도 4.5:1 이상이다. */
+    --app-text-muted: #a8b2cf;
     --app-text-secondary: #ccd6f6;
+    --app-rating-star: #eab308;
     --app-accent: #64ffda;
     --app-accent-hover: #a5f3fc;
     --app-accent-contrast: #0a192f;
@@ -491,11 +629,20 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
     --app-bg-card: #20495a;
     --app-bg-card-hover: #2a596b;
     --app-text-primary: #f8f8f2;
-    --app-text-muted: #a2b7c4;
+    /* 흐린 글자. 카드(#20495a)와 밝은 패널(#2a596b)에서도 4.5:1 이상이다. */
+    --app-text-muted: #c0ced8;
     --app-text-secondary: #d3df87;
+    --app-rating-star: #eab308;
     --app-accent: #e47d0d;
-    --app-accent-hover: #f98e16;
-    --app-accent-contrast: #ffffff;
+    /* 카드 위 글자색으로도 쓰여(4.5:1 이상) 강조색보다 밝다. */
+    --app-accent-hover: #ffa53d;
+    /* 강조색 위 글자. 흰 글자는 이 주황 위에서 2.9:1이라 어두운 잉크를 쓴다(6.4:1). */
+    --app-accent-contrast: #04161d;
+    --app-focus-ring: #ffb454;
+    /* 글자로 쓰는 강조색. #ffa53d는 밝은 카드(#2a596b) 위 3.91:1이라 조금 더 밝은 주황을 쓴다(카드 6.04:1, 밝은 카드 4.77:1). */
+    --app-accent-text: #ffc078;
+    /* 경고 글자. 설정 패널(#2a4959) 위에서 #f87171은 3.47:1이라 더 밝은 빨강을 쓴다(5.04:1). */
+    --app-danger-text: #fca5a5;
     --app-border: rgba(228, 125, 13, 0.3);
     --app-border-light: rgba(255, 255, 255, 0.08);
     --app-input-bg: rgba(10, 26, 33, 0.6);
@@ -539,9 +686,13 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
     --app-text-primary: #f4f4f5;
     --app-text-muted: #a1a1aa;
     --app-text-secondary: #fbbf24;
+    --app-rating-star: #eab308;
     --app-accent: #dc2626;
     --app-accent-hover: #ef4444;
     --app-accent-contrast: #ffffff;
+    /* 글자로 쓰는 강조색. #ef4444는 카드(#2b2424) 위 4.04:1이라 더 밝은 빨강을 쓴다(카드 5.5:1, 밝은 카드 4.77:1). */
+    --app-accent-text: #f87171;
+    --app-focus-ring: #f87171;
     --app-border: rgba(220, 38, 38, 0.35);
     --app-border-light: rgba(220, 38, 38, 0.15);
     --app-input-bg: rgba(24, 24, 27, 0.8);
@@ -585,6 +736,7 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
     --app-text-primary: #000000;
     --app-text-muted: #000000;
     --app-text-secondary: #111111;
+    --app-rating-star: #000000;
     --app-accent: #000000;
     --app-accent-hover: #333333;
     --app-accent-contrast: #ffffff;
@@ -605,16 +757,16 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
     transition: none !important;
 }
 
-/* e-paper 테마: 썸네일(이미지) 제외 모든 요소를 흑백으로 표시 */
-[data-app-theme="epaper"] body,
-[data-app-theme="epaper"] .main-wrapper,
-[data-app-theme="epaper"] .media-library-container,
-[data-app-theme="epaper"] .library-sidebar,
-[data-app-theme="epaper"] .library-main-content {
+/* e-paper 테마: 화면 전체를 흑백으로 표시한다.
+   filter는 뿌리 요소(html)에만 건다. body·.main-wrapper·.library-main-content 같은 요소에 filter를 걸면
+   그 요소가 position: fixed 자식의 기준 상자가 되어, 계정 메뉴 같은 고정 팝오버가 그 상자 안에 갇혀 잘렸다
+   (320px에서 KOReader 설정의 저장 버튼을 누를 수 없었다). 뿌리 요소의 filter는 기준 상자를 만들지 않는다. */
+:root[data-app-theme="epaper"] {
     filter: grayscale(1);
 }
 
-/* 썸네일 이미지는 컬러 유지 (grayscale 예외) */
+/* 썸네일 이미지는 컬러 유지 (grayscale 예외).
+   조상에 건 filter는 자식의 filter: none으로 되돌릴 수 없어, 예전부터 이 규칙으로 썸네일이 컬러가 되지는 않았다. */
 [data-app-theme="epaper"] .book-card-cover img,
 [data-app-theme="epaper"] .dashboard-book-card img,
 [data-app-theme="epaper"] .dashboard-row-container img {
@@ -745,11 +897,27 @@ html {
     overflow: hidden;
 }
 
+/* 본문 글꼴. 예전에는 지정이 없어 브라우저 기본 글꼴을 썼다. 한국어 화면(lang="ko")은 Chrome의 한국어 기본 글꼴
+   (Windows 맑은 고딕)이라 고딕이었지만, 영어 화면(lang="en")에서는 사이드바·제목·카드·창 라벨이 모두 Times New Roman
+   세리프였다. 맑은 고딕을 Windows 글꼴 중 맨 앞에 둬 한국어 화면은 그대로 두고, 영어 화면도 같은 고딕으로 맞춘다.
+   macOS·iOS는 시스템 글꼴(한글은 Apple SD Gothic Neo), Android·Linux는 Noto Sans KR 계열이 이어 받는다.
+   단추·입력칸·선택 상자는 바로 아래 규칙으로 글꼴 종류만 이어 받는다. 그림자 DOM 플러그인은 inherit로 이어 받는다. */
 body {
     background-color: var(--app-bg-main);
     color: var(--app-text-primary);
+    font-family: -apple-system, BlinkMacSystemFont, 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
     overflow: hidden;
     overscroll-behavior: none;
+}
+
+/* 단추·입력칸·선택 상자·글 상자는 브라우저 기본 글꼴(Windows Chrome은 Arial)이라 한 칸 안에서 영문은 Arial, 한글은 맑은 고딕으로
+   섞였다. 글꼴 종류만 본문을 이어 받고 글자 크기·행간은 브라우저 기본을 두어 칸 크기는 거의 그대로다.
+   고정폭 글꼴 등 화면별 지정은 더 구체적인 규칙이라 그대로 이긴다. */
+button,
+input,
+select,
+textarea {
+    font-family: inherit;
 }
 
 .main-wrapper {
@@ -1157,7 +1325,7 @@ body {
 
 /* 사이드바 "더 보기 / 접기" Plex 스타일 버튼 */
 .sidebar-menu .sidebar-more-btn {
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     font-size: 0.82rem;
     font-weight: 600;
     letter-spacing: 0.01em;
@@ -1178,7 +1346,7 @@ body {
     opacity: 1;
     background: var(--app-accent-soft);
     border-color: rgba(79, 142, 240, 0.25);
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
 }
 
 .sidebar-menu .sidebar-more-btn i {
@@ -1251,7 +1419,6 @@ body {
     align-items: center;
     justify-content: center;
     transition: color 0.2s ease;
-    outline: none;
     flex-shrink: 0;
 }
 
@@ -1482,7 +1649,7 @@ body {
 
 .btn-search-icon:hover {
     background: var(--app-accent-soft);
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
 }
 
 /* 입력 중에는 현재 시리즈 목록을 바꾸지 않고, Kavita처럼 검색창 아래에서 결과를 먼저 고른다. */
@@ -1592,7 +1759,7 @@ body {
     border: 1px solid var(--app-border);
     border-radius: 7px;
     background: var(--app-input-bg);
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     cursor: pointer;
     font-weight: 700;
 }
@@ -1631,7 +1798,7 @@ body {
 
 .btn-toggle.active {
     background: var(--app-bg-card);
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     box-shadow: 0 0 0 1px var(--app-accent-soft) inset;
 }
 
@@ -2067,7 +2234,7 @@ body {
 .user-profile-name-row { display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; }
 .user-profile-name-row h2 { margin: 0; color: var(--app-text-primary); font-size: clamp(1.55rem, 3vw, 2.2rem); }
 .user-profile-identity p { margin: 0.45rem 0 0; color: var(--app-text-muted); }
-.user-profile-role-badge { padding: 0.2rem 0.55rem; border-radius: 999px; background: color-mix(in srgb, var(--app-accent) 22%, transparent); color: var(--app-accent-hover); font-size: 0.72rem; font-weight: 800; }
+.user-profile-role-badge { padding: 0.2rem 0.55rem; border-radius: 999px; background: color-mix(in srgb, var(--app-accent) 22%, transparent); color: var(--app-accent-text); font-size: 0.72rem; font-weight: 800; }
 .user-profile-joined { font-size: 0.8rem; }
 .user-profile-edit-button { margin-left: auto; display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.65rem 0.9rem; border: 1px solid var(--app-border); border-radius: 8px; background: color-mix(in srgb, var(--app-bg-card) 84%, white); color: var(--app-text-primary); cursor: pointer; }
 .user-profile-tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid var(--app-border); }
@@ -2080,7 +2247,7 @@ body {
 .user-profile-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-bg-card); }
 .user-profile-stats article { min-width: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.55rem; padding: 1rem; border-right: 1px solid var(--app-border-light); }
 .user-profile-stats article:last-child { border-right: 0; }
-.user-profile-stats article > i { grid-row: 1 / 3; align-self: center; color: var(--app-accent-hover); font-size: 1rem; }
+.user-profile-stats article > i { grid-row: 1 / 3; align-self: center; color: var(--app-accent-text); font-size: 1rem; }
 .user-profile-stats article span { color: var(--app-text-muted); font-size: 0.72rem; white-space: nowrap; }
 .user-profile-stats article strong { overflow: hidden; color: var(--app-text-primary); font-size: 1.05rem; text-overflow: ellipsis; white-space: nowrap; }
 .user-profile-stats article strong small { margin-left: 0.18rem; color: var(--app-text-muted); font-size: 0.7rem; }
@@ -2113,7 +2280,7 @@ body {
 .user-profile-activity-item { display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; gap: 0.75rem; padding: 0.55rem; border-bottom: 1px solid var(--app-border-light); }
 .user-profile-activity-item img { width: 42px; height: 56px; border-radius: 4px; object-fit: cover; }
 .user-profile-activity-item div { min-width: 0; display: flex; flex-direction: column; gap: 0.25rem; }
-.user-profile-activity-item b { color: var(--app-accent-hover); }
+.user-profile-activity-item b { color: var(--app-accent-text); }
 .profile-edit-dialog { position: fixed; z-index: 11000; inset: 0; display: grid; place-items: center; padding: 1rem; }
 .profile-edit-dialog[hidden] { display: none; }
 .profile-edit-backdrop { position: absolute; inset: 0; border: 0; background: rgba(0,0,0,0.72); backdrop-filter: blur(5px); }
@@ -2131,7 +2298,7 @@ body {
 .profile-avatar-options .user-avatar { width: 38px; height: 38px; }
 .profile-avatar-upload-row { display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; }
 .profile-avatar-upload-row button { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 38px; padding: 0.5rem 0.75rem; border: 1px solid var(--app-border); border-radius: 7px; background: var(--app-bg-main); color: var(--app-text-primary); cursor: pointer; }
-.profile-avatar-upload-row button:hover { border-color: var(--app-accent); color: var(--app-accent-hover); }
+.profile-avatar-upload-row button:hover { border-color: var(--app-accent); color: var(--app-accent-text); }
 .profile-avatar-upload-row small { color: var(--app-text-muted); font-size: 0.72rem; }
 .profile-edit-card footer { justify-content: flex-end; margin-top: 0.4rem; }
 .profile-edit-card footer button { padding: 0.55rem 0.85rem; border-radius: 7px; cursor: pointer; }
@@ -2289,7 +2456,7 @@ body {
 .context-menu-item[data-series-ratio] > span { flex: 1; }
 
 .context-menu-item:hover i {
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
 }
 
 /* 현재 선택된 값 표시 (예: 커버 정렬 컨텍스트 메뉴의 현재 정렬값) */
@@ -2300,7 +2467,7 @@ body {
 }
 
 .context-menu-item.active i {
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
 }
 
 .context-menu-close-item {
@@ -2399,6 +2566,9 @@ body {
     border-radius: 12px;
     width: 100%;
     max-width: 480px;
+    /* 화면보다 큰 대화상자가 위쪽으로 잘려 제목과 닫기 버튼에 닿지 못하는 일을 막는다.
+       auto 여백은 남는 공간이 있으면 가운데로, 넘치면 위에서부터 놓아 스크롤할 수 있게 한다. */
+    margin: auto;
     padding: 1.5rem;
     color: var(--app-text-primary);
     animation: modalSlideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
@@ -2499,8 +2669,10 @@ body {
 .library-form-group-row input[type="checkbox"] {
     cursor: pointer;
     accent-color: var(--app-accent);
-    width: 1.1rem;
-    height: 1.1rem;
+    /* 18px(정수). 1.1rem(17.6px)이면 체크박스가 하위 픽셀 위치에 놓일 때 Chrome이 18px로 칠하면서 배치 상자(17px)
+       밖으로 한 줄 나가, 포커스 테두리와의 2px 틈이 아래쪽만 1px로 줄었다. */
+    width: 1.125rem;
+    height: 1.125rem;
     flex-shrink: 0;
     margin: 0;
 }
@@ -2512,6 +2684,110 @@ body {
     color: var(--app-text-muted);
     font-size: 0.88rem;
     white-space: nowrap;
+}
+
+/* 사용자 추가 대화상자의 이용 권한 묶음(user_modal.html). 라벨은 줄을 바꿀 수 있고, 체크박스와 라벨을 합친 누르는 자리는 24px 이상이다. */
+.user-form-access {
+    min-width: 0;
+    margin: 0 0 0.6rem;
+    padding: 0;
+    border: 0;
+}
+
+.user-form-access legend {
+    margin-bottom: 0.35rem;
+    padding: 0;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--app-text-secondary);
+}
+
+.user-form-access .user-form-access-row {
+    margin: 0;
+}
+
+.user-form-access .user-form-access-row label {
+    display: flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 2px 0;
+    color: var(--app-text-primary);
+    white-space: normal;
+}
+
+.user-form-access .user-form-access-row input:disabled,
+.user-form-access .user-form-access-row input:disabled + label {
+    cursor: not-allowed;
+}
+
+.user-form-access-help {
+    margin: 0.1rem 0 0.45rem 1.6rem;
+    font-size: 0.78rem;
+    line-height: 1.45;
+    color: var(--app-text-secondary);
+}
+
+#user-crud-form > .user-form-access-help {
+    margin-left: 0;
+}
+
+/* 사용자·서재 대화상자의 입력 오류와 서버 오류. 문구는 본문 글자색, 빨간색은 왼쪽 띠에만 쓴다. */
+.user-form-error,
+.library-form-error {
+    margin: 0.4rem 0 0;
+    padding: 0.55rem 0.75rem;
+    border-left: 3px solid #ef4444;
+    border-radius: 4px;
+    background: color-mix(in srgb, #ef4444 12%, transparent);
+    color: var(--app-text-primary);
+    font-size: 0.85rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.user-form-error p,
+.library-form-error p {
+    margin: 0;
+}
+
+.user-form-error .app-state__ref,
+.library-form-error .app-state__ref {
+    margin-top: 0.25rem;
+    font-size: 0.8rem;
+    color: var(--app-text-secondary);
+}
+
+/* 서재 창: 입력란 아래 안내는 입력란에 붙이고(묶음 안 간격 0.4rem만), 저장 실패 문구의 줄바꿈
+   ("저장하지 못했습니다.\n이유")을 살린다. 고칠 입력란은 테두리도 빨갛게 한다(초점을 받으면 강조색 테두리가 이긴다). */
+.library-form-group > .library-form-error {
+    margin-top: 0;
+}
+
+.library-form-error > p:first-child {
+    white-space: pre-line;
+}
+
+#library-crud-form > .library-form-error {
+    margin: 0 0 1rem;
+}
+
+.library-form-group [aria-invalid="true"]:not(:focus) {
+    border-color: #ef4444;
+}
+
+/* 권한 탭의 스위치, 등급 선택, 권한 복사 패널의 최소 크기(permissions.js). :where로 우선순위를 0으로 두어
+   좁은 화면에서는 settings_narrow.css의 44px 규칙이 이긴다. 인라인 style에 두면 그 규칙을 덮어쓴다. */
+:where(.permission-switch) {
+    min-height: 24px;
+}
+
+:where(.permission-select-content-rating),
+:where(.permission-copy-panel .permission-copy-apply) {
+    min-height: 32px;
+}
+
+:where(.permission-copy-panel label) {
+    min-height: 24px;
 }
 
 /* 일반 설정 탭 전용 체크박스 스위치 행 (library-form-group-row와 별개 - 굵은 흰색 라벨 톤) */
@@ -2529,8 +2805,10 @@ body {
 .settings-checkbox-row input[type="checkbox"] {
     cursor: pointer;
     accent-color: var(--app-accent);
-    width: 1.1rem;
-    height: 1.1rem;
+    /* 18px(정수). 1.1rem(17.6px)이면 체크박스가 하위 픽셀 위치에 놓일 때 Chrome이 18px로 칠하면서 배치 상자(17px)
+       밖으로 한 줄 나가, 포커스 테두리와의 2px 틈이 아래쪽만 1px로 줄었다. */
+    width: 1.125rem;
+    height: 1.125rem;
     margin: 0;
 }
 
@@ -2713,7 +2991,7 @@ body {
 }
 
 .btn-submit {
-    background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, black) 100%);
+    background: linear-gradient(135deg, var(--app-accent) 0%, var(--app-accent-deep) 100%);
     border: none;
     color: var(--app-accent-contrast);
     padding: 0.5rem 1.2rem;
@@ -2773,7 +3051,7 @@ body {
 }
 
 .btn-settings-save {
-    background: color-mix(in srgb, var(--app-accent) 70%, black);
+    background: var(--app-accent-deep);
     color: var(--app-accent-contrast);
     margin-right: 0.4rem;
 }
@@ -2856,7 +3134,7 @@ body {
 
 .settings-tab-btn.active {
     background: linear-gradient(135deg, color-mix(in srgb, var(--app-accent) 20%, transparent) 0%, color-mix(in srgb, color-mix(in srgb, var(--app-accent) 70%, black) 20%, transparent) 100%);
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     border: 1px solid color-mix(in srgb, var(--app-accent) 40%, transparent);
     box-shadow: 0 0 12px color-mix(in srgb, var(--app-accent) 15%, transparent);
 }
@@ -3025,7 +3303,7 @@ body {
 }
 
 .book-selection-toolbar-summary {
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     font-weight: 700;
     white-space: nowrap;
 }
@@ -3139,7 +3417,9 @@ body {
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    word-break: break-all;
+    /* 한글 어절은 통째로 다음 줄로 넘기고, 띄어쓰기 없는 긴 영문·파일 이름만 칸 안에서 끊는다. */
+    word-break: keep-all;
+    overflow-wrap: anywhere;
 }
 
 /* 로딩 스피너 */
@@ -3473,6 +3753,19 @@ body {
     pointer-events: auto;
 }
 
+/* 터치 화면에는 마우스 올림이 없어 빈 별이 보이지도 눌리지도 않았다. 선택 단추처럼 늘 보이고 누를 수 있게 한다. */
+@media (hover: none) {
+    .btn-card-fav-toggle {
+        opacity: 1;
+        pointer-events: auto;
+    }
+}
+
+/* 밝은 바탕 테마에서는 노란 별(#eab308)이 패널과 약 2:1이라 진한 금색으로 3:1 이상을 맞춘다. 전자종이는 회색으로 보이므로 같이 진하게 한다. */
+:is([data-app-theme="light"], [data-app-theme="sepia"], [data-app-theme="epaper"]) .btn-card-fav-toggle {
+    color: #a16207;
+}
+
 .book-card:hover .btn-card-fav-toggle:hover,
 .book-card:hover .book-card-select-toggle:hover {
     background: rgba(var(--app-panel-rgb), 0.9);
@@ -3662,7 +3955,7 @@ body {
 
 .badge {
     background: color-mix(in srgb, var(--app-accent) 20%, transparent);
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     padding: 0.2rem 0.6rem;
     border-radius: 4px;
     font-size: 0.75rem;
@@ -3679,41 +3972,166 @@ body {
 }
 
 .detail-score {
-    color: #eab308;
+    color: var(--app-rating-star, #eab308);
     font-size: 1.1rem;
     letter-spacing: 2px;
     display: flex;
-    align-items: center;
-    gap: 0.5rem;
     flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.5rem;
+    width: 100%;
+    max-width: 22rem;
+    /* 별점 조작을 불러오기 전의 글자 별도 조작과 같은 높이를 차지해, 바뀔 때 아래 내용이 움직이지 않는다. */
+    min-height: 2.75rem;
 }
 
-.detail-score-interactive {
-    letter-spacing: 2px;
-}
-
-.detail-score-interactive .detail-score-star {
-    cursor: pointer;
-    transition: transform 0.1s ease;
-    padding: 0.2rem;
-    margin: -0.2rem;
-    touch-action: manipulation;
+/* 별 다섯 개가 하나의 조작이다(static/js/utils/rating_control.js). 높이 44px, 별 하나의 칸 폭이 같아서
+   누른 위치의 왼쪽 절반은 x.5점, 오른쪽 절반은 x점이다. 세로로 쓸면 화면이 스크롤된다. */
+.detail-score-slider {
+    position: relative;
+    flex: 1 1 11rem;
+    min-width: 0;
+    max-width: 17.5rem;
+    height: 2.75rem;
+    display: flex;
+    align-items: stretch;
+    border-radius: 6px;
+    letter-spacing: normal;
+    touch-action: pan-y;
     user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
 }
 
-.detail-score-interactive .detail-score-star:hover {
-    transform: scale(1.15);
+.detail-score-slider[role="slider"] {
+    cursor: pointer;
 }
 
-.detail-score-interactive[data-disabled="1"] .detail-score-star {
+.detail-score-slider[aria-disabled="true"] {
     cursor: default;
-    opacity: 0.7;
+    opacity: 0.6;
+}
+
+.detail-score-slider:focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: 2px;
+}
+
+.detail-score-star {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    pointer-events: none;
+}
+
+.detail-score-star svg {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 1.75rem;
+    height: 1.75rem;
+    transform: translate(-50%, -50%);
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linejoin: round;
+}
+
+.detail-score-star svg[data-layer="outline"] {
+    fill: none;
+}
+
+.detail-score-star svg[data-layer="fill"] {
+    fill: currentColor;
+    clip-path: inset(0 100% 0 0);
+}
+
+.detail-score-star[data-fill="half"] svg[data-layer="fill"] {
+    clip-path: inset(0 50% 0 0);
+}
+
+.detail-score-star[data-fill="full"] svg[data-layer="fill"] {
+    clip-path: none;
+}
+
+/* 취소 버튼은 별과 같은 줄, 요약은 다음 줄에 놓인다. 취소 버튼 자리는 늘 남아 있어 저장 뒤에도 별이 움직이지 않는다. */
+.detail-score-meta {
+    display: contents;
+}
+
+.detail-score-cancel {
+    order: 1;
+    flex: 0 0 auto;
+    min-height: 2.25rem;
+    padding: 0 0.75rem;
+    border: 1px solid color-mix(in srgb, var(--app-text-primary) 45%, transparent);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--app-text-primary);
+    font-size: 0.78rem;
+    letter-spacing: normal;
+    cursor: pointer;
+}
+
+.detail-score-cancel:focus-visible,
+.detail-score-retry:focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: 2px;
 }
 
 .detail-score-summary {
+    order: 2;
+    flex: 1 1 100%;
+    min-height: 1.2em;
     font-size: 0.78rem;
-    color: var(--app-text-muted);
+    line-height: 1.2;
+    color: var(--app-text-secondary);
     letter-spacing: normal;
+}
+
+.detail-score[data-rating-state="static"] .detail-score-summary {
+    display: none;
+}
+
+/* 조회·저장 실패 안내. 글자는 본문 색으로 두고 왼쪽 띠로 오류임을 보인다. 저절로 사라지지 않는다. */
+.detail-score-message {
+    order: 3;
+    flex: 1 1 100%;
+    min-width: 0;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    letter-spacing: normal;
+    color: var(--app-text-primary);
+}
+
+.detail-score-message > :not(.sr-only) {
+    margin: 0.25rem 0 0;
+}
+
+.detail-score-error,
+.detail-score-notice {
+    padding-left: 0.5rem;
+    border-left: 3px solid #dc2626;
+    overflow-wrap: anywhere;
+}
+
+.detail-score-notice {
+    border-left-color: var(--app-text-secondary);
+}
+
+.detail-score-message .app-state__ref {
+    padding-left: 0.5rem;
+    font-size: 0.78rem;
+}
+
+.detail-score-retry {
+    min-height: 2.25rem;
+    padding: 0 0.9rem;
+    border: 1px solid var(--app-accent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--app-accent) 14%, transparent);
+    color: var(--app-text-primary);
+    font-size: 0.8rem;
+    cursor: pointer;
 }
 
 .book-summary-text {
@@ -3861,7 +4279,7 @@ body {
 .edit-meta-row-item label {
     font-size: 0.8rem;
     font-weight: 700;
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
 }
 
 /* 편집 폼 그룹 */
@@ -3918,6 +4336,11 @@ body {
         opacity: 1;
         pointer-events: auto;
     }
+}
+
+/* 권별 표지 정렬은 서버가 관리자에게만 허용한다. 기본 상세 화면을 관리자가 아닌 사용자가 보고 있으면 권 메뉴에서 감춘다. */
+body:has(.detail-header-panel[data-admin-controls="off"]) #ctx-cover-align-book {
+    display: none !important;
 }
 
 /* 하단 단행본 목록 섹션 */
@@ -4008,7 +4431,7 @@ body {
 
 .vol-count-badge {
     background: color-mix(in srgb, var(--app-accent) 25%, transparent);
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     font-size: 0.75rem;
     padding: 0.15rem 0.5rem;
     border-radius: 20px;
@@ -4107,7 +4530,8 @@ body {
 }
 
 .book-card-recent-badge.is-new {
-    background: #ef4444;
+    /* 흰 글자가 #ef4444 위에서 3.76:1이라 홈 화면과 같은 #c81e1e(5.74:1)를 쓴다. */
+    background: #c81e1e;
     color: #ffffff;
 }
 
@@ -4176,7 +4600,7 @@ body {
 /* 카드 하단 메타 텍스트: 오디오북 챕터/이어읽기 진행률 */
 .book-card-sub-audio {
     font-size: 0.82rem;
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     font-weight: 600;
     margin-top: auto;
     padding-top: 0.2rem;
@@ -4189,7 +4613,7 @@ body {
 /* 카드 하단 메타 텍스트: 영상강좌 에피소드 수 */
 .book-card-sub-video {
     font-size: 0.82rem;
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     font-weight: 600;
     margin-top: auto;
     padding-top: 0.2rem;
@@ -4389,7 +4813,11 @@ body {
 }
 
 /* 볼륨 카드: Kavita 스타일 - 가로 레이아웃 */
+/* 화면 밖 카드는 스크롤해 들어올 때까지 스타일 계산·배치·그리기를 건너뛴다(100권 상세의 첫 화면).
+   자리 높이는 넓은 화면의 실제 카드 내용 높이(242px)이고, 한 번 그린 카드는 실제 높이를 기억한다. */
 .volume-card {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 242px;
     display: flex;
     align-items: center;
     gap: 1rem;
@@ -4489,7 +4917,7 @@ body {
 }
 
 .btn-read {
-    background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, black) 100%);
+    background: linear-gradient(135deg, var(--app-accent) 0%, var(--app-accent-deep) 100%);
     border: none;
     color: var(--app-accent-contrast);
     padding: 0.45rem 1rem;
@@ -4769,6 +5197,12 @@ body {
 }
 
 .active-filter-item .filter-remove-btn {
+    /* 키보드로 누르는 단추다. 단추의 기본 바탕·테두리·여백을 지워 글자 옆 '×' 모양을 지킨다. */
+    background: none;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    font: inherit;
     cursor: pointer;
     color: var(--app-text-muted);
     transition: color 0.2s ease;
@@ -4950,7 +5384,7 @@ body {
     opacity: 0;
 }
 .plugin-toggle-checkbox:focus-visible + .toggle-slider {
-    outline: 2px solid var(--app-accent);
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
     outline-offset: 2px;
 }
 .toggle-slider {
@@ -5341,6 +5775,25 @@ body {
   grid-column: span 3;
 }
 
+/* 열이 칸 수보다 적으면 span이 보이지 않는 열을 더 만들어 위젯이 약 27px로 줄어든다. 사이드바를 편
+   1201~1366px 화면에서도 위젯 묶음은 두 열뿐이다. 그래서 묶음 폭으로 열 수를 가늠해 넘치는 칸 수는 묶음 전체 폭으로
+   되돌린다(열 minmax(320px, 1fr), 간격 0.9rem). 1200px 이하의 한 열 배치는 mobile.css가 따로 되돌린다. */
+.home-widget-stack {
+  container: home-widgets / inline-size;
+}
+
+@container home-widgets (width < calc(3 * 320px + 2 * 0.9rem)) {
+  .home-widget-slot--span-3 {
+    grid-column: 1 / -1;
+  }
+}
+
+@container home-widgets (width < calc(2 * 320px + 0.9rem)) {
+  .home-widget-slot--span-2 {
+    grid-column: 1 / -1;
+  }
+}
+
 /* 구분선은 고정 <hr>이 아니라 이 클래스로 표현한다 - 재정렬/숨김 시에도
    refreshHomeWidgetDividers()가 "보이는 'full' 슬롯 중 첫 번째가 아님"을 판단해서
    토글해주기 때문에 순서가 바뀌어도 항상 올바른 위치에만 구분선이 남는다.
@@ -5582,7 +6035,7 @@ body {
   border: 1px dashed color-mix(in srgb, var(--app-accent) 48%, transparent);
   border-radius: 7px;
   background: color-mix(in srgb, var(--app-accent) 8%, transparent);
-  color: var(--app-accent-hover);
+  color: var(--app-accent-text);
   cursor: grab;
   font-size: 0.78rem;
   font-weight: 700;
@@ -5684,7 +6137,9 @@ body {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
-  word-break: break-all;
+  /* 책 카드 제목과 같이 한글 어절은 끊지 않는다. */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 /* 그리드 카드 독서 진행률 인디케이터 (커버 하단 오버레이) */
@@ -5804,6 +6259,24 @@ body {
 
 #audio-player-modal .audio-lyrics-panel.is-synced .audio-lyrics-line {
     cursor: pointer;
+}
+
+/* 싱크 가사 줄은 단추다(키보드로 고른다). 모양은 글 줄과 같게 둔다. */
+#audio-player-modal button.audio-lyrics-line {
+    display: block;
+    width: 100%;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    font: inherit;
+    font-size: 1.02rem;
+    line-height: 1.5;
+    text-align: inherit;
+}
+
+#audio-player-modal button.audio-lyrics-line:focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: 2px;
 }
 
 #audio-player-modal .audio-lyrics-line.is-active {
@@ -5928,7 +6401,7 @@ body {
 .kosync-btn-primary {
     border-color: var(--app-accent);
     background: var(--app-accent);
-    color: #fff;
+    color: var(--app-accent-contrast);
 }
 
 .kosync-message {
@@ -5945,12 +6418,74 @@ body {
     margin: 0;
     line-height: 1.45;
 }
+
+.kosync-message .app-state__ref {
+    margin: 2px 0 0;
+    font-size: 0.75rem;
+}
+
+/* 경로 탐색 대화상자의 폴더 목록 (category/path_browser.js). 항목은 키보드로 고를 수 있는 버튼이다. */
+.path-browser-item {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    min-height: 44px;
+    padding: 0.6rem 0.8rem;
+    border: 0;
+    border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.12);
+    background: none;
+    color: var(--app-text-primary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.path-browser-item:hover {
+    background: rgba(168, 85, 247, 0.1);
+}
+
+.path-browser-item:focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: -2px;
+}
+
+.path-browser-item > i {
+    flex-shrink: 0;
+    color: var(--app-accent);
+}
+
+.path-browser-item-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.path-browser-note {
+    padding: 1rem;
+    color: var(--app-text-muted);
+    text-align: center;
+}
+
+.path-browser-note.is-error {
+    color: color-mix(in srgb, #dc2626 65%, var(--app-text-primary));
+    text-align: start;
+    overflow-wrap: anywhere;
+}
+
+#path-browser-list > .app-state__ref {
+    margin: 0;
+    padding: 0 1rem 0.5rem;
+    font-size: 0.8rem;
+}
 /* The optional rating provider can remove only the viewer's own vote. */
 .detail-rating-cancel { margin-left: 8px; padding: 4px 7px; border: 1px solid currentColor; border-radius: 5px; background: transparent; color: inherit; font-size: 11px; cursor: pointer; }
 .filter-read-state { padding-bottom: 12px; border-bottom: 1px solid var(--app-border); margin-bottom: 12px; font-size: .85rem; }
 .filter-read-state[hidden] { display: none; }
 .filter-read-options { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-.filter-read-option { flex: 1; white-space: nowrap; border: 1px solid var(--app-border); border-radius: 7px; background: var(--app-bg); color: var(--app-text-muted); padding: 8px 10px; cursor: pointer; font-size: .8rem; }
+.filter-read-option { flex: 1; white-space: nowrap; border: 1px solid var(--app-border); border-radius: 7px; background: var(--app-input-bg); color: var(--app-text-muted); padding: 8px 10px; cursor: pointer; font-size: .8rem; }
 .filter-read-option.active { color: var(--app-accent); border-color: var(--app-accent); background: color-mix(in srgb, var(--app-accent) 12%, transparent); }
 .library-toggle-group button[hidden] { display: none !important; }
 
@@ -6016,6 +6551,33 @@ body {
     display: flex;
     align-items: center;
     gap: var(--app-space-1);
+}
+
+/* 도구 줄 단추(빈 값 필터·컬럼·CSV). 처음 코드는 이 class의 스타일이 없어 브라우저 기본 회색 단추로 보였고,
+   아이콘을 그리기 시작하자 아이콘·글자·펼침 표시가 붙어 보였다. 칩·메뉴와 같은 토큰을 쓴다. */
+.series-table-actions .library-list-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-space-1-5);
+    min-height: 32px;
+    padding: 0 var(--app-space-2);
+    border: 1px solid var(--app-border);
+    border-radius: 6px;
+    background: var(--app-bg-card);
+    color: var(--app-text-primary);
+    font: inherit;
+    font-size: var(--app-fs-sm);
+    cursor: pointer;
+}
+
+.series-table-actions .library-list-btn:hover,
+.series-table-actions .library-list-btn[aria-expanded="true"] {
+    background: color-mix(in srgb, var(--app-text-primary) 8%, var(--app-bg-card));
+}
+
+.series-table-actions .library-list-btn-caret {
+    font-size: 0.7em;
+    opacity: 0.7;
 }
 
 .series-table-menu-wrap {
@@ -6133,7 +6695,7 @@ body {
 }
 
 .series-table-td.is-editable:focus-visible {
-    outline-color: var(--app-accent);
+    outline-color: var(--app-focus-ring, var(--app-accent));
 }
 
 .series-table-td.is-editing {
@@ -6306,7 +6868,7 @@ body {
 .series-table-popover-btn.is-primary {
     border-color: var(--app-accent);
     background: var(--app-accent);
-    color: #fff;
+    color: var(--app-accent-contrast);
 }
 
 .series-table-popover-btn:disabled { cursor: default; opacity: 0.6; }
@@ -6336,4 +6898,74 @@ body {
     min-height: 24px;
     color: var(--app-text-muted);
     font-size: var(--app-fs-sm);
+}
+
+
+/* Independent save and validation boundary for each group of server settings. */
+#settings-general-form {
+    display: grid;
+    gap: 0.75rem;
+}
+.general-settings-section {
+    background: var(--app-bg-card);
+    border: 1px solid var(--app-border);
+    border-radius: 8px;
+    padding: 0 1rem;
+}
+.general-settings-section > summary {
+    cursor: pointer;
+    padding: 1rem 0;
+    font-weight: 700;
+    color: var(--app-text-primary);
+}
+.general-settings-section > summary i {
+    margin: 0 0.35rem;
+}
+.general-settings-section fieldset {
+    display: grid;
+    gap: 1.25rem;
+    min-width: 0;
+    margin: 0;
+    padding: 1rem 0;
+    border: 0;
+    border-top: 1px solid var(--app-border);
+}
+.general-section-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+.general-section-actions [role="status"] {
+    overflow-wrap: anywhere;
+}
+
+/* ── 동작 줄이기 ─────────────────────────────────────────────
+   운영체제에서 '동작 줄이기'(prefers-reduced-motion: reduce)를 켠 사용자를 위한 절이다.
+   - 마우스를 올리거나 펼칠 때 바뀌는 상태(색·위치·크기)는 그대로 두고, 움직이는 과정만 없앤다.
+   - 미끄러지거나 커지며 나타나던 메뉴·상세·걸러 보기 막대는 제자리에서 흐려졌다 나타난다.
+     창은 배경과 함께 흐려지며 나타난다.
+   - 끝없이 깜박이던 스캔 단추는 멈추고, 켜진 색으로 상태를 계속 보여 준다.
+   - 진행 중임을 알리는 회전 스피너와 Rabbit 관계도의 '움직임 켜기'는 손대지 않는다.
+   스크립트의 부드러운 스크롤은 static/js/utils/motion.js가 같은 설정을 따른다. */
+@keyframes reducedMotionFade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        transition-delay: 0s !important;
+        scroll-behavior: auto !important;
+    }
+    .sidebar-group-flyout,
+    .context-menu,
+    #book-detail-view,
+    .active-filter-bar {
+        animation-name: reducedMotionFade;
+    }
+    .library-modal-content,
+    .btn-scan-activity.is-active > i {
+        animation: none;
+    }
 }

@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
 import json
+from flask.json.provider import DefaultJSONProvider
 from repositories.reading_progress_repository import ReadingProgressRepository
 from services.book_service import get_cover_image_with_t
-from utils.redis_helper import redis_get, redis_set
+from utils.redis_helper import get_redis_client, redis_get, redis_set
+from services.progress_queue import history_version, visible
+from services.settings_service import SettingsService
 
 
 def _merge_live_progress_from_redis(db_type, user_id, item):
     if not item or not item.get('id'):
         return item
 
+    committed = item.pop('_progress_order', None)
     cached_progress = redis_get(f"user:progress:{db_type}:{user_id}:{item['id']}")
     if not cached_progress:
         return item
@@ -16,6 +20,8 @@ def _merge_live_progress_from_redis(db_type, user_id, item):
     try:
         progress = json.loads(cached_progress)
     except Exception:
+        return item
+    if committed is not None and not visible(progress, committed):
         return item
 
     pages_read = progress.get('pages_read')
@@ -34,9 +40,10 @@ def _merge_live_progress_from_redis(db_type, user_id, item):
 
 def _history_group_key(item):
     series_name = str(item.get('series_name') or '').strip()
-    if series_name:
-      return (item.get('library_id'), series_name)
-    return (item.get('library_id'), f"__single__:{item.get('id')}")
+    library_id = item.get('library_id')
+    if series_name and item.get('file_format') not in ('audiobook', 'video'):
+        return library_id, 'series', series_name
+    return library_id, 'work', item.get('id')
 
 
 def _group_history_items(items):
@@ -123,13 +130,24 @@ class ReadingHistoryService:
         if row_limit and str(row_limit).isdigit():
             limit = max(1, min(int(row_limit), 100))
 
-        row_hide = ReadingProgressRepository.get_settings_value(db_type, 'HIDE_COMPLETED_IN_HISTORY')
-        hide_completed = (row_hide == '1')
+        hide_setting = SettingsService.get_effective('HIDE_COMPLETED_IN_HISTORY', user_id, default=None)
+        if hide_setting is None and db_type != 'general':
+            hide_setting = ReadingProgressRepository.get_settings_value(db_type, 'HIDE_COMPLETED_IN_HISTORY')
+        hide_completed = hide_setting == '1'
 
         # 설정별로 캐시를 분리해 노출 개수 변경을 즉시 반영한다.
         rating_key = content_rating_max if db_type in ('general', 'adult') and content_rating_max is not None else 'unrestricted'
-        cache_key = f"cache:history:v10:{db_type}:{user_id}:{limit}:{int(hide_completed)}:{rating_key}"
-        cached_data = redis_get(cache_key)
+        cache_key = f"cache:history:v12:{db_type}:{user_id}:{limit}:{int(hide_completed)}:{rating_key}"
+        use_cache = True
+        if db_type in ('general', 'adult'):
+            # A different worker may have reset or saved this history while
+            # Redis was unreachable. The DB revision also survives restarts.
+            from repositories.progress_write_order import history_revision
+            version = history_version(get_redis_client(), db_type, user_id)
+            use_cache = version is not None
+            if use_cache:
+                cache_key += f":progress:{history_revision(db_type, user_id)}:{version}"
+        cached_data = redis_get(cache_key) if use_cache else None
         if cached_data:
             try:
                 parsed = json.loads(cached_data)
@@ -170,7 +188,12 @@ class ReadingHistoryService:
                 'is_favorite' : r['is_favorite'] or 0,
                 'last_read_at': r['last_read_at'],
                 'metadata_locked': r.get('metadata_locked', 0),
-                **({'total_tracks': (r.get('total_tracks', 0) or 0)} if db_type in ('audiobook', 'video') else {}),
+                **({'_progress_order': {field: r.get(field) for field in
+                     ('reserved_token', 'applied_version', 'applied_token')}} if db_type in ('general', 'adult') else {}),
+                **({
+                    'total_tracks': r.get('total_tracks') or 0,
+                    'total_progress_pct': r.get('total_progress_pct') or 0,
+                } if db_type in ('audiobook', 'video') else {}),
             }
             for r in rows
         ]
@@ -180,7 +203,9 @@ class ReadingHistoryService:
 
         # 2. Redis 캐시 세팅 (3600초=1시간 만료 설정)
         try:
-            redis_set(cache_key, json.dumps(result, ensure_ascii=False), ex=3600)
+            if use_cache:
+                # MariaDB returns datetime objects; use the browser API's date encoding.
+                redis_set(cache_key, json.dumps(result, ensure_ascii=False, default=DefaultJSONProvider.default), ex=3600)
         except Exception:
             pass
 

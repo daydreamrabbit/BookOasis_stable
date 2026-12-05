@@ -3,6 +3,7 @@
 book_repository.py – MariaDB 전용 도서(books), 즐겨찾기(user_favorites) 정보 데이터 액세스 레이어
 """
 import database
+from repositories.mariadb.favorite_backfill import mark_personal_favorite_write
 from repositories.series_metadata_utils import merge_series_metadata_rows
 
 class BookRepository:
@@ -116,6 +117,7 @@ class BookRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
+            mark_personal_favorite_write(cursor)
             if int(is_favorite) == 1:
                 cursor.execute(
                     "INSERT IGNORE INTO user_favorites (user_id, book_id, created_at) VALUES (%s, %s, CURRENT_TIMESTAMP)",
@@ -141,12 +143,15 @@ class BookRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
-            cursor.execute("SELECT id FROM books WHERE id = %s", (book_id,))
-            if not cursor.fetchone():
-                return False
-            cursor.execute("UPDATE books SET cover_align = %s WHERE id = %s", (safe_align, book_id))
+            cursor.execute("UPDATE books SET cover_align = %s WHERE id = %s AND COALESCE(is_deleted, 0) = 0",
+                           (safe_align, book_id))
+            updated = cursor.rowcount > 0
+            if not updated:
+                cursor.execute("SELECT id FROM books WHERE id = %s AND COALESCE(is_deleted, 0) = 0 FOR UPDATE",
+                               (book_id,))
+                updated = cursor.fetchone() is not None
             conn.commit()
-            return True
+            return updated
         except Exception as e:
             conn.rollback()
             raise e
@@ -174,6 +179,7 @@ class BookRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
+            mark_personal_favorite_write(cursor)
             if int(is_favorite) == 1:
                 cursor.executemany(
                     "INSERT IGNORE INTO user_favorites (user_id, book_id, created_at) VALUES (%s, %s, CURRENT_TIMESTAMP)",
@@ -199,6 +205,7 @@ class BookRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
+            mark_personal_favorite_write(cursor)
             if int(is_favorite) == 1:
                 cursor.execute(
                     """
@@ -263,59 +270,6 @@ class BookRepository:
             data = dict(row) if hasattr(row, 'keys') else dict(zip(('tags', 'books_lv', 'genre'), row))
             result.append(data if include_rating else data[field])
         return result
-
-    @staticmethod
-    def get_series_genre_tags_index(db_type):
-        """스마트 추천용: 시리즈 단위 대표 정보(대표 book id, 커버, 포맷, 장르, 태그, 평점) 인덱스 조회"""
-        with database.connection(db_type) as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT series_name, library_id,
-                       MIN(id) AS id,
-                       MAX(cover_image) AS cover_image,
-                       MAX(cover_updated_at) AS cover_updated_at,
-                       MAX(file_format) AS file_format,
-                       MAX(genre) AS genre,
-                       MAX(tags) AS tags,
-                       MAX(author) AS author,
-                       MAX(score) AS score
-                FROM books
-                WHERE (is_deleted = 0 OR is_deleted IS NULL)
-                  AND series_name IS NOT NULL AND series_name != ''
-                  AND ((genre IS NOT NULL AND genre != '') OR (tags IS NOT NULL AND tags != '') OR (author IS NOT NULL AND author != ''))
-                GROUP BY series_name, library_id
-                """
-            )
-            rows = cursor.fetchall()
-        return [dict(row) for row in rows]
-
-    @staticmethod
-    def get_latest_series_by_library(db_type, library_id, limit=30):
-        """스마트 추천 폴백용: 장르/태그 정보가 없는 시리즈를 대신할 동일 카테고리 최신 등록 시리즈 조회"""
-        with database.connection(db_type) as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT series_name, library_id,
-                       MIN(id) AS id,
-                       MAX(cover_image) AS cover_image,
-                       MAX(cover_updated_at) AS cover_updated_at,
-                       MAX(file_format) AS file_format,
-                       MAX(score) AS score,
-                       MAX(created_at) AS created_at
-                FROM books
-                WHERE (is_deleted = 0 OR is_deleted IS NULL)
-                  AND library_id = %s
-                  AND series_name IS NOT NULL AND series_name != ''
-                GROUP BY series_name
-                ORDER BY MAX(created_at) DESC
-                LIMIT %s
-                """,
-                (library_id, limit)
-            )
-            rows = cursor.fetchall()
-        return [dict(row) for row in rows]
 
     @staticmethod
     def get_book_file_info_with_permission(db_type, book_id, perm_clause, perm_params):
@@ -395,10 +349,21 @@ class BookRepository:
         return row['library_id'] if row else None
 
     @staticmethod
-    def get_series_meta(db_type, series_name, library_id, perm_clause, perm_params):
+    def get_series_library_ids(db_type, series_name):
         with database.connection(db_type) as conn:
             cursor = conn.cursor()
-            columns = "title AS _volume_title, file_path AS _volume_path, author, translator, isbn, publisher, link, score, summary, genre, tags, books_lv, publication_status, cover_artist, teams, locations, characters, series_alias, localized_series, COALESCE(metadata_locked, 0) AS metadata_locked"
+            cursor.execute(
+                "SELECT DISTINCT library_id FROM books WHERE series_name = %s "
+                "AND library_id IS NOT NULL AND COALESCE(is_deleted, 0) = 0",
+                (series_name,),
+            )
+            return [row['library_id'] for row in cursor.fetchall()]
+
+    @staticmethod
+    def get_series_meta(db_type, series_name, library_id, perm_clause, perm_params, *, book_ids=None):
+        with database.connection(db_type) as conn:
+            cursor = conn.cursor()
+            columns = "id AS _series_book_id, title AS _volume_title, file_path AS _volume_path, author, translator, isbn, publisher, link, score, summary, genre, tags, books_lv, publication_status, cover_artist, teams, locations, characters, series_alias, localized_series, COALESCE(metadata_locked, 0) AS metadata_locked"
             where = ["series_name = %s", "COALESCE(is_deleted, 0) = 0"]
             params = [series_name]
             if library_id and library_id not in ('all', 'history', 'favorite', 'home'):
@@ -412,6 +377,8 @@ class BookRepository:
             """
             cursor.execute(query, (*params, *perm_params))
             rows = cursor.fetchall()
+        if book_ids is not None:
+            rows = [row for row in rows if row['_series_book_id'] in book_ids]
         return merge_series_metadata_rows(rows)
 
     @staticmethod
@@ -512,34 +479,11 @@ class BookRepository:
             conn.close()
 
     @staticmethod
-    def unlock_media_metadata(db_type, series_name=None, library_id=None, book_id=None):
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
-            where = []
-            params = []
-            if series_name:
-                where.append("series_name = %s")
-                params.append(series_name)
-                if library_id is not None and str(library_id).strip() != '':
-                    where.append("library_id = %s")
-                    params.append(int(library_id))
-            elif book_id is not None and str(book_id).strip() != '':
-                where.append("id = %s")
-                params.append(int(book_id))
-            
-            if not where:
-                return False
-            
-            sql = f"UPDATE books SET metadata_locked = 0 WHERE {' AND '.join(where)}"
-            cursor.execute(sql, params)
-            conn.commit()
-            return cursor.rowcount > 0
-        except Exception as e:
-            conn.rollback()
-            raise e
-        finally:
-            conn.close()
+    def unlock_media_metadata(db_type, series_name=None, library_id=None, book_id=None, *, representative_book_id=None):
+        from repositories.book_metadata_lock import set_metadata_lock
+        return set_metadata_lock(
+            db_type, library_id, series_name, book_id, locked=False, representative_book_id=representative_book_id,
+        )
 
     @staticmethod
     def get_series_cover_candidates(db_type, series_name, library_id=None):

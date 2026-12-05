@@ -14,20 +14,22 @@ app_opds.py – 타치요미(Tachiyomi/Mihon) 등 비표준 OPDS 클라이언트
   - /app-opds/recently-added: 신규 추가 도서
   - /app-opds/recently-read : 최근 읽은 도서
 """
-from api.helpers.route_helpers import error_response
-import hashlib
 import os
-import re
-import time
+from functools import wraps
+from http import HTTPStatus
 import urllib.parse
 
-from flask import Blueprint, Response, jsonify, redirect, request, send_file, session
+from flask import Blueprint, jsonify, redirect, request, send_file
 import database
-from api.cache import LRUCache
-from api.opds_common.auth import authenticate_basic_auth_user, unauthorized_response
-from api.opds_common.xml import atom_response, get_page_params
+from werkzeug.exceptions import HTTPException
+from api.opds_common.download import reader_bytes, send_reader_page
+from api.opds_common.favorites import favorite_books_feed
+from services.book_info_service import BookInfoService
+from api.opds_common.auth import current_opds_account as _get_authenticated_user_cached, unauthorized_response
+from api.opds_common.xml import private_atom_response, get_page_params
 from api.opds_common.xml_app_opds import build_app_opds_xml
 from api.app_opds_handlers import AppOpdsHandlers
+from api.reader_requests import ReaderInput, integer, json_object, progress_values, unavailable
 from services.opds_service import (
     EMPTY_SERIES_TOKEN,
 )
@@ -43,84 +45,13 @@ from services.app_opds_viewer_service import (
 from services.opds_compat_service import (
     enrich_books_for_app_opds,
     filter_supported_books_for_app_opds,
-    filter_supported_series_for_app_opds,
 )
-from utils.safe_file_response import stream_file_safely
 from utils.i18n import _t
 
 app_opds_bp = Blueprint('media_app_opds', __name__)
 
 
-import threading
-
-# ─── Basic Auth + TTL 캐시 인증 ─────────────────────────────
-
-# { sha256(username:password): (expires_at: float, user: dict) }
-_auth_cache: dict = {}
-_auth_lock = threading.Lock()
-_CACHE_TTL = 300  # 5분 (초 단위)
-
-
-def _session_user(is_adult: bool = False):
-    if not session.get('user_id'):
-        return None
-    role = session.get('role')
-    if is_adult and role != 'admin':
-        return None
-    return {
-        'id': session.get('user_id'),
-        'username': session.get('username'),
-        'role': role,
-    }
-
-
-def _get_authenticated_user_cached(is_adult: bool = False):
-    auth = request.authorization
-    if not auth or not auth.username or not auth.password:
-        return _session_user(is_adult=is_adult)
-
-    key = hashlib.sha256(f"{auth.username}:{auth.password}".encode()).hexdigest()
-    now = time.time()
-
-    if key in _auth_cache:
-        expires, user = _auth_cache[key]
-        if now < expires:
-            if is_adult and user.get('role') != 'admin':
-                return None
-            return user
-
-    with _auth_lock:
-        if key in _auth_cache:
-            expires, user = _auth_cache[key]
-            if now < expires:
-                if is_adult and user.get('role') != 'admin':
-                    return None
-                return user
-            _auth_cache.pop(key, None)
-
-        user = authenticate_basic_auth_user(auth.username, auth.password, require_admin=False)
-        if not user:
-            return None
-
-        user_meta = {
-            'id': user['id'],
-            'username': user['username'],
-            'role': user['role'],
-        }
-        _auth_cache[key] = (time.time() + _CACHE_TTL, user_meta)
-
-        if is_adult and user_meta['role'] != 'admin':
-            _auth_cache.pop(key, None)
-            return None
-
-        return user_meta
-
-
 def _check_auth_cached(is_adult: bool = False) -> bool:
-    """
-    Basic Auth 검증 결과를 TTL 캐시로 보관.
-    Double-Checked Locking 패턴을 사용하여 타치요미 병렬 요청 시의 Thundering Herd 현상 방지.
-    """
     return _get_authenticated_user_cached(is_adult=is_adult) is not None
 
 
@@ -130,24 +61,8 @@ def _unauthorized():
 
 # ─── Atom XML 생성 ────────────────────────────────────────────
 
-APP_OPDS_CACHE_TTL = 60
 APP_OPDS_DEFAULT_PAGE_SIZE = 100
 APP_OPDS_MAX_PAGE_SIZE = 200
-app_opds_response_cache = LRUCache(capacity=50)
-
-
-def _get_cached_response(key: str):
-    cached = app_opds_response_cache.get(key)
-    if cached is None:
-        return None
-    xml, timestamp = cached
-    if time.time() - timestamp > APP_OPDS_CACHE_TTL:
-        return None
-    return xml
-
-
-def _set_cached_response(key: str, xml: str):
-    app_opds_response_cache.put(key, (xml, time.time()))
 
 
 def _get_page_params():
@@ -170,7 +85,7 @@ def _opds_xml(db_type: str, title: str, entries: list,
 
 
 def _atom_response(xml: str):
-    return atom_response(xml)
+    return private_atom_response(xml, request.path)
 
 
 def _parse_paging_args(default_limit: int = 30):
@@ -182,49 +97,77 @@ def _parse_paging_args(default_limit: int = 30):
     return max(page, 1), max(limit, 1)
 
 def _redirect_cover_compat(filename: str):
+    from api.opds_common.xml import get_external_base_url
     encoded_filename = urllib.parse.quote(filename, safe='/')
-    target_path = f"/covers/{encoded_filename}"
+    mount = urllib.parse.urlsplit(get_external_base_url(request)).path
+    target_path = f"{mount}/covers/{encoded_filename}"
     query = request.query_string.decode('utf-8')
     if query:
         target_path = f"{target_path}?{query}"
     return redirect(target_path, code=307)
 
 
-def _require_app_opds_auth(db_type: str = None):
-    is_adult_prefix = request.path.startswith('/app-opds-adult/')
-    if not _check_auth_cached(is_adult=is_adult_prefix):
-        return _unauthorized()
-    if db_type and str(db_type).strip().lower() == 'adult' and not _check_auth_cached(is_adult=True):
-        return _unauthorized()
-    return None
+def reader_book(view):
+    """Authorize the requested book before reading files or touching personal state."""
+    @wraps(view)
+    def wrapped(book_id=None):
+        from api.opds_common.book_access import authorize_book
+        adult_prefix = request.path.startswith('/app-opds-adult/')
+        try:
+            data = json_object(beacon=view.__name__ == 'app_opds_progress_compat') if request.method == 'POST' else request.args
+        except ReaderInput as error:
+            return error.response()
+        if data is None or not hasattr(data, 'get'):
+            return jsonify(success=False, error='Invalid request'), 400
+        kind = data.get('type' if book_id is not None else 'db_type', 'adult' if adult_prefix else 'general')
+        if kind not in ('general', 'adult'):
+            return jsonify(success=False, error='Unsupported library type'), 400
+        if adult_prefix and kind == 'general' and not _check_auth_cached(is_adult=True):
+            return _unauthorized()
+        try:
+            book_id = integer(book_id if book_id is not None else data.get('book_id'))
+        except ReaderInput:
+            return jsonify(success=False, error=_t('api.err_book_id_required')), 400
+        account, _, error = authorize_book(kind, book_id, _unauthorized)
+        if error is not None:
+            return error
+        try:
+            return view(kind, book_id, account, data)
+        except ReaderInput as error:
+            return error.response()
+        except HTTPException:
+            raise
+        except FileNotFoundError:
+            return jsonify(success=False, error=_t('api.err_file_not_found')), 404
+        except Exception as error:
+            return unavailable(error)
+    return wrapped
 
 
-def _content_refused(db_type, book_id, current_user):
-    """앱 OPDS 미디어에도 웹 뷰어와 같은 콘텐츠 등급을 적용한다."""
-    if db_type not in ('general', 'adult'):
-        return None
-    from api.opds_common.permissions import refusal
-    refused = refusal(
-        db_type, book_id, current_user,
-        need_download=False, check_category=False,
-    )
-    if not refused:
-        return None
-    print(
-        f"[APP-OPDS] 등급 검사 거부 book={db_type}/{book_id} "
-        f"user_id={current_user.get('id')} reason={refused[0]}"
-    )
-    if refused[0] == 'not_found':
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
-    return jsonify({'error': _t('api.err_no_rating_access')}), 403
+@app_opds_bp.after_request
+def private_reader_response(response):
+    if not (request.path.startswith(('/app-opds/api/media/', '/app-opds-adult/api/media/'))
+            or request.path in ('/app-opds/login', '/app-opds-adult/login')):
+        return response
+    if response.status_code >= 400 and not response.is_json:
+        status = response.status_code
+        original = response
+        response = jsonify(success=False, error=HTTPStatus(status).phrase)
+        response.status_code = status
+        for header in ('WWW-Authenticate', 'Content-Range'):
+            if header in original.headers:
+                response.headers[header] = original.headers[header]
+        original.close()
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.vary.add('Authorization')
+    response.vary.add('Cookie')
+    return response
+
+
 
 
 def _enrich_books_for_app_opds(books_list, db_type: str, is_adult_prefix: bool):
     return enrich_books_for_app_opds(books_list, db_type, is_adult_prefix)
-
-
-def _filter_supported_series_for_app_opds(db_type: str, series_list):
-    return filter_supported_series_for_app_opds(db_type, series_list)
 
 
 def _filter_supported_books_for_app_opds(books_list):
@@ -234,13 +177,10 @@ _handlers = AppOpdsHandlers(
     check_auth_cached=_check_auth_cached,
     get_current_user=_get_authenticated_user_cached,
     unauthorized=_unauthorized,
-    get_cached_response=_get_cached_response,
-    set_cached_response=_set_cached_response,
     opds_xml=_opds_xml,
     atom_response=_atom_response,
     parse_paging_args=_parse_paging_args,
     get_page_params=_get_page_params,
-    filter_supported_series=_filter_supported_series_for_app_opds,
     filter_supported_books=_filter_supported_books_for_app_opds,
     enrich_books=_enrich_books_for_app_opds,
 )
@@ -269,232 +209,97 @@ def app_opds_media_detail_compat():
 
 
 @app_opds_bp.route('/app-opds/api/media/books/<int:book_id>/info', methods=['GET'])
-def app_opds_book_info_compat(book_id: int):
-    return _handlers.handle_book_info_compat(is_adult=False, book_id=book_id)
+@app_opds_bp.route('/app-opds-adult/api/media/books/<int:book_id>/info', methods=['GET'])
+@reader_book
+def app_opds_book_info_compat(kind, book_id, account, data):
+    info = BookInfoService.get_viewer_info(kind, book_id)
+    if info is None:
+        return jsonify(success=False, error=_t('api.err_book_not_found')), 404
+    return jsonify(success=True, total_pages=info.get('total_pages', 0), cover_image=info.get('cover_image'))
 
 
 @app_opds_bp.route('/app-opds/api/media/stream', methods=['GET'])
 @app_opds_bp.route('/app-opds-adult/api/media/stream', methods=['GET'])
-def app_opds_stream_compat():
-    default_db_type = 'adult' if request.path.startswith('/app-opds-adult/') else 'general'
-    db_type = request.args.get('db_type', default_db_type)
-    auth_error = _require_app_opds_auth(db_type)
-    if auth_error:
-        return auth_error
-    current_user = _get_authenticated_user_cached(is_adult=default_db_type == 'adult' or db_type == 'adult') or {}
-
-    book_id = request.args.get('book_id')
+@reader_book
+def app_opds_stream_compat(kind, book_id, account, data):
     try:
-        page_idx = int(request.args.get('page_idx', 0))
+        page = int(data.get('page_idx', 0))
+        if page < 0:
+            raise ValueError
     except (ValueError, TypeError):
-        page_idx = 0
-    user_id = current_user.get('id', 1)
-    role = current_user.get('role')
-
-    if not book_id:
-        return jsonify({'error': _t('api.err_book_id_required')}), 400
-    try:
-        book_id = int(book_id)
-    except (ValueError, TypeError):
-        return jsonify({'error': _t('api.err_book_id_required')}), 400
-
-    refused = _content_refused(db_type, book_id, current_user)
-    if refused:
-        return refused
-    result = viewer_get_stream_page(db_type, book_id, page_idx, user_id=user_id, role=role)
+        return jsonify(success=False, error=_t('api.err_book_id_page_idx_required')), 400
+    result = viewer_get_stream_page(kind, book_id, page, user_id=account['id'], role=account['role'])
     if result['status'] == 'book_not_found':
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
-    if result['status'] == 'extract_failed':
-        return jsonify({'error': _t('api.err_extract_page')}), 400
-
-    res = Response(result['img_data'], mimetype=result['mime_type'])
-    res.headers['Cache-Control'] = 'private, max-age=31536000'
-    return res
+        return jsonify(success=False, error=_t('api.err_book_not_found')), 404
+    if result['status'] != 'ok':
+        return jsonify(success=False, error=_t('api.err_extract_page')), 400
+    return send_reader_page(result, kind, book_id, page, account['id'], jpeg=data.get('format') == 'jpeg')
 
 
 @app_opds_bp.route('/app-opds/api/media/txt', methods=['GET'])
 @app_opds_bp.route('/app-opds-adult/api/media/txt', methods=['GET'])
-def app_opds_txt_compat():
-    default_db_type = 'adult' if request.path.startswith('/app-opds-adult/') else 'general'
-    db_type = request.args.get('db_type', default_db_type)
-    auth_error = _require_app_opds_auth(db_type)
-    if auth_error:
-        return auth_error
-    current_user = _get_authenticated_user_cached(is_adult=default_db_type == 'adult' or db_type == 'adult') or {}
-    user_id = current_user.get('id', 1)
-    role = current_user.get('role')
-
-    book_id = request.args.get('book_id')
-    if not book_id:
-        return jsonify({'error': _t('api.err_book_id_required')}), 400
-
-    refused = _content_refused(db_type, book_id, current_user)
-    if refused:
-        return refused
-    result = viewer_get_txt_content(db_type, book_id, user_id=user_id, role=role)
-    if result['status'] == 'book_not_found':
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
-    if result['status'] == 'file_not_found':
-        return jsonify({'error': _t('api.err_file_not_found')}), 404
-    if result['status'] == 'error':
-        return error_response(RuntimeError(result.get('error') or 'unknown'), include_success=False)
-    return Response(result['content'], mimetype='text/plain; charset=utf-8')
+@reader_book
+def app_opds_txt_compat(kind, book_id, account, data):
+    result = viewer_get_txt_content(kind, book_id, user_id=account['id'], role=account['role'])
+    if result['status'] in ('book_not_found', 'file_not_found'):
+        return jsonify(success=False, error=_t('api.err_file_not_found')), 404
+    if result['status'] != 'ok':
+        return jsonify(success=False, error='Text unavailable'), 503
+    return reader_bytes(result['content'].encode('utf-8'), 'text/plain')
 
 
 @app_opds_bp.route('/app-opds/api/media/pdf', methods=['GET'])
 @app_opds_bp.route('/app-opds-adult/api/media/pdf', methods=['GET'])
-def app_opds_pdf_compat():
-    default_db_type = 'adult' if request.path.startswith('/app-opds-adult/') else 'general'
-    db_type = request.args.get('db_type', default_db_type)
-    auth_error = _require_app_opds_auth(db_type)
-    if auth_error:
-        return auth_error
-    current_user = _get_authenticated_user_cached(is_adult=default_db_type == 'adult' or db_type == 'adult') or {}
-    user_id = current_user.get('id', 1)
-    role = current_user.get('role')
-
-    book_id = request.args.get('book_id')
-    if not book_id:
-        return jsonify({'error': _t('api.err_book_id_required')}), 400
-
-    refused = _content_refused(db_type, book_id, current_user)
-    if refused:
-        return refused
-    source = viewer_get_pdf_source(db_type, book_id, user_id=user_id, role=role)
-    if source['status'] == 'book_not_found':
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
-    if source['status'] == 'file_not_found':
-        return jsonify({'error': _t('api.err_file_not_found')}), 404
-
-    file_path = source['file_path']
-    mime = source['mime']
-
-    range_header = request.headers.get('Range')
-    if not range_header:
-        try:
-            return stream_file_safely(file_path, mimetype=mime)
-        except OSError as e:
-            return error_response(e, include_success=False)
-
-    size = os.path.getsize(file_path)
-    byte1, byte2 = 0, None
-    m = re.search(r'bytes=(\d+)-(\d*)', range_header)
-    if m:
-        byte1 = int(m.group(1))
-        if m.group(2):
-            byte2 = int(m.group(2))
-    if byte2 is None:
-        byte2 = size - 1
-    length = byte2 - byte1 + 1
-
-    try:
-        with open(file_path, 'rb') as f:
-            f.seek(byte1)
-            data = f.read(length)
-        rv = Response(data, 206, mimetype=mime, direct_passthrough=True)
-        rv.headers['Content-Range'] = f'bytes {byte1}-{byte2}/{size}'
-        rv.headers['Accept-Ranges'] = 'bytes'
-        rv.headers['Content-Length'] = str(length)
-        return rv
-    except Exception as e:
-        return error_response(e, include_success=False)
+@reader_book
+def app_opds_pdf_compat(kind, book_id, account, data):
+    source = viewer_get_pdf_source(kind, book_id, user_id=account['id'], role=account['role'])
+    if source['status'] != 'ok':
+        return jsonify(success=False, error=_t('api.err_file_not_found')), 404
+    return send_file(source['file_path'], mimetype=source['mime'], conditional=True)
 
 
 @app_opds_bp.route('/app-opds/api/media/progress-state', methods=['GET'])
 @app_opds_bp.route('/app-opds-adult/api/media/progress-state', methods=['GET'])
-def app_opds_progress_state_compat():
-    default_db_type = 'adult' if request.path.startswith('/app-opds-adult/') else 'general'
-    db_type = request.args.get('db_type', default_db_type)
-    auth_error = _require_app_opds_auth(db_type)
-    if auth_error:
-        return auth_error
-
-    book_id = request.args.get('book_id')
-    if not book_id:
-        return jsonify({'success': False, 'error': _t('api.err_book_id_required')}), 400
-
-    try:
-        result = viewer_get_progress_state(db_type, book_id, user_id=1)
-        if result['status'] != 'ok':
-            return jsonify({'success': False, 'error': 'book not found'}), 404
-        return jsonify({'success': True, 'state': result['state']})
-    except Exception as e:
-        print(f"[App-OPDS Progress State API Error] {e}")
-        return error_response(e)
+@reader_book
+def app_opds_progress_state_compat(kind, book_id, account, data):
+    result = viewer_get_progress_state(kind, book_id, user_id=account['id'])
+    if result['status'] != 'ok':
+        return jsonify(success=False, error=_t('api.err_book_not_found')), 404
+    return jsonify(success=True, state=result['state'])
 
 
 @app_opds_bp.route('/app-opds/api/media/progress', methods=['POST'])
 @app_opds_bp.route('/app-opds-adult/api/media/progress', methods=['POST'])
-def app_opds_progress_compat():
-    data = request.json or {}
-    default_db_type = 'adult' if request.path.startswith('/app-opds-adult/') else 'general'
-    db_type = data.get('db_type', default_db_type)
-    auth_error = _require_app_opds_auth(db_type)
-    if auth_error:
-        return auth_error
-
-    try:
-        book_id = data.get('book_id')
-        page_idx = data.get('page_idx')
-        total_pages = data.get('total_pages')
-        epub_session = data.get('epub_session') or None
-
-        if book_id is None or page_idx is None:
-            return jsonify({'success': False, 'error': _t('api.err_book_id_page_idx_required')}), 400
-
-        viewer_save_progress(db_type, book_id, page_idx, total_pages, epub_session=epub_session, user_id=1)
-        return jsonify({'success': True})
-    except Exception as e:
-        print(f"[App-OPDS Progress API Error] {e}")
-        return error_response(e)
+@reader_book
+def app_opds_progress_compat(kind, book_id, account, data):
+    page, total, epub, urgent = progress_values(data)
+    persisted = viewer_save_progress(kind, book_id, page, total, epub_session=epub, user_id=account['id'],
+                                     flush_immediately=urgent)
+    if urgent and not persisted:
+        return unavailable(RuntimeError('progress flush'))
+    return jsonify(success=True)
 
 
 @app_opds_bp.route('/app-opds/api/media/unread', methods=['POST'])
 @app_opds_bp.route('/app-opds-adult/api/media/unread', methods=['POST'])
-def app_opds_unread_compat():
-    data = request.json or {}
-    default_db_type = 'adult' if request.path.startswith('/app-opds-adult/') else 'general'
-    db_type = data.get('db_type', default_db_type)
-    auth_error = _require_app_opds_auth(db_type)
-    if auth_error:
-        return auth_error
-
-    try:
-        book_id = data.get('book_id')
-        if book_id is None:
-            return jsonify({'success': False, 'error': 'book_id가 누락되었습니다.'}), 400
-
-        viewer_mark_unread(db_type, book_id, user_id=1)
-        return jsonify({'success': True})
-    except Exception as e:
-        print(f"[App-OPDS Unread API Error] {e}")
-        return error_response(e)
+@reader_book
+def app_opds_unread_compat(kind, book_id, account, data):
+    viewer_mark_unread(kind, book_id, user_id=account['id'])
+    return jsonify(success=True)
 
 
 @app_opds_bp.route('/app-opds/api/media/preload-next-book', methods=['POST'])
 @app_opds_bp.route('/app-opds-adult/api/media/preload-next-book', methods=['POST'])
-def app_opds_preload_next_book_compat():
-    data = request.json or {}
-    default_db_type = 'adult' if request.path.startswith('/app-opds-adult/') else 'general'
-    db_type = data.get('db_type', default_db_type)
-    auth_error = _require_app_opds_auth(db_type)
-    if auth_error:
-        return auth_error
+@reader_book
+def app_opds_preload_next_book_compat(kind, book_id, account, data):
+    result = viewer_preload_next_book(kind, book_id, account)
+    if result['status'] == 'no_next':
+        return jsonify(success=True, message=_t('api.msg_no_next_book'))
+    if result['status'] == 'next_not_exist':
+        return jsonify(success=False, error=_t('api.err_next_book_not_exist')), 404
+    return jsonify(success=True, preloaded_book_id=result['preloaded_book_id'])
 
-    try:
-        book_id = data.get('book_id')
-        if not book_id:
-            return jsonify({'success': False, 'error': _t('api.err_book_id_required')}), 400
 
-        result = viewer_preload_next_book(db_type, book_id, user_id=1)
-        if result['status'] == 'no_next':
-            return jsonify({'success': True, 'message': _t('api.msg_no_next_book')})
-        if result['status'] == 'next_not_exist':
-            return jsonify({'success': False, 'error': _t('api.err_next_book_not_exist')}), 404
-        return jsonify({'success': True, 'preloaded_book_id': result['preloaded_book_id']})
-    except Exception as e:
-        print(f"[App-OPDS Preload API Error] {e}")
-        return error_response(e)
 
 
 @app_opds_bp.route('/app-opds/login', methods=['POST', 'GET'])
@@ -524,11 +329,6 @@ def app_opds_adult_media_libraries_compat():
 @app_opds_bp.route('/app-opds-adult/api/media/detail', methods=['GET'])
 def app_opds_adult_media_detail_compat():
     return _handlers.handle_media_detail_compat(is_adult=True)
-
-
-@app_opds_bp.route('/app-opds-adult/api/media/books/<int:book_id>/info', methods=['GET'])
-def app_opds_adult_book_info_compat(book_id: int):
-    return _handlers.handle_book_info_compat(is_adult=True, book_id=book_id)
 
 
 @app_opds_bp.route('/app-opds-adult/login', methods=['POST', 'GET'])
@@ -573,22 +373,31 @@ def app_opds_recently_read():
     return _handlers.handle_recently_feed(is_adult=False, kind='read')
 
 
+@app_opds_bp.get('/app-opds/favorite/books', defaults={'is_adult': False})
+@app_opds_bp.get('/app-opds-adult/favorite/books', defaults={'is_adult': True})
+def app_opds_favorite_books(is_adult):
+    return favorite_books_feed(is_adult, app_catalog=True)
+
+
 @app_opds_bp.route('/app-opds/favorite', methods=['GET'])
 def app_opds_favorite():
     return _handlers.handle_recently_feed(is_adult=False, kind='favorite')
 
 
 @app_opds_bp.route('/app-opds/adult/recently-added', methods=['GET'])
+@app_opds_bp.route('/app-opds-adult/recently-added', methods=['GET'])
 def app_opds_adult_recently_added():
     return _handlers.handle_recently_feed(is_adult=True, kind='added')
 
 
 @app_opds_bp.route('/app-opds/adult/recently-read', methods=['GET'])
+@app_opds_bp.route('/app-opds-adult/recently-read', methods=['GET'])
 def app_opds_adult_recently_read():
     return _handlers.handle_recently_feed(is_adult=True, kind='read')
 
 
 @app_opds_bp.route('/app-opds/adult/favorite', methods=['GET'])
+@app_opds_bp.route('/app-opds-adult/favorite', methods=['GET'])
 def app_opds_adult_favorite():
     return _handlers.handle_recently_feed(is_adult=True, kind='favorite')
 
@@ -596,29 +405,21 @@ def app_opds_adult_favorite():
 @app_opds_bp.route('/app-opds/download/<string:db_type>/<int:book_id>', methods=['GET'])
 def app_opds_download_book(db_type: str, book_id: int):
     """타치요미/미혼이 파일을 직접 다운로드하는 엔드포인트"""
-    is_adult = (db_type == 'adult')
-    if not _check_auth_cached(is_adult=is_adult):
-        return _unauthorized()
-
-    from repositories.book_repository import BookRepository
-    row = BookRepository.get_book_basic_info(db_type, book_id)
-
-    if not row:
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
-    file_path = row['file_path']
-    if not os.path.exists(file_path):
-        return jsonify({'error': _t('api.err_file_not_found')}), 404
-
-    return send_file(file_path, as_attachment=True)
+    from api.opds_common.book_access import authorize_book
+    from api.opds_common.download import send_acquisition
+    _, row, error = authorize_book(db_type, book_id, _unauthorized, download=True)
+    if error is not None:
+        return error
+    return send_acquisition(db_type, book_id, row, attachment=True)
 
 
 @app_opds_bp.route('/app-opds/search', methods=['GET'])
 def app_opds_search():
-    return jsonify({'success': False, 'error': 'App-OPDS search is temporarily disabled'}), 503
+    return _handlers.handle_search_feed(is_adult=False)
 
 
 @app_opds_bp.route('/app-opds-adult/search', methods=['GET'])
 def app_opds_adult_search():
-    return jsonify({'success': False, 'error': 'App-OPDS search is temporarily disabled'}), 503
+    return _handlers.handle_search_feed(is_adult=True)
 
 

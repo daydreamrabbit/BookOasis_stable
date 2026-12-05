@@ -91,7 +91,7 @@ def _book_titles(db_type, book_ids):
 
 
 def _find_card(group_key):
-    for card in ProblemService.list_cards(include_muted=True):
+    for card in ProblemService.list_cards(include_muted=True, require_storage=True):
         if card['group_key'] == group_key:
             return card
     return None

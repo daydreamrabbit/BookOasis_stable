@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
 import os
 import re
+from threading import RLock
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 import database
+from utils.media_types import MEDIA_DB_TYPES
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from tools.scanner import scan_library
@@ -30,49 +33,62 @@ def normalize_cron_expression(cron_expression):
     Linux cron uses 0-7 where 0 and 7 mean Sunday, 1-6 mean Monday-Saturday.
     APScheduler uses 0-6 where 0 means Monday and 6 means Sunday.
     """
-    if not cron_expression:
+    fields = (cron_expression or '').split()
+    if len(fields) != 5 or fields[4] == '*':
         return cron_expression
 
-    parts = cron_expression.split()
-    if len(parts) != 5:
-        return cron_expression
+    weekdays = []
+    for term in fields[4].split(','):
+        # Named APScheduler weekdays already carry the intended meaning.
+        if term[:1].isalpha():
+            weekdays.append(term)
+            continue
+        match = re.fullmatch(r'(\*|[0-9]+)(?:-([0-9]+))?(?:/([0-9]+))?', term)
+        if not match:
+            raise ValueError('Invalid cron weekday')
+        first, last, increment = match.groups()
+        if first == '*' and last is not None:
+            raise ValueError('Invalid cron weekday range')
+        start = 0 if first == '*' else int(first)
+        end = start
+        if last is not None:
+            end = int(last)
+        elif first == '*' or increment:
+            end = 7
+        step = int(increment or 1)
+        if not 0 <= start <= end <= 7 or not 1 <= step <= 7:
+            raise ValueError('Invalid cron weekday range or step')
+        weekdays.extend(str((day - 1) % 7) for day in range(start, end + 1, step))
 
-    minute, hour, day, month, day_of_week = parts
+    fields[4] = ','.join(dict.fromkeys(weekdays))
+    return ' '.join(fields)
 
-    if day_of_week == '*':
-        return cron_expression
 
-    if re.fullmatch(r'[A-Za-z]+', day_of_week):
-        return cron_expression
+def stored_scan_timezone():
+    from services.settings_service import SettingsService
+    try:
+        return ZoneInfo(SettingsService.get('TIMEZONE', 'UTC'))
+    except (KeyError, ValueError, TypeError):
+        return timezone.utc
 
-    def convert_value(value):
-        if value in {'*', '?'}:
-            return value
-        if value.isdigit():
-            number = int(value)
-            if number == 0:
-                return '6'
-            if number == 7:
-                return '0'
-            if 1 <= number <= 6:
-                return str(number - 1)
-        return value
 
-    if ',' in day_of_week:
-        converted = ','.join(convert_value(v) for v in day_of_week.split(','))
-    elif '-' in day_of_week:
-        start, end = day_of_week.split('-', 1)
-        converted = f"{convert_value(start)}-{convert_value(end)}"
-    else:
-        converted = convert_value(day_of_week)
+# Protect short APScheduler mutations. DB reads during a settings reload stay outside the lock.
+_scheduler_lifecycle = RLock()
+_scheduler_dispatch = RLock()
+_scheduler_closing = False
 
-    if converted == day_of_week:
-        return cron_expression
 
-    return f"{minute} {hour} {day} {month} {converted}"
+class _WebScheduler(BackgroundScheduler):
+    def _process_jobs(self):
+        # APScheduler 3.x wakes the dispatch thread once more during shutdown.
+        with _scheduler_dispatch:
+            if _scheduler_closing:
+                return None
+            return super()._process_jobs()
 
-# 싱글톤 백그라운드 스케줄러 인스턴스 (동적으로 타임존을 재설정하여 가동)
-scheduler = BackgroundScheduler()
+
+scheduler = _WebScheduler(timezone=timezone.utc)
+
 
 def register_generated_images_cleanup():
     """Run once on startup, then hourly; reloads must not postpone the job."""
@@ -86,18 +102,56 @@ def register_generated_images_cleanup():
 
 class SchedulerService:
     @staticmethod
+    def stop_scheduler():
+        """Stop future dispatch in this web process without waiting for submitted jobs."""
+        global _scheduler_closing
+        with _scheduler_lifecycle:
+            if _scheduler_closing:
+                return
+            _scheduler_closing = True
+        # Finish bookkeeping for already submitted jobs before APScheduler sets STOPPED.
+        with _scheduler_dispatch:
+            if not scheduler.running:
+                # A first startup may already have staged cron jobs before its DB read returned.
+                scheduler.remove_all_jobs()
+                return
+        # BackgroundScheduler joins its dispatch thread even when wait=False.
+        scheduler.shutdown(wait=False)
+
+    @staticmethod
     def start_scheduler():
         """서버 기동 시 스케줄러를 시작하고 DB에서 기존 스케줄 로드"""
-        if not scheduler.running:
-            # start() 전에 reload_all_jobs()를 호출하여 configure가 안전하게 실행되도록 조정
-            SchedulerService.reload_all_jobs()
-            scheduler.start()
-            print("[Scheduler] APScheduler started successfully!")
-        else:
-            SchedulerService.reload_all_jobs()
-            
+        if _scheduler_closing:
+            return
+        try:
+            from services.scheduled_scan_service import initialize_schedule_baseline
+            initialize_schedule_baseline()
+        except Exception as error:
+            print(f"[Scheduler] Deferred cron baseline initialization ({type(error).__name__})")
+        SchedulerService.reload_all_jobs()
+        with _scheduler_lifecycle:
+            if _scheduler_closing:
+                return
+            if not scheduler.running:
+                scheduler.start()
+                print("[Scheduler] APScheduler started successfully!")
+            SchedulerService._register_maintenance_jobs()
+
+        try:
+            SchedulerService.auto_resume_interrupted_jobs()
+        except Exception as e:
+            print(f"[Scheduler ERROR] Auto-resume failed: {e}")
+
+    @staticmethod
+    def _register_maintenance_jobs():
         # ── [Redis 캐시 동기화 백그라운드 Job 등록] ──
         register_generated_images_cleanup()
+        if not scheduler.get_job('scheduled_scan_recovery'):
+            scheduler.add_job(
+                _recover_scheduled_scans, 'interval', seconds=30,
+                id='scheduled_scan_recovery', max_instances=1, coalesce=True,
+                next_run_time=datetime.now(timezone.utc),
+            )
 
         from services.reading_progress_service import (
             ReadingProgressService,
@@ -151,20 +205,14 @@ class SchedulerService:
             )
             print("[Scheduler] Music album lookup job registered successfully (interval: 10m)")
 
-        try:
-            SchedulerService.auto_resume_interrupted_jobs()
-        except Exception as e:
-            print(f"[Scheduler ERROR] Auto-resume failed: {e}")
-
     @staticmethod
     def auto_resume_interrupted_jobs():
         """이전 실행 중 비정상 종료(interrupted)된 카테고리를 찾아 자동으로 재인큐"""
         import database
-        from services.scheduler_service import enqueue_scan_job
         from repositories.scheduler_repository import SchedulerRepository
         
         print("[Scheduler] Checking for interrupted scan jobs to auto-resume...")
-        for db_type in ['general', 'adult', 'audiobook']:
+        for db_type in MEDIA_DB_TYPES:
             db_path = database.get_db_path(db_type)
             # MariaDB 모드 식별자(mariadb:...)는 파일 경로가 아니므로 파일 존재 검사 스킵
             if not db_path.startswith('mariadb:') and not os.path.exists(db_path):
@@ -174,16 +222,16 @@ class SchedulerService:
                 interrupted_libs = SchedulerRepository.get_interrupted_libraries(db_type)
                 
                 for lib in interrupted_libs:
+                    if _scheduler_closing:
+                        return
                     lib_id = lib['id']
                     lib_name = lib['name']
                     phys_path = lib['physical_path']
                     
-                    print(f"[Scheduler] 🔄 Auto-resuming interrupted scan: DB={db_type}, Name={lib_name}, ID={lib_id}")
-                    
-                    # 1. 큐에 적재 전 중복 인큐 방지를 위해 상태를 일단 ready로 업데이트
-                    SchedulerRepository.update_library_scan_status(db_type, lib_id, 'ready')
-                    
-                    # 2. 스캔 큐에 인큐 (Auto-Resume 최우선 재적재)
+                    print(f"[Scheduler] Requesting interrupted scan resume: DB={db_type}, Name={lib_name}, ID={lib_id}")
+
+                    # Keep the recovery marker until the scanner starts. The queue
+                    # already rejects a second request while this scan is active.
                     enqueue_scan_job(db_type, db_path, lib_id, phys_path, force=False, force_requeue=True)
                     
             except Exception as e:
@@ -192,30 +240,34 @@ class SchedulerService:
     @staticmethod
     def reload_all_jobs():
         """모든 DB의 크론 스케줄링 Job 갱신"""
+        if _scheduler_closing:
+            return
         # DB settings 테이블에서 TIMEZONE 설정을 가져와 스케줄러 타임존 동적 구성
-        from services.settings_service import SettingsService
-        from zoneinfo import ZoneInfo
-        tz_str = SettingsService.get('TIMEZONE', 'UTC')
-        
-        target_tz = ZoneInfo(tz_str)
-        if not scheduler.running:
-            try:
-                scheduler.configure(timezone=target_tz)
-                print(f"[Scheduler] Timezone configured successfully to: {tz_str}")
-            except Exception as tz_err:
-                print(f"[Scheduler ERROR] Failed to configure scheduler timezone ({tz_str}): {tz_err}")
+        target_tz = stored_scan_timezone()
+        with _scheduler_lifecycle:
+            if _scheduler_closing:
+                return
+            tz_str = str(target_tz)
+            if target_tz is timezone.utc:
+                print('[Scheduler Warning] Invalid stored timezone; scheduling in UTC.')
+            if not scheduler.running:
                 try:
-                    scheduler.configure(timezone=ZoneInfo('UTC'))
-                except:
-                    pass
-        else:
-            try:
-                scheduler._timezone = target_tz
-                if hasattr(scheduler, 'timezone'):
-                    scheduler.timezone = target_tz
-                print(f"[Scheduler] Dynamic timezone update (running): {tz_str}")
-            except Exception as tz_err:
-                print(f"[Scheduler ERROR] Failed to dynamically update running timezone ({tz_str}): {tz_err}")
+                    scheduler.configure(timezone=target_tz)
+                    print(f"[Scheduler] Timezone configured successfully to: {tz_str}")
+                except Exception as tz_err:
+                    print(f"[Scheduler ERROR] Failed to configure scheduler timezone ({tz_str}): {tz_err}")
+                    try:
+                        scheduler.configure(timezone=ZoneInfo('UTC'))
+                    except:
+                        pass
+            else:
+                try:
+                    scheduler._timezone = target_tz
+                    if hasattr(scheduler, 'timezone'):
+                        scheduler.timezone = target_tz
+                    print(f"[Scheduler] Dynamic timezone update (running): {tz_str}")
+                except Exception as tz_err:
+                    print(f"[Scheduler ERROR] Failed to dynamically update running timezone ({tz_str}): {tz_err}")
 
         # 기존 모든 job 제거
         try:
@@ -226,7 +278,7 @@ class SchedulerService:
         except Exception as e:
             print(f"[Scheduler] Error removing job: {e}")
 
-        for db_type in ['general', 'adult', 'audiobook']:
+        for db_type in MEDIA_DB_TYPES:
             db_path = database.get_db_path(db_type)
             # MariaDB 모드 식별자(mariadb:...)는 파일 경로가 아니므로 파일 존재 검사 스킵
             if not db_path.startswith('mariadb:') and not os.path.exists(db_path):
@@ -242,13 +294,16 @@ class SchedulerService:
                     lazy_cron = ReadingProgressRepository.get_settings_value(db_type, 'LAZY_SCAN_CRON')
                     if lazy_cron:
                         try:
-                            lazy_trigger = CronTrigger.from_crontab(lazy_cron)
-                            scheduler.add_job(
-                                run_lazy_scanner_job,
-                                lazy_trigger,
-                                id="lazy_scan_covers_job",
-                                replace_existing=True
-                            )
+                            lazy_trigger = CronTrigger.from_crontab(lazy_cron, timezone=scheduler.timezone)
+                            with _scheduler_lifecycle:
+                                if _scheduler_closing:
+                                    return
+                                scheduler.add_job(
+                                    _enqueue_scheduled_lazy_scan,
+                                    lazy_trigger,
+                                    id="lazy_scan_covers_job",
+                                    replace_existing=True
+                                )
                             print(f"[Scheduler] Lazy cover scanner job registered: Schedule={lazy_cron}")
                         except ValueError as cron_err:
                             print(f"[Scheduler] Invalid lazy script cron passed ({lazy_cron}): {cron_err}")
@@ -265,35 +320,37 @@ class SchedulerService:
         """특정 라이브러리의 스케줄러 Job 등록"""
         job_id = f"scan_{db_type}_{library_id}"
         
-        normalized_expression = normalize_cron_expression(cron_expression)
-
         # 크론 검증
         try:
-            trigger = CronTrigger.from_crontab(normalized_expression)
+            normalized_expression = normalize_cron_expression(cron_expression)
+            trigger = CronTrigger.from_crontab(normalized_expression, timezone=scheduler.timezone)
         except ValueError as e:
             print(f"[Scheduler] Invalid cron expression passed ({cron_expression}): {e}")
             return False
 
-        # 기존 같은 ID의 job이 있으면 제거
-        try:
-            if scheduler.get_job(job_id):
-                scheduler.remove_job(job_id)
-        except Exception:
-            pass
+        with _scheduler_lifecycle:
+            if _scheduler_closing:
+                # The calling route already saved this valid schedule. A new web process reloads it.
+                return True
+            # 기존 같은 ID의 job이 있으면 제거
+            try:
+                if scheduler.get_job(job_id):
+                    scheduler.remove_job(job_id)
+            except Exception:
+                pass
 
-        from services.scheduler_service import enqueue_scan_job
-        scheduler.add_job(
-            enqueue_scan_job,
-            trigger,
-            id=job_id,
-            args=[db_type, db_path, library_id, physical_path],
-            replace_existing=True
-        )
+            scheduler.add_job(
+                enqueue_configured_library_scan,
+                trigger,
+                id=job_id,
+                args=[db_type, db_path, library_id, physical_path, cron_expression],
+                replace_existing=True
+            )
         print(f"[Scheduler] Job registered: ID={job_id}, Schedule={cron_expression} (normalized={normalized_expression})")
         return True
 
     @staticmethod
-    def remove_job(db_type, library_id):
+    def remove_job(db_type, library_id, *, raise_on_error=False):
         """특정 라이브러리 Job 제거"""
         job_id = f"scan_{db_type}_{library_id}"
         try:
@@ -301,6 +358,8 @@ class SchedulerService:
                 scheduler.remove_job(job_id)
                 print(f"[Scheduler] Job removed: ID={job_id}")
         except Exception as e:
+            if raise_on_error:
+                raise
             print(f"[Scheduler] Job removal failed: ID={job_id}, Error: {e}")
 
 
@@ -319,7 +378,7 @@ def run_scan_job(db_type, db_path, library_id, physical_path, force=False, initi
     except Exception as e_path:
         print(f"[Scanner-Trigger WARNING] Failed to query latest physical_path from DB: {e_path}")
 
-    from utils.time_helper import scan_elapsed
+    from utils.time_helper import scan_completion_times, scan_elapsed
     from utils.scan_log_helper import write_scan_log
 
     start_time = datetime.now()
@@ -715,11 +774,11 @@ def run_scan_job(db_type, db_path, library_id, physical_path, force=False, initi
                 raise
         
         # 2. 성공 시 'ready' 및 last_scanned_at 기록
-        duration, end_str = scan_elapsed(start_time)
-
+        duration, _ = scan_elapsed(start_time)
+        end_str, end_iso = scan_completion_times()
         from repositories.scheduler_repository import SchedulerRepository
         try:
-            SchedulerRepository.update_library_scan_success(db_type, library_id, end_str)
+            SchedulerRepository.update_library_scan_success(db_type, library_id, end_str, end_iso=end_iso)
         except Exception as repo_err:
             print(f"[Scanner-Trigger WARNING] Secondary status update skipped (already committed atomically in engine): {repo_err}")
         
@@ -757,6 +816,29 @@ def run_scan_job(db_type, db_path, library_id, physical_path, force=False, initi
             cancel_monitor.join(timeout=2.0)
         except Exception as monitor_cleanup_error:
             print(f"[Scanner-Trigger WARNING] Cancellation monitor cleanup failed: {monitor_cleanup_error}")
+
+
+def enqueue_configured_library_scan(db_type, db_path, library_id, physical_path, cron_expression):
+    from services.scheduled_scan_service import enqueue_library_occurrence
+
+    if not _scheduler_closing:
+        return enqueue_library_occurrence(db_type, db_path, library_id, cron_expression)
+    return None
+
+
+def _enqueue_scheduled_lazy_scan():
+    from services.scheduled_scan_service import enqueue_lazy_occurrence
+
+    if not _scheduler_closing:
+        return enqueue_lazy_occurrence()
+    return None
+
+
+def _recover_scheduled_scans():
+    from services.scheduled_scan_service import recover_scheduled_scans
+
+    if not _scheduler_closing:
+        recover_scheduled_scans()
 
 
 def enqueue_scan_job(db_type, db_path, library_id, physical_path, force=False, force_requeue=False, trigger_type='cron'):

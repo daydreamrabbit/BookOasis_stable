@@ -2,30 +2,74 @@
 """
 scan_routes.py – 스캔 관리 라우터 (도서 스캔, 표지 스캔 등)
 """
-from api.helpers.route_helpers import error_response
 import os
-from flask import Blueprint, request, jsonify
-from services.book_scan_service import BookScanService
-from api.auth import admin_required
+from flask import Blueprint, request, jsonify, session
+from services.book_scan_service import BookScanRequestError, BookScanService
+from services.content_rating_service import ContentRatingService
+from api.auth import admin_required, check_adult_permission
+from api.helpers.validation import parse_media_id
+from api.query_errors import database_busy
+from utils.http_errors import failure_response, protect_reference
 from utils.i18n import _t
+from utils.media_types import MEDIA_DB_TYPES
+from utils.request_reference import request_reference
 import database
-from services.batch_book_scan_targets import resolve_batch_book_scan_targets
+from services.batch_book_scan_targets import BatchScanTargetsNotFound, resolve_permitted_book_menu_targets
 
 scan_bp = Blueprint('scan', __name__)
 LAZY_SCAN_DB_TYPES = {'general', 'adult', 'audiobook'}
+
+def _operation_rejected(code, message_key, status=400, **data):
+    reference = request_reference()
+    response = jsonify(success=False, error=_t(message_key), error_code=code, error_id=reference, **data)
+    response.status_code = status
+    return protect_reference(response, reference)
+
+
+def _scan_rejected(code, status=400, **data):
+    return _operation_rejected(code, f'api.scan_request.{code}', status, **data)
+
+
+def _scan_duplicate():
+    return _scan_rejected('scan_already_queued', 409, already_queued=True, scan_queued=False)
+
+
+def _scan_failed(error, code, *, message_key='api.scan_request.failed', **data):
+    from services.scanner_queue import ScannerQueueWriteError
+
+    if isinstance(error, ScannerQueueWriteError) or database.is_sqlite_busy_error(error):
+        return failure_response(error, 503, 'scan_queue_unavailable', 'api.scan_request.queue_unavailable', **data)
+    return failure_response(error, 500, code, message_key, **data)
+
+
+def _lazy_scan_response(state, message_key, **message_args):
+    if not state:
+        return _scan_duplicate()
+    message = _t(message_key, **message_args) if state is True else _t('api.scan_request.already_handled')
+    return jsonify(success=True, scan_queued=state is True, already_queued=state is not True, message=message)
+
 
 @scan_bp.route('/api/media/books/embedded-metadata-refresh', methods=['POST'])
 @admin_required
 def refresh_embedded_metadata_api():
     from services import embedded_metadata_refresh as refresh
+
     payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _operation_rejected('invalid_request', 'api.epub_refresh.invalid_request')
+    action = payload.get('action')
+    if action not in ('preview', 'apply'):
+        return _operation_rejected('invalid_action', 'api.epub_refresh.invalid_action')
+    if payload.get('type') == 'adult' and not check_adult_permission('adult'):
+        return _operation_rejected('adult_access_required', 'api.err_no_adult_access', 403)
     try:
-        if not isinstance(payload, dict) or payload.get('action') not in ('preview', 'apply'):
-            raise ValueError('미리보기 또는 적용 동작을 지정해 주세요.')
-        result = refresh.apply(payload) if payload['action'] == 'apply' else refresh.preview(payload)
+        operation = refresh.apply if action == 'apply' else refresh.preview
+        result = operation(payload, account=(session['user_id'], session.get('content_rating_max', 18)))
         return jsonify(result)
-    except (ValueError, LookupError) as error:
-        return jsonify(success=False, error=str(error)), 400
+    except refresh.RefreshValidationError as error:
+        return _operation_rejected(error.code, f'api.epub_refresh.{error.code}')
+    except Exception as error:
+        return failure_response(error, 500, 'epub_refresh_failed', 'api.epub_refresh.failed')
 
 def get_db_path_for_scan(db_type):
     """db_type에 대응하는 스캔 대상 데이터베이스 경로/식별자 반환 (MariaDB 모드 대응)"""
@@ -121,19 +165,19 @@ def _enqueue_targeted_lazy_scan(db_type, auto_followup=False, **target):
         # swallow an explicit request, or a request behind such a snapshot.
         if full and full['status'] == 'pending' and 'started_at' in full and not full['started_at']:
             return 'covered'
-    return scanner_queue.enqueue('lazy_scan', db_type=db_type, **target)
+    return scanner_queue.enqueue('lazy_scan', raise_on_error=True, db_type=db_type, **target)
 
 
 @scan_bp.route('/api/media/books/lazy-scan', methods=['POST'])
 @admin_required
 def trigger_books_lazy_scan():
     """선택 도서 또는 특정 라이브러리의 전체 시리즈를 Lazy-Scanner로 보완한다."""
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         payload = {}
     db_type = str(payload.get('type') or request.form.get('type') or 'general').strip().lower()
     if db_type not in LAZY_SCAN_DB_TYPES:
-        return jsonify({'success': False, 'error': '지원하지 않는 도서 데이터베이스입니다.'}), 400
+        return _scan_rejected('invalid_book_store')
 
     raw_book_ids = payload.get('book_ids')
     if raw_book_ids is None:
@@ -143,105 +187,75 @@ def trigger_books_lazy_scan():
     raw_library_id = payload.get('library_id')
     if raw_series_name is not None or raw_library_id is not None:
         if raw_book_ids:
-            return jsonify({'success': False, 'error': '도서 ID와 시리즈 대상은 함께 지정할 수 없습니다.'}), 400
+            return _scan_rejected('mixed_targets')
         if not isinstance(raw_series_name, str) or not raw_series_name.strip():
-            return jsonify({'success': False, 'error': '스캔할 시리즈명이 필요합니다.'}), 400
-        if isinstance(raw_library_id, bool) or not str(raw_library_id).strip().isdecimal():
-            return jsonify({'success': False, 'error': '시리즈 라이브러리 ID가 올바르지 않습니다.'}), 400
-        library_id = int(raw_library_id)
-        if library_id <= 0:
-            return jsonify({'success': False, 'error': '시리즈 라이브러리 ID가 올바르지 않습니다.'}), 400
+            return _scan_rejected('series_required')
+        library_id = parse_media_id(raw_library_id)
+        if library_id is None:
+            return _scan_rejected('invalid_library_id')
         series_name = raw_series_name.strip()
         if len(series_name) > 512:
-            return jsonify({'success': False, 'error': '시리즈명이 너무 깁니다.'}), 400
+            return _scan_rejected('series_too_long')
 
-        conn = None
         try:
-            conn = database.get_connection(db_type)
-            cursor = conn.cursor()
-            cursor.execute(
-                'SELECT COUNT(*) AS book_count FROM books WHERE library_id = ? AND series_name = ?',
-                (library_id, series_name),
-            )
-            row = cursor.fetchone()
-            book_count = int(row['book_count'] or 0) if row else 0
-            if book_count == 0:
-                return jsonify({'success': False, 'error': '해당 라이브러리에서 시리즈 도서를 찾을 수 없습니다.'}), 404
-
-            queued = _enqueue_targeted_lazy_scan(
-                db_type,
-                library_id=library_id,
-                series_name=series_name,
+            with database.connection(db_type) as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    'SELECT COUNT(*) AS book_count FROM books WHERE library_id = ? AND series_name = ?',
+                    (library_id, series_name),
+                )
+                row = cursor.fetchone()
+                book_count = int(row['book_count'] or 0) if row else 0
+            if not book_count:
+                return _scan_rejected('series_not_found', 404)
+            state = _enqueue_targeted_lazy_scan(
+                db_type, library_id=library_id, series_name=series_name,
                 auto_followup=payload.get('auto_followup') is True,
             )
-            if not queued:
-                return jsonify({
-                    'success': False,
-                    'error': 'Lazy-Scanner 작업이 이미 실행 중이거나 대기 중입니다. 현재 작업이 끝난 뒤 다시 요청해 주세요.'
-                }), 409
-            return jsonify({
-                'success': True,
-                'scan_queued': queued is True,
-                'message': (f"'{series_name}' 시리즈 {book_count}권의 Lazy-Scanner 작업을 대기열에 추가했습니다."
-                            if queued is True else '이미 등록된 작업에서 처리합니다. 중복 작업은 추가하지 않았습니다.')
-            })
-        except Exception as e:
-            return error_response(e)
-        finally:
-            if conn:
-                conn.close()
+            return _lazy_scan_response(state, 'api.scan_request.series_queued', series=series_name, count=book_count)
+        except Exception as error:
+            return _scan_failed(error, 'lazy_scan_failed')
 
     if not isinstance(raw_book_ids, list) or not raw_book_ids:
-        return jsonify({'success': False, 'error': '스캔할 도서 ID가 필요합니다.'}), 400
+        return _scan_rejected('books_required')
     if len(raw_book_ids) > 500:
-        return jsonify({'success': False, 'error': '한 번에 최대 500개 도서까지 요청할 수 있습니다.'}), 400
+        return _scan_rejected('too_many_books')
+
+    book_ids = list(dict.fromkeys(parse_media_id(raw_id) for raw_id in raw_book_ids))
+    if None in book_ids:
+        return _scan_rejected('invalid_book_id')
 
     try:
-        book_ids = []
-        for raw_id in raw_book_ids:
-            if isinstance(raw_id, bool) or not str(raw_id).strip().isdecimal():
-                raise ValueError('도서 ID는 양의 정수여야 합니다.')
-            book_id = int(raw_id)
-            if book_id <= 0:
-                raise ValueError('도서 ID는 양의 정수여야 합니다.')
-            if book_id not in book_ids:
-                book_ids.append(book_id)
-    except (TypeError, ValueError) as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
-
-    conn = None
-    try:
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        placeholders = ', '.join('?' for _ in book_ids)
-        cursor.execute(f"SELECT id FROM books WHERE id IN ({placeholders})", tuple(book_ids))
-        found_ids = {int(row['id']) for row in cursor.fetchall()}
+        with database.connection(db_type) as conn:
+            cursor = conn.cursor()
+            placeholders = ', '.join('?' for _ in book_ids)
+            cursor.execute(f"SELECT id FROM books WHERE id IN ({placeholders})", tuple(book_ids))
+            found_ids = {int(row['id']) for row in cursor.fetchall()}
         if found_ids != set(book_ids):
-            return jsonify({'success': False, 'error': '요청한 도서 중 현재 라이브러리에서 찾을 수 없는 항목이 있습니다.'}), 404
+            return _scan_rejected('books_not_found', 404)
+        state = _enqueue_targeted_lazy_scan(db_type, book_ids=book_ids)
+        return _lazy_scan_response(state, 'api.scan_request.books_queued', count=len(book_ids))
+    except Exception as error:
+        return _scan_failed(error, 'lazy_scan_failed')
 
-        if not _enqueue_targeted_lazy_scan(db_type, book_ids=book_ids):
-            return jsonify({
-                'success': False,
-                'error': 'Lazy-Scanner 작업이 이미 실행 중이거나 대기 중입니다. 현재 작업이 끝난 뒤 다시 요청해 주세요.'
-            }), 409
-        return jsonify({
-            'success': True,
-            'message': f'선택한 {len(book_ids)}개 작품의 Lazy-Scanner 작업을 대기열에 추가했습니다.'
-        })
-    except Exception as e:
-        return error_response(e)
-    finally:
-        if conn:
-            conn.close()
 
 @scan_bp.route('/api/media/books/<int:book_id>/scan', methods=['POST'])
 @admin_required
 def scan_single_book_api(book_id):
     """특정 개별 도서 즉시 부분 재스캔 실행"""
     db_type = request.form.get('type', 'general')
+    if db_type not in LAZY_SCAN_DB_TYPES:
+        return _scan_rejected('invalid_book_store')
+    if not parse_media_id(book_id):
+        return _scan_rejected('invalid_book_id')
+    if not check_adult_permission(db_type):
+        return _scan_rejected('media_access_required', 403)
+
     try:
-        success, message, cover_image = BookScanService.scan_single_book(db_type, book_id)
-        if success:
+        success, message, cover_image = BookScanService.scan_single_book(db_type, book_id, raise_on_error=True)
+        if not success:
+            return _scan_rejected('book_scan_incomplete')
+        if db_type != 'audiobook':
             try:
                 from repositories.book_scan_repository import BookScanRepository
                 from services.scanner_queue import queue_scanned_books_metadata_hooks
@@ -250,13 +264,13 @@ def scan_single_book_api(book_id):
                 library_id = book.get('library_id')
                 if library_id is not None:
                     queue_scanned_books_metadata_hooks(db_type, {library_id: [book_id]})
-            except Exception as hook_error:
-                print(f"[ScanAPI] Could not queue metadata collection after book scan: {hook_error}")
-            return jsonify({'success': True, 'message': message, 'cover_image': cover_image})
-        else:
-            return jsonify({'success': False, 'error': message}), 400
-    except Exception as e:
-        return error_response(e)
+            except Exception as error:
+                print(f"[ScanAPI] Could not queue metadata collection after book scan: {type(error).__name__}")
+        return jsonify(success=True, message=message, cover_image=cover_image)
+    except BookScanRequestError as error:
+        return _scan_rejected(error.code)
+    except Exception as error:
+        return _scan_failed(error, 'book_scan_failed')
 
 
 @scan_bp.route('/api/media/books/scan-batch', methods=['POST'])
@@ -268,33 +282,26 @@ def enqueue_batch_book_scan():
         payload = {}
     db_type = str(payload.get('type') or 'general').strip().lower()
     if db_type not in ('general', 'adult'):
-        return jsonify({'success': False, 'error': '일반/성인 도서만 다중 스캔할 수 있습니다.'}), 400
+        return _operation_rejected('invalid_type', 'api.scan_batch.invalid_type')
+    if not check_adult_permission(db_type):
+        return _operation_rejected('adult_access_required', 'api.err_no_adult_access', 403)
     # scope는 요청이 명시한다(기본 book) - 시리즈 카드는 대표 권 ID만 보내므로 서버가 같은 시리즈의
     # 모든 권으로 확장한다. ID 개수로 스코프를 추정하지 않는다(상세 화면의 단일 권과 구분이 안 됨).
     scan_scope = str(payload.get('scope') or 'book').strip().lower()
     if scan_scope not in ('book', 'series'):
-        return jsonify({'success': False, 'error': '지원하지 않는 스캔 범위입니다.'}), 400
+        return _operation_rejected('invalid_scope', 'api.scan_batch.invalid_scope')
     force_value = payload.get('force', False)
     force_scan = force_value is True or str(force_value).strip().lower() in ('true', '1', 'yes', 'on')
 
     raw_book_ids = payload.get('book_ids')
     if not isinstance(raw_book_ids, list) or not raw_book_ids:
-        return jsonify({'success': False, 'error': '스캔할 도서 ID가 필요합니다.'}), 400
+        return _operation_rejected('book_ids_required', 'api.scan_batch.book_ids_required')
     if len(raw_book_ids) > 500:
-        return jsonify({'success': False, 'error': '한 번에 최대 500개 도서까지 요청할 수 있습니다.'}), 400
+        return _operation_rejected('too_many_book_ids', 'api.scan_batch.too_many_book_ids')
 
-    book_ids = []
-    try:
-        for raw_id in raw_book_ids:
-            if isinstance(raw_id, bool) or not str(raw_id).strip().isdecimal():
-                raise ValueError('도서 ID는 양의 정수여야 합니다.')
-            book_id = int(raw_id)
-            if book_id <= 0:
-                raise ValueError('도서 ID는 양의 정수여야 합니다.')
-            if book_id not in book_ids:
-                book_ids.append(book_id)
-    except (TypeError, ValueError) as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+    book_ids = list(dict.fromkeys(parse_media_id(raw_id) for raw_id in raw_book_ids))
+    if None in book_ids:
+        return _operation_rejected('invalid_book_ids', 'api.scan_batch.invalid_book_ids')
     # Scope is an explicit part of the request. A one-book anchor with scope=series
     # must expand to every active volume, while scope=book must remain one book.
     # Do not infer scope from the number of IDs: that used to silently downgrade
@@ -303,19 +310,22 @@ def enqueue_batch_book_scan():
 
     conn = None
     try:
+        keywords = ContentRatingService.get_adult_keywords()
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
-            rows = resolve_batch_book_scan_targets(cursor, book_ids, scope=scan_scope)
-        except LookupError as error:
-            return jsonify({'success': False, 'error': str(error)}), 404
+            rows = resolve_permitted_book_menu_targets(
+                conn, db_type, book_ids, scan_scope, session['user_id'], session.get('content_rating_max', 18), keywords,
+            )
+        except BatchScanTargetsNotFound:
+            return _operation_rejected('books_not_found', 'api.scan_batch.books_not_found', 404)
         if len(rows) > 500:
-            return jsonify({'success': False, 'error': '시리즈 스캔은 한 번에 최대 500권까지 가능합니다.'}), 400
+            return _operation_rejected('too_many_targets', 'api.scan_batch.too_many_targets')
         book_ids = [int(row['id']) for row in rows]
 
         library_ids = {row['library_id'] for row in rows if row['library_id'] is not None}
         task_kwargs = {'db_type': db_type, 'book_ids': book_ids, 'scope': scan_scope}
-        if len(rows) == len(book_ids) and len(library_ids) == 1:
+        if len(library_ids) == 1 and all(row['library_id'] is not None for row in rows):
             task_kwargs['library_id'] = next(iter(library_ids))
         if len(book_ids) == 1:
             task_kwargs['book_title'] = str(rows[0]['title'] or '').strip()
@@ -324,7 +334,7 @@ def enqueue_batch_book_scan():
             task_kwargs['force'] = True
             if target_scope == 'series':
                 if len(raw_book_ids) != 1:
-                    return jsonify({'success': False, 'error': '시리즈 폴더 강제 스캔은 시리즈 카드 한 개만 선택해 실행할 수 있습니다.'}), 400
+                    return _operation_rejected('series_requires_one_anchor', 'api.scan_batch.series_requires_one_anchor')
 
                 anchor_id = book_ids[0] if len(book_ids) == 1 else int(raw_book_ids[0])
                 cursor.execute(
@@ -334,9 +344,9 @@ def enqueue_batch_book_scan():
                 )
                 anchor = cursor.fetchone()
                 if not anchor or anchor['library_id'] is None:
-                    return jsonify({'success': False, 'error': '시리즈의 라이브러리 정보를 찾을 수 없습니다.'}), 404
+                    return _operation_rejected('series_library_not_found', 'api.scan_batch.series_library_not_found', 404)
                 if not str(anchor['series_name'] or '').strip():
-                    return jsonify({'success': False, 'error': '시리즈명이 없는 도서는 시리즈 폴더 강제 스캔을 할 수 없습니다.'}), 400
+                    return _operation_rejected('series_name_required', 'api.scan_batch.series_name_required')
 
                 from repositories.category_repository import CategoryRepository
                 library = CategoryRepository.get_library_by_id(db_type, anchor['library_id'])
@@ -344,10 +354,7 @@ def enqueue_batch_book_scan():
                     anchor['file_path'], library.get('physical_path') if library else None
                 )
                 if not scan_target:
-                    return jsonify({
-                        'success': False,
-                        'error': '도서 파일의 상위 폴더를 라이브러리 경로에서 확인할 수 없습니다.',
-                    }), 400
+                    return _operation_rejected('series_folder_not_found', 'api.scan_batch.series_folder_not_found')
 
                 task_kwargs.update({
                     'scan_mode': 'force_series_path',
@@ -359,28 +366,30 @@ def enqueue_batch_book_scan():
                 })
 
         from services.scanner_queue import scanner_queue
-        if not scanner_queue.enqueue('batch_book_scan', **task_kwargs):
-            return jsonify({
-                'success': False,
-                'error': '같은 다중 도서 스캔 작업이 이미 실행 중이거나 대기 중입니다.',
-            }), 409
+        if not scanner_queue.enqueue('batch_book_scan', raise_on_error=True, **task_kwargs):
+            return _operation_rejected('scan_already_queued', 'api.scan_batch.already_queued', 409,
+                                       already_queued=True, scan_queued=False)
 
         if force_scan and scan_scope == 'series':
-            message = f'시리즈 폴더 강제 스캔을 대기열에 추가했습니다. 미등록 권도 탐색합니다: {task_kwargs["series_name"]}'
+            message = _t('api.scan_batch.series_folder_queued', series=task_kwargs['series_name'])
         elif force_scan and scan_scope == 'book':
-            message = f'선택한 {len(book_ids)}권의 강제 재스캔을 대기열에 추가했습니다.'
+            message = _t('api.scan_batch.force_book_queued', count=len(book_ids))
         elif scan_scope == 'series':
-            message = f'시리즈 전체 {len(book_ids)}권의 스캔을 대기열에 추가했습니다.'
+            message = _t('api.scan_batch.series_queued', count=len(book_ids))
         elif len(book_ids) == 1:
-            message = '도서 스캔을 대기열에 추가했습니다.'
+            message = _t('api.scan_batch.single_queued')
         else:
-            message = f'선택한 {len(book_ids)}개 작품의 스캔을 대기열에 추가했습니다.'
+            message = _t('api.scan_batch.selected_queued', count=len(book_ids))
         return jsonify({
             'success': True,
-            'message': message + ' 스캔 활동에서 진행 상황을 확인할 수 있습니다.',
+            'message': f"{message} {_t('api.scan_batch.check_activity')}",
+            'scope': scan_scope,
+            'scan_queued': True,
+            # Folder discovery can find new volumes; count resolved catalog records at enqueue.
+            'book_count': len(book_ids),
         }), 202
     except Exception as error:
-        return error_response(error)
+        return _scan_failed(error, 'scan_batch_failed', message_key='api.scan_batch.failed')
     finally:
         if conn:
             conn.close()
@@ -390,56 +399,47 @@ def enqueue_batch_book_scan():
 def trigger_library_scan(library_id):
     """지정된 라이브러리 카테고리 즉시 비동기 스캔 실행"""
     db_type = request.form.get('type', 'general')
-    force_val = request.form.get('force', 'false').lower()
-    force = force_val in ('true', '1')
+    if db_type not in MEDIA_DB_TYPES:
+        return _scan_rejected('invalid_library_store')
+    force = request.form.get('force', 'false').lower() in ('true', '1')
     try:
         from repositories.category_repository import CategoryRepository
         lib_info = CategoryRepository.get_library_by_id(db_type, library_id)
-        
         if not lib_info:
-            return jsonify({'success': False, 'error': _t('api.err_library_not_found')}), 404
-        
-        physical_path = lib_info['physical_path']
-        db_path = get_db_path_for_scan(db_type)
-        
-        print(
-            f"[API-ScanTrigger] 🚀 User requested scan for library_id={library_id}, "
-            f"db_type={db_type}, path='{physical_path}', force_raw='{force_val}', force={force}"
-        )
-        
+            return _operation_rejected('library_not_found', 'api.err_library_not_found', 404)
+
         from services.scanner_queue import scanner_queue
-        enqueued = scanner_queue.enqueue('library_scan', db_type=db_type, db_path=db_path, 
-                             library_id=library_id, physical_path=physical_path, force=force, force_requeue=True, trigger_type='manual', is_cron=False)
+        enqueued = scanner_queue.enqueue(
+            'library_scan', raise_on_error=True, db_type=db_type, db_path=get_db_path_for_scan(db_type),
+            library_id=library_id, physical_path=lib_info['physical_path'], force=force,
+            force_requeue=True, trigger_type='manual', is_cron=False,
+        )
         if not enqueued:
-            print(f"[API-ScanTrigger WARNING] ❌ Enqueue rejected for library_id={library_id}")
-            return jsonify({
-                'success': False,
-                'already_queued': True,
-                'error': '동일 라이브러리 스캔이 이미 실행 중이거나 대기 중입니다.'
-            }), 409
-        
-        print(f"[API-ScanTrigger SUCCESS] ✅ Library_id={library_id} scan task enqueued successfully.")
-        return jsonify({'success': True, 'message': _t('api.msg_scan_started')})
-    except Exception as e:
-        return error_response(e)
+            return _scan_duplicate()
+        return jsonify(success=True, scan_queued=True, message=_t('api.msg_scan_started'))
+    except Exception as error:
+        return _scan_failed(error, 'library_scan_failed')
+
 
 def _resolve_library_scoped_path(physical_path, rel_path):
     """라이브러리 physical_path(복수 루트 가능) 기준 상대경로를 절대경로로 해석하고,
     경로 탈출(디렉터리 트래버설) 여부를 검증해서 반환한다. 유효하지 않으면 None."""
     from utils.drive_helper import is_gdrive_url
 
-    roots = [p.strip() for p in str(physical_path or '').replace('\r', '').split('\n') if p.strip()]
-    roots = [r for r in roots if not is_gdrive_url(r)]
-
+    roots = [p.strip() for p in str(physical_path or '').splitlines() if p.strip()]
     for root in roots:
-        root_norm = os.path.normpath(root)
-        candidate = os.path.normpath(os.path.join(root_norm, rel_path))
-        root_cmp = os.path.normcase(root_norm)
-        cand_cmp = os.path.normcase(candidate)
-        if cand_cmp != root_cmp and not cand_cmp.startswith(root_cmp + os.sep):
+        if is_gdrive_url(root):
             continue
-        if os.path.exists(candidate):
-            return candidate
+        root_path = os.path.abspath(root)
+        target = os.path.abspath(os.path.join(root_path, rel_path))
+        try:
+            if os.path.commonpath((root_path, target)) != root_path:
+                continue
+            actual_root, actual_target = os.path.realpath(root_path), os.path.realpath(target)
+            if os.path.commonpath((actual_root, actual_target)) == actual_root and os.path.exists(target):
+                return target
+        except (OSError, ValueError):
+            continue
     return None
 
 
@@ -452,36 +452,42 @@ def trigger_library_path_scan(library_id):
     force_val = request.form.get('force', 'false').lower()
     force = force_val in ('true', '1')
 
+    if db_type not in MEDIA_DB_TYPES:
+        return _scan_rejected('invalid_library_store')
+    if not parse_media_id(library_id):
+        return _scan_rejected('invalid_library_id')
+    if not check_adult_permission(db_type):
+        return _scan_rejected('media_access_required', 403)
     if not rel_path:
-        return jsonify({'success': False, 'error': '스캔할 경로(path)가 필요합니다.'}), 400
+        return _scan_rejected('path_required')
 
     try:
         from repositories.category_repository import CategoryRepository
         lib_info = CategoryRepository.get_library_by_id(db_type, library_id)
         if not lib_info:
-            return jsonify({'success': False, 'error': _t('api.err_library_not_found')}), 404
+            return _operation_rejected('library_not_found', 'api.err_library_not_found', 404)
 
         target_path = _resolve_library_scoped_path(lib_info['physical_path'], rel_path)
         if not target_path:
-            return jsonify({'success': False, 'error': '해당 경로를 라이브러리 내에서 찾을 수 없습니다.'}), 404
-
-        db_path = get_db_path_for_scan(db_type)
-
-        print(
-            f"[API-ScanPath] 🎯 User requested single-path scan for library_id={library_id}, "
-            f"db_type={db_type}, path='{target_path}', force={force}"
-        )
+            return _scan_rejected('path_not_found', 404)
 
         from tools.scanner.core import scan_library_path
         from services.scan_refresh_service import track_direct_scan
         with track_direct_scan(db_type, library_id, target_path):
-            scan_library_path(db_path, library_id, target_path, force=force)
+            result = scan_library_path(get_db_path_for_scan(db_type), library_id, target_path, force=force)
 
-        return jsonify({'success': True, 'message': '지정한 경로의 스캔 및 등록이 완료되었습니다.'})
-    except FileNotFoundError as e:
-        return jsonify({'success': False, 'error': str(e)}), 404
-    except Exception as e:
-        return error_response(e)
+        errors = (result or {}).get('errors', 0)
+        if errors == 1:
+            message = _t('api.scan_request.path_scanned_with_one_error')
+        elif errors:
+            message = _t('api.scan_request.path_scanned_with_errors', count=errors)
+        else:
+            message = _t('api.scan_request.path_scanned')
+        return jsonify(success=True, message=message, scan_errors=errors)
+    except FileNotFoundError:
+        return _scan_rejected('path_not_found', 404)
+    except Exception as error:
+        return _scan_failed(error, 'scan_path_failed')
 
 
 @scan_bp.route('/api/media/libraries/<int:library_id>/cancel-scan', methods=['POST'])
@@ -489,91 +495,80 @@ def trigger_library_path_scan(library_id):
 def cancel_library_scan(library_id):
     """지정된 라이브러리 스캔을 안전하게 중단하도록 취소 신호를 보냅니다."""
     db_type = request.form.get('type', 'general')
+    if db_type not in MEDIA_DB_TYPES:
+        return _scan_rejected('invalid_library_store')
+    if not parse_media_id(library_id):
+        return _scan_rejected('invalid_library_id')
     try:
         from repositories.category_repository import CategoryRepository
         from repositories.scanner_queue_repository import ScannerQueueRepository
-        from services.scanner_queue import scanner_queue
+        from services.scanner_queue import ScannerQueueWriteError, scanner_queue
 
         task_key = f'library_scan_{db_type}_{library_id}'
-        queue_lookup_failed = False
         try:
             task = ScannerQueueRepository.get_task_by_key(task_key)
-        except Exception as lookup_error:
-            # 구버전 DB/일시적 큐 조회 실패 시에도 기존 library 상태 기반
-            # 취소 경로를 보존한다. 워커가 cancelling을 폴링할 수 있다.
-            print(f'[API-ScanCancel WARNING] Queue task lookup failed; using library status fallback: {lookup_error}')
-            task = None
-            queue_lookup_failed = True
+        except Exception as error:
+            library = CategoryRepository.get_library_by_id(db_type, library_id)
+            if library and library.get('scan_status') in ('scanning', 'cancelling'):
+                CategoryRepository.update_library_scan_status(db_type, library_id, 'cancelling')
+                return jsonify(success=True, message=_t('api.msg_scan_cancelling'))
+            raise ScannerQueueWriteError('Cancellation queue lookup failed') from error
 
-        if queue_lookup_failed:
-            CategoryRepository.update_library_scan_status(db_type, library_id, 'cancelling')
-            return jsonify({'success': True, 'message': _t('api.msg_scan_cancelling')})
-
-        task_status = str((task or {}).get('status') or '').strip().lower()
-        if task_status in ('running', 'exit_pending'):
-            # 상태 플래그를 먼저 기록해, cancel_requested 컬럼을 읽지 못하는
-            # 구버전 워커도 안전하게 중단할 수 있도록 한다.
-            CategoryRepository.update_library_scan_status(db_type, library_id, 'cancelling')
-            requested = scanner_queue.cancel_running_task(task_key)
-            if not requested:
-                print(f'[API-ScanCancel WARNING] Running task cancel flag was not updated: {task_key}')
-            return jsonify({'success': True, 'message': _t('api.msg_scan_cancelling')})
-
+        task_status = (task or {}).get('status')
         if task_status == 'pending':
-            cancelled = scanner_queue.cancel_pending_task(task_key)
-            CategoryRepository.update_library_scan_status(db_type, library_id, 'ready')
-            if cancelled:
-                return jsonify({'success': True, 'message': _t('api.msg_scan_cancelled')})
+            if scanner_queue.cancel_pending_task(task_key, raise_on_error=True):
+                CategoryRepository.update_library_scan_status(db_type, library_id, 'ready')
+                return jsonify(success=True, message=_t('api.msg_scan_cancelled'))
+            # The worker may have claimed the task after the initial lookup.
+            task = ScannerQueueRepository.get_task_by_key(task_key)
+            task_status = (task or {}).get('status')
+            if task_status == 'pending':
+                raise ScannerQueueWriteError('Cancellation did not remove the pending task')
+
+        if task_status in ('running', 'exit_pending'):
+            # Older workers also check the category status while working.
+            CategoryRepository.update_library_scan_status(db_type, library_id, 'cancelling')
+            if scanner_queue.cancel_running_task(task_key):
+                return jsonify(success=True, message=_t('api.msg_scan_cancelling'))
+            latest = ScannerQueueRepository.get_task_by_key(task_key)
+            if (latest or {}).get('status') in ('running', 'exit_pending'):
+                return jsonify(success=True, message=_t('api.msg_scan_cancelling'))
 
         if task is None:
-            # 직접 호출된 레거시 스캔이나 큐 이력 정리 직후에는 task row가
-            # 없을 수 있다. 라이브러리가 실제로 scanning 중이면 기존 상태
-            # 기반 취소를 유지하고, 이미 ready인 경우에만 종료 응답을 준다.
-            try:
-                current_status = CategoryRepository.get_library_by_id(db_type, library_id)
-                current_status = str((current_status or {}).get('scan_status') or '').strip().lower()
-            except Exception as status_error:
-                print(f'[API-ScanCancel WARNING] Library status lookup failed; preserving cancellation fallback: {status_error}')
-                current_status = 'scanning'
-            if current_status in ('scanning', 'cancelling'):
+            library = CategoryRepository.get_library_by_id(db_type, library_id)
+            if library and library.get('scan_status') in ('scanning', 'cancelling'):
                 CategoryRepository.update_library_scan_status(db_type, library_id, 'cancelling')
-                return jsonify({'success': True, 'message': _t('api.msg_scan_cancelling')})
+                return jsonify(success=True, message=_t('api.msg_scan_cancelling'))
 
-        # 작업이 이미 종료됐거나 라이브러리가 실제로 실행 중이 아닌 경우에는 고착된
-        # cancelling 상태를 남기지 않는다. 기존 API의 성공 응답 호환성은
-        # 유지하되, 다음 스캔이 정상적으로 다시 등록될 수 있게 한다.
         CategoryRepository.update_library_scan_status(db_type, library_id, 'ready')
-        return jsonify({'success': True, 'message': _t('api.msg_scan_cancelled')})
-    except Exception as e:
-        return error_response(e)
+        return jsonify(success=True, message=_t('api.msg_scan_cancelled'))
+    except Exception as error:
+        return _scan_failed(error, 'scan_cancel_failed')
+
 
 @scan_bp.route('/api/media/libraries/<int:library_id>/scan-covers', methods=['POST'])
 @admin_required
 def trigger_library_cover_scan(library_id):
     """지정된 라이브러리 카테고리 표지 전용 즉시 비동기 스캔 실행"""
     db_type = request.form.get('type', 'general')
+    if db_type not in MEDIA_DB_TYPES:
+        return _scan_rejected('invalid_library_store')
     try:
         from repositories.category_repository import CategoryRepository
         lib_info = CategoryRepository.get_library_by_id(db_type, library_id)
-        
         if not lib_info:
-            return jsonify({'success': False, 'error': _t('api.err_library_not_found')}), 404
-        
-        physical_path = lib_info['physical_path']
-        db_path = get_db_path_for_scan(db_type)
-        
+            return _operation_rejected('library_not_found', 'api.err_library_not_found', 404)
+
         from services.scanner_queue import scanner_queue
-        enqueued = scanner_queue.enqueue('cover_scan', db_type=db_type, db_path=db_path, 
-                             library_id=library_id, physical_path=physical_path, force_requeue=True)
+        enqueued = scanner_queue.enqueue(
+            'cover_scan', raise_on_error=True, db_type=db_type, db_path=get_db_path_for_scan(db_type),
+            library_id=library_id, physical_path=lib_info['physical_path'], force_requeue=True,
+        )
         if not enqueued:
-            return jsonify({
-                'success': False,
-                'error': '동일 라이브러리 표지 스캔이 이미 실행 중이거나 대기 중입니다.'
-            }), 409
-        
-        return jsonify({'success': True, 'message': _t('api.msg_cover_scan_started')})
-    except Exception as e:
-        return error_response(e)
+            return _scan_duplicate()
+        return jsonify(success=True, scan_queued=True, message=_t('api.msg_cover_scan_started'))
+    except Exception as error:
+        return _scan_failed(error, 'cover_scan_failed')
 
 
 @scan_bp.route('/api/media/libraries/<int:library_id>/lazy-scan', methods=['POST'])
@@ -582,64 +577,57 @@ def trigger_library_lazy_scan(library_id):
     """지정 라이브러리 안의 Lazy-Scanner 후보만 보완 작업 큐에 추가한다."""
     db_type = str(request.form.get('type', 'general')).strip().lower()
     if db_type not in LAZY_SCAN_DB_TYPES:
-        return jsonify({'success': False, 'error': '지원하지 않는 도서 데이터베이스입니다.'}), 400
+        return _scan_rejected('invalid_book_store')
     try:
         from repositories.category_repository import CategoryRepository
         if not CategoryRepository.get_library_by_id(db_type, library_id):
-            return jsonify({'success': False, 'error': _t('api.err_library_not_found')}), 404
+            return _operation_rejected('library_not_found', 'api.err_library_not_found', 404)
+        state = _enqueue_targeted_lazy_scan(db_type, library_id=library_id)
+        return _lazy_scan_response(state, 'api.scan_request.library_lazy_queued', library_id=library_id)
+    except Exception as error:
+        return _scan_failed(error, 'lazy_scan_failed')
 
-        if not _enqueue_targeted_lazy_scan(db_type, library_id=library_id):
-            return jsonify({
-                'success': False,
-                'error': 'Lazy-Scanner 작업이 이미 실행 중이거나 대기 중입니다. 현재 작업이 끝난 뒤 다시 요청해 주세요.'
-            }), 409
-        return jsonify({
-            'success': True,
-            'message': f'라이브러리 ID {library_id}의 Lazy-Scanner 작업을 대기열에 추가했습니다.'
-        })
-    except Exception as e:
-        return error_response(e)
 
 @scan_bp.route('/api/media/libraries/scan-all', methods=['POST'])
 @admin_required
 def trigger_all_libraries_scan():
-    """모든 라이브러리 카테고리를 순차적으로 대기열(큐)에 적재하여 전체 스캔 실행
-    (group_id가 주어지면 해당 가상 그룹에 속한 카테고리만 대상으로 좁힌다 - 사이드바
-    그룹 컨텍스트 메뉴의 "하위 카테고리 일괄 스캔")"""
+    """모든 라이브러리 또는 지정 그룹의 라이브러리 스캔을 등록한다."""
     db_type = request.form.get('type', 'general')
-    force_val = request.form.get('force', 'false').lower()
-    force = force_val in ('true', '1')
+    if db_type not in MEDIA_DB_TYPES:
+        return _scan_rejected('invalid_library_store')
+    force = request.form.get('force', 'false').lower() in ('true', '1')
     group_id_raw = request.form.get('group_id', '').strip()
+    group_id = parse_media_id(group_id_raw) if group_id_raw else None
+    if group_id_raw and group_id is None:
+        return _scan_rejected('invalid_group_id')
+    queued = skipped = 0
     try:
         from repositories.category_repository import CategoryRepository
         rows = CategoryRepository.get_all_libraries(db_type)
-
-        if group_id_raw:
-            try:
-                group_id = int(group_id_raw)
-            except (TypeError, ValueError):
-                return jsonify({'success': False, 'error': _t('api.err_library_not_found')}), 400
-            rows = [r for r in rows if r.get('group_id') == group_id]
-
+        if group_id is not None:
+            rows = [row for row in rows if row.get('group_id') == group_id]
         if not rows:
-            return jsonify({'success': False, 'error': _t('api.err_no_libraries')}), 404
+            return _operation_rejected('libraries_not_found', 'api.err_no_libraries', 404)
 
         db_path = get_db_path_for_scan(db_type)
         from services.scanner_queue import scanner_queue
-
-        enqueued_count = 0
-        skipped_count = 0
-        for r in rows:
-            res = scanner_queue.enqueue('library_scan', db_type=db_type, db_path=db_path, 
-                                        library_id=r['id'], physical_path=r['physical_path'], force=force, force_requeue=True, trigger_type='manual', is_cron=False)
-            if res:
-                enqueued_count += 1
+        for row in rows:
+            enqueued = scanner_queue.enqueue(
+                'library_scan', raise_on_error=True, db_type=db_type, db_path=db_path,
+                library_id=row['id'], physical_path=row['physical_path'], force=force,
+                force_requeue=True, trigger_type='manual', is_cron=False,
+            )
+            if enqueued:
+                queued += 1
             else:
-                skipped_count += 1
-            
-        return jsonify({'success': True, 'message': f'{enqueued_count}개의 카테고리가 순차 스캔 대기열에 추가되었습니다. (중복 제외: {skipped_count})'})
-    except Exception as e:
-        return error_response(e)
+                skipped += 1
+
+        return jsonify(
+            success=True, queued_count=queued, skipped_count=skipped,
+            message=_t('api.scan_request.libraries_queued', queued=queued, skipped=skipped),
+        )
+    except Exception as error:
+        return _scan_failed(error, 'scan_all_failed', queued_count=queued, skipped_count=skipped)
 
 
 @scan_bp.route('/api/media/scan-history', methods=['GET'])
@@ -652,8 +640,22 @@ def get_scan_history_api():
         history = ScannerQueueRepository.get_scan_history(limit=20)
         from services.task_failure_reports import failure_reason
         for item in history:
-            item['failure_reason'] = failure_reason(item.get('error_message')) if item.get('status') in ('failed','cancelled') else ''
+            failed = item.get('status') in ('failed', 'cancelled')
+            stored_reason = item.get('error_message')
+            if failed:
+                reason = (failure_reason(stored_reason, hide_paths=True) if stored_reason
+                          else _t('api.scan_history.no_reason'))
+                item['failure_reason'] = reason
+                item['error_message'] = reason if stored_reason else stored_reason
+            else:
+                item['failure_reason'] = ''
 
-        return jsonify({'success': True, 'history': history})
-    except Exception as e:
-        return error_response(e)
+        response = jsonify(success=True, history=history)
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+        return response
+    except Exception as error:
+        if database_busy(error):
+            return failure_response(error, 503, 'scan_history_busy', 'api.err_query_busy')
+        return failure_response(error, 500, 'scan_history_failed', 'api.scan_history.read_failed')

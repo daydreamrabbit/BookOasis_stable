@@ -1,19 +1,19 @@
-from api.helpers.route_helpers import error_response
 # -*- coding: utf-8 -*-
-from flask import Blueprint, request, jsonify, session, redirect, url_for, render_template, g, send_file
+from flask import Blueprint, abort, current_app, request, jsonify, session, redirect, url_for, render_template, g, send_file
 from functools import wraps
-import ipaddress
 import os
-import threading
 import json
 import database
 from werkzeug.security import generate_password_hash, check_password_hash
+from services.login_throttle import client_source, login_throttle, trusted_proxy_peer
+from services import account_write_service as accounts
 from services.settings_service import SettingsService
-from services.content_rating_service import LEVEL_PORN, get_user_content_rating_max
+from services.content_rating_service import LEVEL_18, get_user_content_rating_max
 from repositories.user_repository import UserRepository
 from services.user_profile_service import (
     MAX_PROFILE_AVATAR_BYTES,
     PROFILE_AVATARS,
+    ProfileInputError,
     UserProfileService,
     get_custom_avatar_mimetype,
     get_custom_avatar_path,
@@ -22,15 +22,16 @@ from services.user_profile_service import (
 )
 
 from utils.i18n_helper import get_available_languages
+from utils.http_errors import failure_details, failure_response, protect_reference, request_rejection
 from utils.i18n import _t
+from utils.media_types import MEDIA_DB_TYPES as ACCOUNT_DB_TYPES
+from utils.request_reference import request_reference
 
 auth_bp = Blueprint('auth', __name__)
 
 MAX_AUTH_REQUEST_BYTES = 16 * 1024
 MAX_USERNAME_LENGTH = 128
 MAX_PASSWORD_LENGTH = 256
-ACCOUNT_DB_TYPES = ('general', 'adult', 'audiobook', 'video')
-_initial_admin_lock = threading.Lock()
 
 
 def _initial_setup_required():
@@ -47,45 +48,59 @@ def _as_bool(value, default=False):
     return str(value).strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def parse_account_access_flag(value):
+    """Read an explicit JSON flag from either the web form or a legacy client."""
+    if value is None:
+        return 0
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return int(value)
+    if isinstance(value, str):
+        flag = value.strip().casefold()
+        if flag in ('1', 'true', 'yes', 'on'):
+            return 1
+        if flag in ('', '0', 'false', 'no', 'off'):
+            return 0
+    abort(admin_api_error('invalid_access_flag', _t('api.invalid_access_flag'), 400))
+
+
+def admin_api_error(code, message, status):
+    response = jsonify(success=False, error=message, error_code=code)
+    response.status_code = status
+    return response
+
+
+def admin_mutation_json():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        abort(admin_api_error('expected_json_object', _t('api.expected_json_object'), 400))
+    return data
+
+
 def _get_security_option(key, default=''):
-    val = SettingsService.get(key, '')
-    if str(val).strip() != '':
-        return val
+    options = g.get('auth_proxy_options')
+    if options is None:
+        with database.account_read_connection('general') as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT `key`, `value` FROM settings
+                WHERE `key` IN ('PROXY_HEADER_AUTH', 'PROXY_HEADER_DENY_DIRECT', 'PROXY_HEADER_TRUSTED_IPS')
+            """)
+            options = {row['key']: row['value'] for row in cursor.fetchall()}
+        g.auth_proxy_options = options
+    value = options.get(key)
+    if value is not None and str(value).strip():
+        return value
     return os.environ.get(key, default)
 
 
-def _iter_trusted_proxy_networks(raw_list):
-    for item in str(raw_list or '').split(','):
-        token = item.strip()
-        if not token:
-            continue
-        try:
-            if '/' in token:
-                yield ipaddress.ip_network(token, strict=False)
-            else:
-                yield ipaddress.ip_network(token + '/32', strict=False)
-        except ValueError:
-            print(f"[Auth WARNING] Invalid PROXY_HEADER_TRUSTED_IPS entry ignored: {token}")
+def request_login_source():
+    forwarded = request.headers.get('X-Forwarded-For')
+    trusted = _get_security_option('PROXY_HEADER_TRUSTED_IPS', '') if forwarded else ''
+    return client_source(request.remote_addr, forwarded, trusted)
 
 
 def _request_from_trusted_proxy():
-    trusted_raw = _get_security_option('PROXY_HEADER_TRUSTED_IPS', '').strip()
-    if not trusted_raw:
-        # 보안 강화: 신뢰할 수 있는 IP 목록이 비어있으면 프록시 헤더 인증 거부
-        return False
-
-    remote_addr = request.remote_addr
-    if not remote_addr:
-        return False
-    try:
-        remote_ip = ipaddress.ip_address(remote_addr)
-    except ValueError:
-        return False
-
-    for network in _iter_trusted_proxy_networks(trusted_raw):
-        if remote_ip in network:
-            return True
-    return False
+    return trusted_proxy_peer(request.remote_addr, _get_security_option('PROXY_HEADER_TRUSTED_IPS', ''))
 
 
 def _looks_like_proxy_request():
@@ -100,7 +115,7 @@ def _looks_like_proxy_request():
 def _reject_oversized_auth_request(limit=MAX_AUTH_REQUEST_BYTES):
     cl = request.content_length
     if cl is not None and cl > limit:
-        return jsonify({'success': False, 'error': 'Request payload too large'}), 413
+        return admin_api_error('request_too_large', 'Request payload too large', 413)
     return None
 
 
@@ -108,51 +123,98 @@ def _validate_username_password_lengths(username, password):
     u = str(username or '')
     p = str(password or '')
     if len(u) > MAX_USERNAME_LENGTH:
-        return jsonify({'success': False, 'error': f'Username too long (max {MAX_USERNAME_LENGTH})'}), 400
+        return admin_api_error('username_too_long', f'Username too long (max {MAX_USERNAME_LENGTH})', 400)
     if len(p) > MAX_PASSWORD_LENGTH:
-        return jsonify({'success': False, 'error': f'Password too long (max {MAX_PASSWORD_LENGTH})'}), 400
+        return admin_api_error('password_too_long', f'Password too long (max {MAX_PASSWORD_LENGTH})', 400)
     return None
 
 
 def _validate_password_length_only(password):
     p = str(password or '')
     if len(p) > MAX_PASSWORD_LENGTH:
-        return jsonify({'success': False, 'error': f'Password too long (max {MAX_PASSWORD_LENGTH})'}), 400
+        return admin_api_error('password_too_long', f'Password too long (max {MAX_PASSWORD_LENGTH})', 400)
     return None
 
 
-def _refresh_content_rating_session():
-    """DB에서 현재 사용자의 최신 콘텐츠 등급을 읽어 세션을 동기화한다.
+def _auth_read_unavailable():
+    from sys import exc_info
+    error = exc_info()[1] or RuntimeError('account lookup')
+    response = failure_response(error, 503, 'account_unavailable', 'api.account_read_unavailable')
+    response.vary.add('Authorization')
+    return response, 503
 
-    관리자가 다른 브라우저에서 권한을 변경하면 Flask 세션 쿠키에는 이전
-    content_rating_max가 남을 수 있다. 등급은 노출 여부를 결정하는 보안
-    값이므로, 목록/검색 API가 실행되기 전에 DB의 현재 값을 우선한다.
-    """
-    user_id = session.get('user_id')
-    if not user_id:
-        return
+
+def _account_write_unavailable(error, code):
+    response = failure_response(error, 503, code, 'api.err_internal')
+    response.vary.add('Authorization')
+    return response
+
+
+def _apply_account_permissions(user):
+    fields = {
+        'role': user.get('role', 'user'),
+        'is_default_password': user.get('is_default_password', 0),
+        'has_adult_access': user.get('has_adult_access', 0),
+        'has_audiobook_access': user.get('has_audiobook_access', 1),
+        'has_video_access': user.get('has_video_access', 1),
+        'has_download_access': user.get('has_download_access', 1),
+        'content_rating_max': get_user_content_rating_max(user),
+        'session_version': user.get('session_version', 0),
+    }
+    for key, value in fields.items():
+        if session.get(key) != value:
+            session[key] = value
+
+
+def _start_session(user, permanent=False):
+    session.clear()
+    session['user_id'] = user['id']
+    session['username'] = user['username']
+    if permanent:
+        session.permanent = True
+    _apply_account_permissions(user)
+    g.auth_account = {key: value for key, value in user.items() if key != 'password_hash'}
+
+
+def _refresh_content_rating_session():
+    """Refresh this request's signed session from the authoritative general account."""
+    if 'user_id' not in session or 'auth_account' in g:
+        return None
     try:
-        user = UserRepository.find_by_id('general', int(user_id))
-        if user:
-            session['content_rating_max'] = get_user_content_rating_max(user)
-            session['role'] = user.get('role', session.get('role', 'user'))
-    except Exception as exc:
-        # 인증 자체를 실패시키지는 않고 기존 세션값을 유지한다. DB 일시 오류
-        # 때문에 로그인 사용자가 앱 전체에서 차단되는 것을 피한다.
-        print(f"[Auth WARNING] Failed to refresh content rating session: {exc}")
+        user = UserRepository.find_by_id('general', session['user_id'])
+    except Exception:
+        return _auth_read_unavailable()
+    if not user or session.get('session_version', 0) != user.get('session_version', 0):
+        session.clear()
+        return None
+    if user.get('username') and session.get('username') and user['username'] != session['username']:
+        session.clear()
+        return None
+    _apply_account_permissions(user)
+    g.auth_account = user
+    return None
+
+
+def _expects_web_api_response():
+    return request.path.startswith(('/api/', '/experimental/pagedjs-test/api/'))
+
+
+def _login_needed():
+    if _expects_web_api_response() or request.path == '/change-password':
+        return request_rejection(401, 'login_required', 'api.login_required')
+    return redirect(url_for('media_api.auth.login'))
+
 
 def login_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if 'user_id' not in session:
-            if request.path.startswith('/api/'):
-                return jsonify({'success': False, 'error': _t('api.login_required')}), 401
-            return redirect(url_for('media_api.auth.login'))
+            return _login_needed()
         
         # 기본 비밀번호 상태인데 비밀번호 변경 요청이 아닌 경우 차단
         if session.get('is_default_password') == 1 and request.endpoint != 'auth.change_password':
             # index 페이지(SPA 로더)는 허용하되, 데이터 조회용 API는 차단
-            if request.path.startswith('/api/'):
+            if _expects_web_api_response():
                 return jsonify({'success': False, 'error': _t('api.default_pw_change_required')}), 403
             
         return f(*args, **kwargs)
@@ -162,9 +224,15 @@ def admin_required(f):
     @wraps(f)
     @login_required
     def decorated_function(*args, **kwargs):
-        _refresh_content_rating_session()
+        error = _refresh_content_rating_session()
+        if error is not None:
+            return error
+        if 'user_id' not in session:
+            return _login_needed()
+        if session.get('is_default_password') == 1:
+            return jsonify(success=False, error=_t('api.default_pw_change_required')), 403
         if session.get('role') != 'admin':
-            return jsonify({'success': False, 'error': _t('api.admin_required')}), 403
+            return admin_api_error('admin_required', _t('api.admin_required'), 403)
         return f(*args, **kwargs)
     return decorated_function
 
@@ -226,18 +294,19 @@ def check_authentication():
         '/login',
         '/setup',
         '/logout',
-        '/change-password',
-        # /tv 페이지 셸은 민감 데이터가 없어 비로그인 상태에서도 렌더링을 허용하고,
-        # 화면 안에서 킷오스크용 팝업 로그인 폼을 띄운다(전체 페이지 /login 이동 대신).
-        # 실제 데이터는 /api/media/* 가 각자 인증을 요구하므로 안전하다.
-        '/tv'
     ]
     
+    # TV and the two OPDS catalogs can use a browser login without requiring
+    # one. On revocation their own guest/challenge behavior still applies.
+    if request.path == '/tv' or request.path.startswith(('/opds', '/app-opds')):
+        auth = request.authorization
+        if request.path == '/tv' or not (auth and auth.username and auth.password):
+            return _refresh_content_rating_session()
+        return
+
     # static 폴더, health 체크, OPDS/cover, 웹훅 경로 예외
     if (request.path.startswith('/static/')
             or request.path in ('/health', '/favicon.ico')
-            or request.path.startswith('/opds')
-            or request.path.startswith('/app-opds')   # 타치요미 전용 엔드포인트 (자체 인증 처리)
             or request.path.startswith('/kosync/')    # KOReader 진행 동기화 (x-auth-user/x-auth-key 자체 인증)
             or request.path.startswith('/covers')
             or request.path.startswith('/api/webhook/')):
@@ -247,8 +316,11 @@ def check_authentication():
     if request.path in exempt_paths:
         return
 
-    proxy_header_auth_enabled = _as_bool(_get_security_option('PROXY_HEADER_AUTH', '0'))
-    proxy_deny_direct_enabled = _as_bool(_get_security_option('PROXY_HEADER_DENY_DIRECT', '0'))
+    try:
+        proxy_header_auth_enabled = _as_bool(_get_security_option('PROXY_HEADER_AUTH', '0'))
+        proxy_deny_direct_enabled = _as_bool(_get_security_option('PROXY_HEADER_DENY_DIRECT', '0'))
+    except Exception:
+        return _auth_read_unavailable()
 
     # [선택 옵션] Proxy Header Auth 사용 시, 프록시 헤더가 없는 직접 접근을 차단할 수 있음
     if proxy_header_auth_enabled and proxy_deny_direct_enabled and not _looks_like_proxy_request():
@@ -262,37 +334,39 @@ def check_authentication():
             remote_user = request.headers.get('Remote-User') or request.headers.get('X-Forwarded-User')
             if remote_user:
                 if not _request_from_trusted_proxy():
-                    print(f"[Auth WARNING] Ignored proxy auth header from untrusted source IP: {request.remote_addr}")
+                    current_app.logger.warning('Ignored an authentication header from an untrusted proxy.')
                 else:
-                    user = UserRepository.find_by_username('general', remote_user)
+                    try:
+                        user = UserRepository.find_by_username('general', remote_user)
+                    except Exception:
+                        return _auth_read_unavailable()
                     if user:
-                        session['user_id'] = user['id']
-                        session['username'] = user['username']
-                        session['role'] = user['role']
-                        session['is_default_password'] = user['is_default_password']
-                        session['has_adult_access'] = user['has_adult_access']
-                        session['has_audiobook_access'] = user.get('has_audiobook_access', 1)
-                        session['has_video_access'] = user.get('has_video_access', 1)
-                        session['has_download_access'] = user.get('has_download_access', 1)
-                        session['content_rating_max'] = get_user_content_rating_max(user)
+                        _start_session(user)
 
-    # 권한 관리 화면에서 변경한 최대 등급이 다른 브라우저의 기존 세션에도
-    # 즉시 반영되도록, 프록시 로그인/일반 로그인 모두 DB의 최신 값을 동기화한다.
-    _refresh_content_rating_session()
+    error = _refresh_content_rating_session()
+    if error is not None:
+        return error
 
     # 1. 미로그인 시 차단
     if 'user_id' not in session:
-        if request.path.startswith('/api/'):
-            return jsonify({'success': False, 'error': _t('api.login_required')}), 401
-        return redirect(url_for('media_api.auth.login'))
+        return _login_needed()
         
     # 2. 기본 비밀번호 상태 시 일반 API 조회 차단
     if session.get('is_default_password') == 1:
         # index(SPA 로드)는 허용하여 변경 모달이 뜰 수 있도록 함
         if request.path in ['/', '/media-library']:
             return
-        if request.path.startswith('/api/'):
+        if _expects_web_api_response():
             return jsonify({'success': False, 'is_default': True, 'error': _t('api.default_pw_change_required')}), 403
+
+def _read_auth_json_object():
+    is_json = request.is_json
+    data = request.get_json(silent=True) if is_json else None
+    if not isinstance(data, dict):
+        status = 400 if is_json else 415
+        return None, request_rejection(status, 'expected_json_object', 'api.expected_json_object')
+    return data, None
+
 
 @auth_bp.route('/login', methods=['GET', 'POST'])
 def login():
@@ -304,7 +378,9 @@ def login():
         # JSON 요청과 일반 Form 요청 모두 대응
         remember_me = False
         if request.is_json:
-            data = request.get_json()
+            data, rejection = _read_auth_json_object()
+            if rejection is not None:
+                return rejection
             username = data.get('username')
             password = data.get('password')
             remember_me = data.get('remember_me', False)
@@ -317,29 +393,27 @@ def login():
         if length_error:
             return length_error
             
-        if not username or not password:
+        if not isinstance(username, str) or not isinstance(password, str) or not username or not password:
             return jsonify({'success': False, 'error': _t('api.username_password_required')}), 400
             
-        user = UserRepository.find_by_username('general', username)
-        
-        if user and check_password_hash(user['password_hash'], password):
-            session.clear() # 세션 고정 취약점 방지
-            
-            # 자동 로그인이 체크된 경우 세션 만료기간을 연장 (기본적으로 Flask에서는 app.permanent_session_lifetime 에 따름, 보통 31일)
-            if remember_me:
-                session.permanent = True
-                
-            session['user_id'] = user['id']
-            session['username'] = user['username']
-            session['role'] = user['role']
-            session['is_default_password'] = user['is_default_password']
-            session['has_adult_access'] = user['has_adult_access']
-            session['has_audiobook_access'] = user.get('has_audiobook_access', 1)
-            session['has_video_access'] = user.get('has_video_access', 1)
-            session['has_download_access'] = user.get('has_download_access', 1)
-            content_rating_max = get_user_content_rating_max(user)
-            session['content_rating_max'] = content_rating_max
+        try:
+            source = request_login_source()
+        except Exception:
+            return _auth_read_unavailable()
+        attempt, retry_after = login_throttle.reserve(current_app.secret_key, source, username)
+        if retry_after:
+            return jsonify(success=False, error=_t('api.login_rate_limited')), 429, {'Retry-After': str(retry_after)}
 
+        try:
+            user = UserRepository.find_by_username('general', username, include_password_hash=True)
+            authenticated = user and check_password_hash(user['password_hash'], password)
+        except Exception:
+            login_throttle.finish(attempt, 'cancel')
+            return _auth_read_unavailable()
+        if authenticated:
+            login_throttle.finish(attempt, 'success')
+            _start_session(user, permanent=remember_me)
+            content_rating_max = session['content_rating_max']
             return jsonify({
                 'success': True,
                 'role': user['role'],
@@ -351,6 +425,7 @@ def login():
                 'content_rating_max': content_rating_max
             })
         else:
+            login_throttle.finish(attempt, 'failure')
             return jsonify({'success': False, 'error': _t('api.invalid_credentials')}), 401
             
     # GET 요청 시 로그인 템플릿 반환
@@ -366,44 +441,35 @@ def setup_initial_admin():
     if oversized:
         return oversized
 
-    data = request.get_json() or {}
-    username = str(data.get('username') or '').strip()
-    password = str(data.get('password') or '')
-    confirm_password = str(data.get('confirm_password') or '')
+    data, rejection = _read_auth_json_object()
+    if rejection is not None:
+        return rejection
+    for field in ('username', 'password', 'confirm_password'):
+        value = data.get(field)
+        if value is not None and not isinstance(value, str):
+            return request_rejection(400, 'setup_credentials_must_be_text', 'api.setup_credentials_must_be_text',
+                                     invalid_field=field)
+
+    username = (data.get('username') or '').strip()
+    password = data.get('password') or ''
+    confirm_password = data.get('confirm_password') or ''
     length_error = _validate_username_password_lengths(username, password)
     if length_error:
         return length_error
     if not username or not password:
-        return jsonify({'success': False, 'error': '관리자 아이디와 비밀번호를 입력해주세요.'}), 400
+        return jsonify({'success': False, 'error': _t('api.setup_credentials_required')}), 400
     if len(password) < 4:
         return jsonify({'success': False, 'error': _t('api.password_length_error')}), 400
     if password != confirm_password:
-        return jsonify({'success': False, 'error': '비밀번호 확인이 일치하지 않습니다.'}), 400
+        return jsonify({'success': False, 'error': _t('api.setup_password_confirmation_mismatch')}), 400
 
-    created = []
-    with _initial_admin_lock:
-        if not _initial_setup_required():
-            return jsonify({'success': False, 'error': '최초 관리자 설정이 이미 완료되었습니다.'}), 409
-        password_hash = generate_password_hash(password)
-        try:
-            expected_user_id = None
-            for db_type in ACCOUNT_DB_TYPES:
-                user_id = UserRepository.add_user(
-                    db_type, username, password_hash, 'admin', 1, 1, 1, 1,
-                    is_default_password=0,
-                )
-                created.append((db_type, user_id))
-                if expected_user_id is None:
-                    expected_user_id = user_id
-                elif user_id != expected_user_id:
-                    raise RuntimeError('미디어 DB별 사용자 ID가 일치하지 않습니다.')
-        except Exception as exc:
-            for db_type, user_id in reversed(created):
-                try:
-                    UserRepository.delete_user(db_type, user_id)
-                except Exception:
-                    pass
-            return jsonify({'success': False, 'error': f'관리자 계정 생성에 실패했습니다: {exc}'}), 500
+    try:
+        expected_user_id = accounts.create_account(
+            username, generate_password_hash(password), 'admin', 1, 1, 1, 1, initial=True)
+    except accounts.AccountConflict as error:
+        return jsonify(success=False, error=str(error)), 409
+    except Exception:
+        return _auth_read_unavailable()
 
     session.clear()
     session['user_id'] = expected_user_id
@@ -414,13 +480,21 @@ def setup_initial_admin():
     session['has_audiobook_access'] = 1
     session['has_video_access'] = 1
     session['has_download_access'] = 1
-    session['content_rating_max'] = LEVEL_PORN
+    session['content_rating_max'] = LEVEL_18
+    session['session_version'] = 0
     return jsonify({'success': True})
 
 @auth_bp.route('/logout', methods=['GET'])
 def logout():
     session.clear()
     return redirect(url_for('media_api.auth.login'))
+
+def _save_account_password(account, new_hash, set_default):
+    accounts.change_credential(account, new_hash, set_default)
+    if account['id'] == session.get('user_id'):
+        session['session_version'] = account.get('session_version', 0) + 1
+        session['is_default_password'] = set_default
+
 
 @auth_bp.route('/change-password', methods=['POST'])
 @login_required
@@ -429,8 +503,13 @@ def change_password():
     if oversized:
         return oversized
 
-    data = request.get_json() or {}
+    data, rejection = _read_auth_json_object()
+    if rejection is not None:
+        return rejection
     new_password = data.get('new_password')
+    if new_password is not None and not isinstance(new_password, str):
+        return request_rejection(400, 'new_password_must_be_text', 'api.new_password_must_be_text',
+                                 invalid_field='new_password')
 
     length_error = _validate_password_length_only(new_password)
     if length_error:
@@ -439,18 +518,36 @@ def change_password():
     if not new_password or len(new_password.strip()) < 4:
         return jsonify({'success': False, 'error': _t('api.new_password_length_error')}), 400
         
-    user_id = session['user_id']
-    new_hash = generate_password_hash(new_password.strip())
-
-    # 두 DB 모두 계정을 동기화하여 비밀번호 변경 반영 (세션 일치)
+    # This endpoint is also used to leave the initial-password state.
+    error = _refresh_content_rating_session()
+    if error is not None:
+        return error
+    if 'auth_account' not in g:
+        return _login_needed()
     try:
-        for db_type in ['general', 'adult', 'audiobook', 'video']:
-            UserRepository.update_password(db_type, user_id, new_hash)
-    except Exception as e:
-        return error_response(e)
-
-    session['is_default_password'] = 0
+        _save_account_password(g.auth_account, generate_password_hash(new_password.strip()), set_default=0)
+    except Exception:
+        return _auth_read_unavailable()
     return jsonify({'success': True, 'message': _t('api.password_changed_success')})
+
+
+def _profile_rejected(code, status=400):
+    reference = request_reference()
+    response = jsonify(success=False, error=_t(f'api.profile_request.{code}'), error_code=code, error_id=reference)
+    response.status_code = status
+    return protect_reference(response, reference)
+
+
+def _profile_failure(error, operation):
+    return failure_response(error, 500, f'profile_{operation}_failed', f'api.profile_request.{operation}_failed')
+
+
+def _private_profile_image(path, mime_type):
+    response = send_file(path, mimetype=mime_type, conditional=True, max_age=0)
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.vary.add('Cookie')
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
 
 
 @auth_bp.route('/api/account/profile', methods=['GET'])
@@ -459,12 +556,15 @@ def get_account_profile():
     """현재 로그인 사용자의 표시 정보와 실제 독서 기록 기반 통계를 반환한다."""
     user_id = session['user_id']
     username = session.get('username', '')
-    user = UserRepository.find_by_id('general', user_id) or {}
-    preferences = UserProfileService.get_preferences(user_id, username)
     compact = request.args.get('compact') == '1'
     year = request.args.get('year', type=int)
-    if year is not None and (year < 2000 or year > 2100):
-        return jsonify({'success': False, 'error': '조회 연도가 올바르지 않습니다.'}), 400
+    if request.args.get('year') and (year is None or not 2000 <= year <= 2100):
+        return _profile_rejected('year_invalid')
+    try:
+        user = g.get('auth_account') or UserRepository.find_by_id('general', user_id) or {}
+        preferences = UserProfileService.get_preferences(user_id, username)
+    except Exception as error:
+        return _profile_failure(error, 'read')
     payload = {
         'success': True,
         'profile': {
@@ -478,19 +578,24 @@ def get_account_profile():
         ],
     }
     if not compact:
-        payload['statistics'] = UserProfileService.get_statistics(
-            user_id,
-            include_adult=session.get('has_adult_access') == 1,
-            year=year,
-        )
+        try:
+            payload['statistics'] = UserProfileService.get_statistics(
+                user_id,
+                include_adult=session.get('has_adult_access') == 1,
+                year=year,
+            )
+        except Exception as error:
+            return _profile_failure(error, 'read')
         from services.profile_reading_overview import get_profile_reading_overview
         try:
             payload['overview'] = get_profile_reading_overview(user_id,
                 include_adult=session.get('has_adult_access') == 1,
                 content_rating_max=session.get('content_rating_max', 18))
         except Exception as error:
-            print(f'[UserProfile] Reading overview failed: {error}')
-            payload['overview_error'] = '독서 통계를 불러오지 못했습니다. 다시 시도해 주세요.'
+            details = failure_details(error, 'profile_overview_failed', 'api.profile_request.overview_failed')
+            payload.update(overview_error=_t('api.profile_request.overview_failed'),
+                           overview_error_code=details['error_code'], overview_error_id=details['error_id'])
+            return protect_reference(jsonify(payload), details['error_id'])
     return jsonify(payload)
 
 
@@ -503,12 +608,15 @@ def get_account_profile_library():
     sort = request.args.get('sort', 'title')
     page = request.args.get('page', type=int) if 'page' in request.args else 1
     if mode not in ('reading', 'favorites', 'statistics', 'activity') or status not in ('', 'reading', 'completed', 'planning') or sort not in ('title', 'recent', 'rating') or page is None or page < 1:
-        return jsonify(success=False, error='조회 조건이 올바르지 않습니다.'), 400
+        return _profile_rejected('library_query_invalid')
     from services.profile_library import profile_library, profile_charts
-    works, activity, rating_error = profile_library(session['user_id'],
-        include_adult=session.get('has_adult_access') == 1,
-        content_rating_max=session.get('content_rating_max', 18),
-        include_ratings=mode in ('reading', 'statistics'), include_history=mode=='statistics')
+    try:
+        works, activity, rating_error = profile_library(session['user_id'],
+            include_adult=session.get('has_adult_access') == 1,
+            content_rating_max=session.get('content_rating_max', 18),
+            include_ratings=mode in ('reading', 'statistics'), include_history=mode == 'statistics')
+    except Exception as error:
+        return _profile_failure(error, 'read')
     if mode == 'statistics':
         return jsonify(success=True, charts=profile_charts(works), rating_error=rating_error)
     options = {'genres': sorted({name for row in works for name in row['genres']}),
@@ -663,22 +771,25 @@ def remove_member_guestbook_message(owner_id,message_id):
 @login_required
 def update_account_profile():
     """표시 이름과 서버 동기화되는 프리셋 프로필 이미지를 저장한다."""
-    oversized = _reject_oversized_auth_request(256 * 1024)
-    if oversized:
-        return oversized
-    data = request.get_json(silent=True) or {}
+    if request.content_length is not None and request.content_length > 256 * 1024:
+        return _profile_rejected('profile_request_too_large', 413)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _profile_rejected('profile_json_required')
     display_name = str(data.get('display_name') or '').strip()
     avatar = str(data.get('avatar') or '').strip().lower()
     if len(display_name) > 40:
-        return jsonify({'success': False, 'error': '표시 이름은 40자까지 입력할 수 있습니다.'}), 400
+        return _profile_rejected('display_name_too_long')
     if avatar not in PROFILE_AVATARS and not (avatar == 'custom' and get_custom_avatar_path(session['user_id']).is_file()):
-        return jsonify({'success': False, 'error': '지원하지 않는 프로필 이미지입니다.'}), 400
+        return _profile_rejected('avatar_unsupported')
     try:
         profile = UserProfileService.save_preferences(
             session['user_id'], session.get('username', ''), display_name, avatar, data.get('appearance')
         )
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+    except ProfileInputError as error:
+        return _profile_rejected(error.code)
+    except Exception as error:
+        return _profile_failure(error, 'save')
     return jsonify({'success': True, 'profile': profile})
 
 
@@ -688,8 +799,8 @@ def get_account_profile_avatar():
     """현재 로그인 계정의 사용자 업로드 프로필 이미지를 반환한다."""
     path = get_custom_avatar_path(session['user_id'])
     if not path.is_file():
-        return jsonify({'success': False, 'error': '등록된 프로필 이미지가 없습니다.'}), 404
-    return send_file(path, mimetype=get_custom_avatar_mimetype(session['user_id']), conditional=True, max_age=86400)
+        return _profile_rejected('avatar_not_found', 404)
+    return _private_profile_image(path, get_custom_avatar_mimetype(session['user_id']))
 
 
 @auth_bp.route('/api/account/profile/bio-images', methods=['POST'])
@@ -697,14 +808,16 @@ def get_account_profile_avatar():
 def upload_profile_bio_image():
     from services.profile_bio_images import MAX_BIO_IMAGE_BYTES, save_image
     if request.content_length is not None and request.content_length > MAX_BIO_IMAGE_BYTES + 256 * 1024:
-        return jsonify(success=False, error='소개 이미지는 파일당 5MB 이하만 사용할 수 있습니다.'), 413
+        return _profile_rejected('bio_image_too_large', 413)
     upload = request.files.get('image')
     if upload is None:
-        return jsonify(success=False, error='붙여넣을 이미지를 선택해 주세요.'), 400
+        return _profile_rejected('bio_image_missing')
     try:
         url = save_image(session['user_id'], upload.stream)
-    except ValueError as exc:
-        return jsonify(success=False, error=str(exc)), 400
+    except ProfileInputError as error:
+        return _profile_rejected(error.code)
+    except Exception as error:
+        return _profile_failure(error, 'save')
     return jsonify(success=True, url=url), 201
 
 
@@ -716,15 +829,12 @@ def get_profile_bio_image(owner_id, key):
     try:
         path = image_path(owner_id, key)
     except ValueError:
-        return jsonify(success=False, error='이미지를 찾을 수 없습니다.'), 404
+        return _profile_rejected('bio_image_not_found', 404)
     if owner_id != session['user_id'] and (not public_setting(owner_id) or not is_referenced(owner_id, key)):
-        return jsonify(success=False, error='이미지를 찾을 수 없습니다.'), 404
+        return _profile_rejected('bio_image_not_found', 404)
     if not path.is_file():
-        return jsonify(success=False, error='이미지를 찾을 수 없습니다.'), 404
-    response = send_file(path, mimetype='image/webp', conditional=True, max_age=0)
-    response.headers['Cache-Control'] = 'private, no-store'
-    response.headers['X-Content-Type-Options'] = 'nosniff'
-    return response
+        return _profile_rejected('bio_image_not_found', 404)
+    return _private_profile_image(path, 'image/webp')
 
 
 @auth_bp.route('/api/account/profile/avatar', methods=['POST'])
@@ -733,23 +843,28 @@ def upload_account_profile_avatar():
     """사용자 이미지를 정규화하여 계정별 프로필 이미지로 저장한다."""
     # multipart 경계/필드 오버헤드를 감안하되 실제 이미지 데이터는 서비스에서 다시 5MB로 제한한다.
     if request.content_length is not None and request.content_length > MAX_PROFILE_AVATAR_BYTES + 256 * 1024:
-        return jsonify({'success': False, 'error': '프로필 이미지는 5MB 이하만 사용할 수 있습니다.'}), 413
+        return _profile_rejected('avatar_too_large', 413)
     upload = request.files.get('avatar')
     if upload is None:
-        return jsonify({'success': False, 'error': '이미지 파일을 선택해 주세요.'}), 400
+        return _profile_rejected('avatar_missing')
     display_name = str(request.form.get('display_name') or '').strip()
     if len(display_name) > 40:
-        return jsonify({'success': False, 'error': '표시 이름은 40자까지 입력할 수 있습니다.'}), 400
+        return _profile_rejected('display_name_too_long')
     try:
         appearance = None
         if 'appearance' in request.form:
-            appearance = normalize_profile_appearance(json.loads(request.form['appearance']))
+            try:
+                appearance = normalize_profile_appearance(json.loads(request.form['appearance']))
+            except json.JSONDecodeError:
+                return _profile_rejected('appearance_invalid')
         save_custom_avatar_image(session['user_id'], upload.stream)
         profile = UserProfileService.save_preferences(
             session['user_id'], session.get('username', ''), display_name, 'custom', appearance
         )
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+    except ProfileInputError as error:
+        return _profile_rejected(error.code)
+    except Exception as error:
+        return _profile_failure(error, 'save')
     return jsonify({'success': True, 'profile': profile})
 
 # --- 어드민 전용 사용자 관리 API ---
@@ -768,56 +883,26 @@ def update_user_role(target_user_id):
     if oversized:
         return oversized
 
-    data = request.get_json(silent=True)
-    new_role = str(data.get('role') or '').strip() if isinstance(data, dict) else ''
+    data = admin_mutation_json()
+    new_role = str(data.get('role') or '').strip()
     if new_role not in ('user', 'admin'):
-        return jsonify(success=False, error='역할 값은 user 또는 admin이어야 합니다.'), 400
-
-    primary_user = UserRepository.find_by_id('general', target_user_id)
-    if not primary_user:
-        return jsonify(success=False, error='사용자를 찾을 수 없습니다.'), 404
-    old_role = primary_user.get('role')
-    if old_role not in ('user', 'admin'):
-        return jsonify(success=False, error='현재 역할 값이 올바르지 않습니다.'), 409
-    if old_role == new_role:
-        return jsonify(success=True, role=new_role, unchanged=True)
+        return admin_api_error('invalid_role', '역할 값은 user 또는 admin이어야 합니다.', 400)
 
     if target_user_id == int(session.get('user_id') or 0) and new_role != 'admin':
-        return jsonify(success=False, error='현재 로그인한 관리자 계정의 역할은 낮출 수 없습니다.'), 400
-    if old_role == 'admin' and new_role == 'user' and UserRepository.count_by_role('general', 'admin') <= 1:
-        return jsonify(success=False, error='마지막 관리자 계정은 일반 사용자로 변경할 수 없습니다.'), 400
-
-    username = primary_user.get('username')
-    mirrored_users = {}
-    for db_type in ACCOUNT_DB_TYPES:
-        mirrored_user = UserRepository.find_by_username(db_type, username)
-        if not mirrored_user:
-            return jsonify(success=False, error=f'{db_type} 사용자 정보가 일치하지 않아 역할을 변경하지 않았습니다.'), 409
-        if mirrored_user.get('role') != old_role:
-            return jsonify(success=False, error=f'{db_type} 사용자 역할이 서로 달라 역할을 변경하지 않았습니다.'), 409
-        mirrored_users[db_type] = mirrored_user
-
-    updated_databases = []
+        return admin_api_error('cannot_demote_self', '현재 로그인한 관리자 계정의 역할은 낮출 수 없습니다.', 400)
     try:
-        for db_type in ACCOUNT_DB_TYPES:
-            db_user_id = int(mirrored_users[db_type]['id'])
-            if not UserRepository.update_user_role(db_type, db_user_id, new_role):
-                raise LookupError(f'{db_type} 사용자 행을 찾지 못했습니다.')
-            updated_databases.append((db_type, db_user_id))
+        unchanged = accounts.set_account_value(target_user_id, 'role', new_role)
+    except accounts.AccountNotFound:
+        return admin_api_error('user_not_found', _t('api.user_not_found'), 404)
+    except accounts.LastAdmin as error:
+        return admin_api_error('last_admin', str(error), 400)
+    except accounts.AccountConflict as error:
+        return admin_api_error('account_conflict', str(error), 409)
     except Exception as error:
-        rollback_errors = []
-        for db_type, db_user_id in reversed(updated_databases):
-            try:
-                if not UserRepository.update_user_role(db_type, db_user_id, old_role):
-                    rollback_errors.append(db_type)
-            except Exception:
-                rollback_errors.append(db_type)
-        print(f'[Auth] User role update failed for user {target_user_id}: {type(error).__name__}; rollback failures={rollback_errors}')
-        if rollback_errors:
-            return jsonify(success=False, error='역할 변경 중 일부 DB에서 복구하지 못했습니다. 사용자 DB 상태를 확인해야 합니다.'), 500
-        return jsonify(success=False, error='역할 변경에 실패해 이전 역할로 되돌렸습니다.'), 500
-
-    return jsonify(success=True, role=new_role, synchronized_databases=len(updated_databases))
+        return _account_write_unavailable(error, 'account_role_write_failed')
+    if unchanged:
+        return jsonify(success=True, role=new_role, unchanged=True)
+    return jsonify(success=True, role=new_role, synchronized_databases=len(ACCOUNT_DB_TYPES))
 
 @auth_bp.route('/api/admin/users', methods=['POST'])
 @admin_required
@@ -826,61 +911,58 @@ def add_user():
     if oversized:
         return oversized
         
-    data = request.get_json() or {}
-    username = data.get('username', '').strip()
-    password = data.get('password', '').strip()
-    role = data.get('role', 'user').strip()
-    has_adult_access = 1 if data.get('has_adult_access', True) else 0
-    has_audiobook_access = 1 if data.get('has_audiobook_access', True) else 0
-    has_video_access = 1 if data.get('has_video_access', True) else 0
-    has_download_access = 1 if data.get('has_download_access', True) else 0
+    data = admin_mutation_json()
+    username = data.get('username', '')
+    password = data.get('password', '')
+    role = data.get('role', 'user')
+    if not isinstance(username, str) or not isinstance(password, str):
+        return admin_api_error('invalid_account_fields', _t('api.username_password_initial_required'), 400)
+    username = username.strip()
+    password = password.strip()
+    role = role.strip() if isinstance(role, str) else ''
+    has_adult_access = parse_account_access_flag(data.get('has_adult_access', True))
+    has_audiobook_access = parse_account_access_flag(data.get('has_audiobook_access', True))
+    has_video_access = parse_account_access_flag(data.get('has_video_access', True))
+    has_download_access = parse_account_access_flag(data.get('has_download_access', True))
 
     length_error = _validate_username_password_lengths(username, password)
     if length_error:
         return length_error
     
     if not username or not password:
-        return jsonify({'success': False, 'error': _t('api.username_password_initial_required')}), 400
+        return admin_api_error('username_password_required', _t('api.username_password_initial_required'), 400)
         
     if len(password) < 4:
-        return jsonify({'success': False, 'error': _t('api.password_length_error')}), 400
+        return admin_api_error('password_too_short', _t('api.password_length_error'), 400)
         
-    password_hash = generate_password_hash(password)
-    
+    if role not in ('user', 'admin'):
+        return admin_api_error('invalid_role', '올바른 역할을 선택해 주세요.', 400)
     try:
-        # 동기화를 위해 두 데이터베이스에 모두 사용자 추가
-        for db_type in ['general', 'adult', 'audiobook', 'video']:
-            UserRepository.add_user(db_type, username, password_hash, role, has_adult_access, has_audiobook_access, has_video_access, has_download_access)
-    except Exception as e:
-        if 'UNIQUE' in str(e) or 'Duplicate entry' in str(e) or '1062' in str(e):
-            return jsonify({'success': False, 'error': _t('api.username_exists')}), 409
-        return error_response(e)
-        
-    return jsonify({'success': True, 'message': _t('api.user_added_success')})
+        accounts.create_account(username, generate_password_hash(password), role, has_adult_access,
+                                has_audiobook_access, has_video_access, has_download_access)
+    except accounts.AccountConflict:
+        return admin_api_error('username_exists', _t('api.username_exists'), 409)
+    except Exception as error:
+        return _account_write_unavailable(error, 'account_create_failed')
+    return jsonify(success=True, message=_t('api.user_added_success'), message_code='user_added_success')
 
 @auth_bp.route('/api/admin/users/<int:target_user_id>', methods=['DELETE'])
 @admin_required
 def delete_user(target_user_id):
     if session.get('user_id') == target_user_id:
-        return jsonify({'success': False, 'error': _t('api.delete_self_error')}), 400
+        return admin_api_error('cannot_delete_self', _t('api.delete_self_error'), 400)
 
-    target_user = UserRepository.find_by_id('general', target_user_id)
-    if not target_user:
-        return jsonify({'success': False, 'error': _t('api.user_not_found', default='사용자를 찾을 수 없습니다.')}), 404
-
-    if target_user.get('role') == 'admin':
-        admin_count = UserRepository.count_by_role('general', 'admin')
-        if admin_count <= 1:
-            return jsonify({
-                'success': False,
-                'error': _t('api.delete_last_admin_error', default='마지막 관리자 계정은 삭제할 수 없습니다.')
-            }), 400
-        
-    # 두 데이터베이스 모두에서 삭제
-    for db_type in ['general', 'adult', 'audiobook', 'video']:
-        UserRepository.delete_user(db_type, target_user_id)
-        
-    return jsonify({'success': True, 'message': _t('api.user_deleted_success')})
+    try:
+        accounts.remove_account(target_user_id)
+    except accounts.AccountNotFound:
+        return admin_api_error('user_not_found', _t('api.user_not_found'), 404)
+    except accounts.LastAdmin as error:
+        return admin_api_error('last_admin', str(error), 400)
+    except accounts.AccountConflict as error:
+        return admin_api_error('account_conflict', str(error), 409)
+    except Exception as error:
+        return _account_write_unavailable(error, 'account_delete_failed')
+    return jsonify(success=True, message=_t('api.user_deleted_success'), message_code='user_deleted_success')
 
 @auth_bp.route('/api/admin/users/<int:target_user_id>/password', methods=['PUT'])
 @admin_required
@@ -889,9 +971,13 @@ def reset_user_password(target_user_id):
     if oversized:
         return oversized
         
-    data = request.get_json() or {}
-    new_password = data.get('new_password', '').strip()
-    current_password = data.get('current_password', '').strip()
+    data = admin_mutation_json()
+    new_password = data.get('new_password', '')
+    current_password = data.get('current_password', '')
+    if not isinstance(new_password, str) or not isinstance(current_password, str):
+        return admin_api_error('invalid_password_fields', _t('api.new_password_length_error'), 400)
+    new_password = new_password.strip()
+    current_password = current_password.strip()
 
     length_error = _validate_password_length_only(new_password)
     if length_error:
@@ -901,34 +987,37 @@ def reset_user_password(target_user_id):
         return current_length_error
     
     if len(new_password) < 4:
-        return jsonify({'success': False, 'error': _t('api.new_password_length_error')}), 400
+        return admin_api_error('password_too_short', _t('api.new_password_length_error'), 400)
         
-    target_user = UserRepository.find_by_id('general', target_user_id)
+    try:
+        target_user = UserRepository.find_by_id('general', target_user_id, include_password_hash=True)
+    except Exception:
+        return _auth_read_unavailable()
     if not target_user:
-        return jsonify({'success': False, 'error': 'User not found'}), 404
+        return admin_api_error('user_not_found', _t('api.user_not_found'), 404)
         
     set_default = 1
-    if target_user['role'] == 'admin':
-        if not current_password:
-            return jsonify({'success': False, 'error': _t('api.current_password_required', default='현재 비밀번호를 입력해주세요.')}), 400
-        if not check_password_hash(target_user['password_hash'], current_password):
-            return jsonify({'success': False, 'error': _t('api.invalid_current_password', default='현재 비밀번호가 일치하지 않습니다.')}), 401
-        set_default = 0
-        
-    new_hash = generate_password_hash(new_password)
-
     try:
-        for db_type in ['general', 'adult', 'audiobook', 'video']:
-            UserRepository.admin_reset_password(db_type, target_user_id, new_hash, set_default)
-    except Exception as e:
-        return error_response(e)
+        if target_user['role'] == 'admin':
+            if not current_password:
+                return admin_api_error('current_password_required', _t('api.current_password_required'), 400)
+            if not check_password_hash(target_user['password_hash'], current_password):
+                return admin_api_error('invalid_current_password', _t('api.invalid_current_password'), 401)
+            set_default = 0
+        _save_account_password(target_user, generate_password_hash(new_password), set_default)
+    except accounts.AccountNotFound:
+        return admin_api_error('user_not_found', _t('api.user_not_found'), 404)
+    except accounts.AccountConflict as error:
+        return admin_api_error('account_conflict', str(error), 409)
+    except Exception as error:
+        return _account_write_unavailable(error, 'account_password_write_failed')
 
-    return jsonify({'success': True, 'message': _t('api.password_changed_success')})
+    return jsonify(success=True, message=_t('api.password_changed_success'), message_code='password_changed_success')
 
 @auth_bp.route('/api/i18n/languages', methods=['GET'])
 def get_languages():
     try:
         langs = get_available_languages()
         return jsonify({'success': True, 'languages': langs})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return failure_response(error, 500, 'language_list_failed', 'api.err_internal')

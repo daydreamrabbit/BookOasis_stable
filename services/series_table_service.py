@@ -39,10 +39,11 @@ class SummaryNotReady(Exception):
 
 
 def validate_db_type(db_type):
-    db_type = str(db_type or 'general').strip().lower()
-    if db_type not in SUPPORTED_DB_TYPES:
-        raise ValueError(f"테이블 뷰는 도서(general/adult)만 지원합니다: {db_type}")
-    return db_type
+    if db_type is None or isinstance(db_type, str):
+        db_type = (db_type or 'general').strip().lower()
+        if db_type in SUPPORTED_DB_TYPES:
+            return db_type
+    raise series_metadata_patch.SeriesMetadataError('type_invalid', '테이블 뷰는 일반·성인 도서만 지원합니다.')
 
 
 def _shape_row(row):
@@ -99,22 +100,23 @@ class SeriesTableService:
         }
 
     @staticmethod
-    def save_cell(db_type, series_name, field, value, library_id=None):
+    def save_cell(db_type, series_name, field, value, library_id=None, *, representative_book_id=None):
         """셀 하나 저장. 반환: {'changed': {...}, 'value': 저장된 값}. 입력이 잘못되면 ValueError."""
         db_type = validate_db_type(db_type)
         series_name = str(series_name or '').strip()
         if not series_name:
-            raise ValueError('시리즈명이 없는 행은 여기서 고칠 수 없습니다.')
+            raise series_metadata_patch.SeriesMetadataError('series_required', '시리즈명이 없는 행은 여기서 고칠 수 없습니다.')
         field = str(field or '').strip()
         if field not in EDITABLE_KEYS:
-            raise ValueError(f"고칠 수 없는 필드입니다: {field}")
+            raise series_metadata_patch.SeriesMetadataError('field_invalid', f"고칠 수 없는 필드입니다: {field}")
+        if value is not None and not isinstance(value, (str, int, float)):
+            raise series_metadata_patch.SeriesMetadataError('value_invalid', '셀에는 문자열 또는 숫자를 입력해 주세요.')
         value = _clean_value(field, value)
         fields = {field: value}
         series_metadata_patch.validate_fields(fields, strict_values=True)
-        changed, success, message = series_metadata_patch.apply_fields(
-            db_type, series_name, library_id if library_id not in (None, '') else 'all', fields)
-        if not success:
-            raise RuntimeError(message or '저장하지 못했습니다.')
+        changed = series_metadata_patch.apply_fields(
+            db_type, series_name, library_id, fields, representative_book_id=representative_book_id,
+        )
         return {'changed': changed, 'value': value}
 
     @staticmethod

@@ -4,23 +4,25 @@
      플러그인 화면을 포함한 모든 뷰에서 항상 보이도록 절대 숨기지 않는다. -->
 <div class="library-header">
     <!-- 데스크톱 전용 사이드바 토글 버튼 -->
-    <button id="btn-sidebar-toggle-desktop" class="btn-sidebar-toggle-desktop" data-role="desktop-sidebar-toggle" title="사이드바 접기/펼치기" style="background: transparent; border: none; color: var(--app-text-muted); font-size: 1.1rem; cursor: pointer; padding: 0.4rem; display: flex; align-items: center; justify-content: center; transition: all 0.2s ease; outline: none; flex-shrink: 0;">
-        <i class="fa-solid fa-bars"></i>
+    <button id="btn-sidebar-toggle-desktop" class="btn-sidebar-toggle-desktop" data-role="desktop-sidebar-toggle" data-i18n-title="header.sidebar_toggle" title="사이드바 접기/펼치기" style="background: transparent; border: none; color: var(--app-text-muted); font-size: 1.1rem; cursor: pointer; padding: 0.4rem; display: flex; align-items: center; justify-content: center; transition: all 0.2s ease; flex-shrink: 0;">
+        <i class="fa-solid fa-bars" aria-hidden="true"></i>
+        <span class="sr-only" data-i18n="header.sidebar_toggle">사이드바 접기/펼치기</span>
     </button>
     <button id="btn-mobile-sidebar-toggle" class="btn-mobile-sidebar-toggle" type="button" aria-label="메뉴 열기" aria-expanded="false" aria-controls="sidebar-collapsible-content" title="메뉴 열기">
         <i class="fa-solid fa-bars" aria-hidden="true"></i>
     </button>
 
     <!-- 현재 선택된 카테고리 정보(ID/경로/시리즈·도서 수) 팝오버 트리거: 마우스 오버 또는 클릭 -->
-    <button id="btn-category-info" class="btn-category-info" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="category-info-popover" title="현재 카테고리 정보">
+    <button id="btn-category-info" class="btn-category-info" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="category-info-popover" data-i18n-title="header.category_info" title="현재 카테고리 정보">
         <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+        <span class="sr-only" data-i18n="header.category_info">현재 카테고리 정보</span>
     </button>
 
     <!-- 페이지 타이틀/건수: 사이드바 active 항목과 중복돼 화면에는 숨기지만, 다른 뷰(그리드/컬렉션/스마트추천/검색결과)에서
          JS가 검색결과 건수·컬렉션명 등을 이 위치에 계속 채워 넣으므로 DOM 자체는 유지 -->
     <h2 class="library-title" style="display: none;">
-        <span class="library-title-main"><i class="fa-solid fa-book-open" style="color: var(--app-accent); margin-right: 0.5rem;"></i> <span id="current-category-indicator" class="current-category-indicator-title" aria-live="polite">도서 보관함</span></span>
-        <i id="header-category-scan-spinner" class="fa-solid fa-circle-notch fa-spin" style="color:var(--app-accent); margin-left:0.6rem; font-size:0.95rem;" title="스캔 진행 중"></i>
+        <span class="library-title-main"><i aria-hidden="true" class="fa-solid fa-book-open" style="color: var(--app-accent); margin-right: 0.5rem;"></i> <span id="current-category-indicator" class="current-category-indicator-title" aria-live="polite">도서 보관함</span></span>
+        <span id="header-category-scan-spinner" role="img" style="color:var(--app-accent); margin-left:0.6rem; font-size:0.95rem;" title="서재 스캔 진행 중" data-i18n-title="notify.scan.running.library_scan"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i></span>
         <span id="library-total-count" style="font-size: 0.9rem; color: var(--app-text-muted); margin-left: 0.8rem; font-weight: normal; white-space: nowrap;"></span>
     </h2>
 
@@ -36,17 +38,18 @@
             aria-label="검색 미리보기" aria-live="polite"></section>
     </div>
 
-    <div id="advanced-search-active" hidden aria-label="적용한 상세검색 조건"></div>
+    <!-- 적용한 상세검색 조건 칩. 이름(aria-label)과 칩 문구는 advanced_search.js가 화면 언어로 채운다. -->
+    <div id="advanced-search-active" role="group" hidden aria-label="적용한 상세검색 조건"></div>
     <div id="group-mode-toggle-group" class="library-toggle-group library-toggle-group--compact">
         <button class="btn-toggle active" id="btn-group-default" data-role="grouping-mode-toggle" data-group-mode="default" data-i18n="header.group_mode_default">기본</button>
         <button class="btn-toggle" id="btn-group-author" data-role="grouping-mode-toggle" data-group-mode="author" data-i18n="header.group_mode_author">작가별</button>
-        <button class="btn-toggle" id="btn-view-table" data-role="grouping-mode-toggle" data-group-mode="table" hidden title="관리자 표 보기">표</button>
+        <button class="btn-toggle" id="btn-view-table" data-role="grouping-mode-toggle" data-group-mode="table" hidden data-i18n="header.table_view" data-i18n-title="header.table_view_title" title="관리자 표 보기">표</button>
     </div>
 
     <button id="btn-toggle-library-types" data-role="library-type-collapse" class="btn-toggle library-type-collapse-toggle"
         type="button" aria-expanded="false" aria-controls="library-type-toggle-group"
         data-i18n-title="header.library_types_expand" title="미디어 종류 펼치기">
-        <span id="mobile-library-type-label" class="mobile-library-type-label">일반 도서</span>
+        <span id="mobile-library-type-label" class="mobile-library-type-label" data-i18n="header.general_books">일반 도서</span>
         <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
         <span data-i18n="header.library_types_expand" class="sr-only">미디어 종류 펼치기</span>
     </button>
@@ -68,23 +71,24 @@
         <button id="btn-open-filter" data-role="library-open-filter" class="btn-toggle"
             style="display: flex; align-items: center; gap: 0.3rem;"
             data-i18n-title="header.filter_title" title="장르/태그 필터 열기">
-            <i class="fa-solid fa-filter"></i> <span data-i18n="header.filter" class="sr-only">필터</span>
+            <i class="fa-solid fa-filter" aria-hidden="true"></i> <span data-i18n="header.filter" class="sr-only">필터</span>
         </button>
         <div class="scan-activity-wrap">
             <button id="btn-scan-activity" class="btn-scan-activity" type="button"
-                aria-label="스캔 활동" aria-expanded="false" aria-controls="scan-activity-popover"
-                title="스캔 활동">
+                aria-expanded="false" aria-controls="scan-activity-popover"
+                data-i18n-title="header.scan_activity" title="스캔 활동">
                 <i class="fa-solid fa-wave-square" aria-hidden="true"></i>
+                <span class="sr-only" data-i18n="header.scan_activity">스캔 활동</span>
                 <span id="scan-activity-indicator" class="scan-activity-indicator" aria-hidden="true"></span>
             </button>
             <section id="scan-activity-popover" class="scan-activity-popover" hidden aria-live="polite">
                 <header class="scan-activity-header">
                     <div>
-                        <strong>스캔 활동</strong>
+                        <strong data-i18n="header.scan_activity">스캔 활동</strong>
                         <span id="scan-activity-summary">대기 중</span>
                     </div>
-                    <button id="btn-clear-scan-activity" class="scan-activity-text-button" type="button" title="완료 항목만 이 브라우저에서 숨깁니다. 서버 이력은 삭제하지 않습니다.">완료 숨기기</button>
-                    <button id="btn-close-scan-activity" type="button" aria-label="닫기" title="닫기">
+                    <button id="btn-clear-scan-activity" class="scan-activity-text-button" type="button" title="완료 항목만 이 브라우저에서 숨깁니다. 서버 이력은 삭제하지 않습니다." data-i18n-title="notify.activity_hide_done_title" data-i18n="notify.activity_hide_done">완료 숨기기</button>
+                    <button id="btn-close-scan-activity" type="button" aria-label="닫기" title="닫기" data-i18n-title="common.close">
                         <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                     </button>
                 </header>
@@ -98,33 +102,35 @@
                 <div id="scan-activity-list" class="scan-activity-list">
                     <div class="scan-activity-empty">
                         <i class="fa-regular fa-circle-check" aria-hidden="true"></i>
-                        <span>진행 중인 스캔이 없습니다.</span>
+                        <span data-i18n="notify.activity_empty_all">표시할 스캔 활동이 없습니다.</span>
                     </div>
                 </div>
                 <section id="scan-activity-upcoming" class="scan-activity-upcoming" hidden></section>
                 </div>
-                <footer class="scan-activity-footer"><button type="button" id="btn-scan-activity-settings">예약·대기열 보기 <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button></footer>
+                <footer class="scan-activity-footer"><button type="button" id="btn-scan-activity-settings"><span data-i18n="notify.activity_schedule_link">예약·대기열 보기</span> <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button></footer>
             </section>
         </div>
         <button id="btn-lib-sort" data-role="library-sort-toggle" class="btn-toggle"
             style="display: none; align-items: center; gap: 0.3rem;"
             data-i18n-title="header.sort_title" title="정렬 조건 변경">
-            <i class="fa-solid fa-sort-alpha-down"></i> <span data-i18n="header.sort_asc" class="sr-only">가나다 오름차순</span>
+            <i class="fa-solid fa-sort-alpha-down" aria-hidden="true"></i> <span data-i18n="header.sort_asc" class="sr-only">가나다 오름차순</span>
         </button>
     </div>
         <!-- 환경설정/계정은 오른쪽 액션과 같은 묶음에 둬서 중간 폭에서도 단독 줄바꿈되지 않게 한다. -->
         <div class="library-controls-persistent">
             <!-- 계정: 사이드바 하단의 사용자 프로필/로그아웃을 상단 아이콘 + 팝오버로 이동 -->
             <div class="account-menu-wrap">
+                <!-- 이름은 숨긴 '계정 메뉴' 글자와 화면에 보이는 표시 이름을 합친 것이다(보이는 글자가 이름에 들어간다). -->
                 <button id="btn-account-menu" class="btn-header-icon account-menu-trigger" type="button"
-                    aria-label="계정 메뉴" aria-expanded="false" aria-controls="account-menu-popover" title="계정">
-                    <span class="user-avatar user-avatar--header" data-role="account-avatar" data-avatar="oasis" aria-hidden="true"><i class="fa-solid fa-book-open"></i></span>
+                    aria-expanded="false" aria-controls="account-menu-popover" data-i18n-title="header.account" title="계정">
+                    <span class="sr-only" data-i18n="header.account_menu">계정 메뉴</span>
+                    <span class="user-avatar user-avatar--header" data-role="account-avatar" data-avatar="oasis" aria-hidden="true"><i aria-hidden="true" class="fa-solid fa-book-open"></i></span>
                     <span id="account-display-name" class="account-menu-trigger-name">-</span>
                     <i class="fa-solid fa-chevron-down account-menu-trigger-chevron" aria-hidden="true"></i>
                 </button>
                 <section id="account-menu-popover" class="account-menu-popover" hidden aria-live="polite">
                     <div class="account-menu-user">
-                        <span class="user-avatar user-avatar--menu" data-role="account-avatar" data-avatar="oasis" aria-hidden="true"><i class="fa-solid fa-book-open"></i></span>
+                        <span class="user-avatar user-avatar--menu" data-role="account-avatar" data-avatar="oasis" aria-hidden="true"><i aria-hidden="true" class="fa-solid fa-book-open"></i></span>
                         <span class="account-menu-user-copy">
                             <strong id="account-popover-display-name">-</strong>
                             <small id="session-username-display">-</small>
@@ -132,7 +138,7 @@
                     </div>
                     <button type="button" class="account-menu-profile" data-role="account-menu-profile">
                         <i class="fa-solid fa-chart-simple" aria-hidden="true"></i>
-                        <span>내 프로필</span>
+                        <span data-i18n="header.my_profile">내 프로필</span>
                     </button>
                     <button type="button" class="account-menu-settings" data-role="account-menu-settings">
                         <i class="fa-solid fa-gear" aria-hidden="true"></i>
@@ -141,19 +147,19 @@
                 <!-- KOReader 진행 동기화(kosync): 동기화 비밀번호 설정 - static/js/kosync_settings.js -->
                 <button type="button" id="btn-kosync-settings" class="account-menu-item" aria-expanded="false" aria-controls="kosync-settings-panel">
                     <i class="fa-solid fa-book-open-reader" aria-hidden="true"></i>
-                    <span>KOReader 동기화</span>
-                    <span id="kosync-status-badge" class="kosync-status-badge" hidden>켜짐</span>
+                    <span data-i18n="header.kosync_title">KOReader 동기화</span>
+                    <span id="kosync-status-badge" class="kosync-status-badge" data-i18n="header.kosync_on" hidden>켜짐</span>
                 </button>
                 <div id="kosync-settings-panel" class="kosync-settings" hidden>
-                    <div class="kosync-row"><span>서버</span><code id="kosync-server-url">-</code></div>
-                    <div class="kosync-row"><span>사용자명</span><code id="kosync-username">-</code></div>
-                    <input type="password" id="kosync-password" class="kosync-input" placeholder="동기화 비밀번호 (4자 이상)" autocomplete="new-password">
+                    <div class="kosync-row"><span data-i18n="header.kosync_server">서버</span><code id="kosync-server-url" translate="no">-</code></div>
+                    <div class="kosync-row"><span data-i18n="header.kosync_username">사용자명</span><code id="kosync-username" translate="no">-</code></div>
+                    <input type="password" id="kosync-password" class="kosync-input" placeholder="동기화 비밀번호 (4자 이상)" data-i18n-placeholder="header.kosync_password_placeholder" aria-label="동기화 비밀번호" aria-describedby="kosync-hint" autocomplete="new-password">
                     <div class="kosync-actions">
                         <button type="button" id="btn-kosync-save" class="kosync-btn kosync-btn-primary">저장</button>
-                        <button type="button" id="btn-kosync-clear" class="kosync-btn" hidden>해제</button>
+                        <button type="button" id="btn-kosync-clear" class="kosync-btn" data-i18n="header.kosync_clear" hidden>해제</button>
                     </div>
                     <p id="kosync-message" class="kosync-message" aria-live="polite"></p>
-                    <p class="kosync-hint">KOReader → 진행 상황 동기화 → 사용자 지정 동기화 서버에 위 서버 주소, 로그인에 사용자명과 이 비밀번호를 넣으세요. BookOasis 로그인 비밀번호와 따로 정합니다. OPDS로 내려받은 책이 동기화됩니다.</p>
+                    <p id="kosync-hint" class="kosync-hint" data-i18n="header.kosync_hint">KOReader → 진행 상황 동기화 → 사용자 지정 동기화 서버에 위 서버 주소, 로그인에 사용자명과 이 비밀번호를 넣으세요. BookOasis 로그인 비밀번호와 따로 정합니다. OPDS로 내려받은 책이 동기화됩니다.</p>
                 </div>
                     <a href="/logout" data-i18n-title="sidebar.logout_title" title="로그아웃" class="account-menu-logout">
                         <i class="fa-solid fa-power-off" aria-hidden="true"></i>

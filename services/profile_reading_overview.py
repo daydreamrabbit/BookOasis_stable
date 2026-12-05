@@ -26,6 +26,7 @@ def get_profile_reading_overview(user_id, include_adult=False, content_rating_ma
     # Read shared settings before holding a book connection (also works with pool size 1).
     keywords = ContentRatingService.get_adult_keywords()
     for db_type in ['general'] + (['adult'] if include_adult else []):
+        excluded = excluded_terms(db_type)['genre']
         with database.connection(db_type) as conn:
             cursor = conn.cursor()
             cursor.execute('''SELECT b.id,b.library_id,b.title,b.series_name,b.series_alias,b.author,
@@ -61,7 +62,6 @@ def get_profile_reading_overview(user_id, include_adult=False, content_rating_ma
                     GROUP BY b.library_id,COALESCE(NULLIF(b.series_name,''),b.title),{directory}''', params)
                 for item in cursor.fetchall():
                     summaries[(item['library_id'], item['series_key'], item['folder'])] = dict(item)
-            excluded = excluded_terms(conn, db_type)['genre']
             seen = set()
             for row in rows:
                 if row['id'] in seen:

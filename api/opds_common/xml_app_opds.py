@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """타치요미 / 미혼 등 비표준 앱 OPDS 전용 XML 빌더 모듈"""
 
-import mimetypes
-from datetime import datetime
+from datetime import datetime, timezone
 from api.opds_common.xml import (
+    catalog_content_type,
+    cover_links,
     escape_xml,
+    entry_description,
     get_external_base_url,
     build_external_request_url,
 )
@@ -14,7 +16,7 @@ def build_app_opds_xml(request, title: str, entries: list, start_path: str, sear
     """타치요미/미혼 전용 OPDS XML (실시간 이미지 스트리밍 open-book 링크 포함)"""
     base_url = get_external_base_url(request)
     current_url = build_external_request_url(request)
-    now = datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     lines = [
         '<?xml version="1.0" encoding="utf-8"?>',
@@ -22,14 +24,15 @@ def build_app_opds_xml(request, title: str, entries: list, start_path: str, sear
         f'  <id>{escape_xml(current_url)}</id>',
         f'  <title>{escape_xml(title)}</title>',
         f'  <updated>{now}</updated>',
-        f'  <link rel="self" href="{escape_xml(current_url)}" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>',
+        '  <author><name>BookOasis</name></author>',
+        f'  <link rel="self" href="{escape_xml(current_url)}" type="{catalog_content_type(request.path)}"/>',
         f'  <link rel="start" href="{escape_xml(base_url + start_path)}" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>',
         f'  <link rel="search" href="{escape_xml(base_url + search_path)}" type="application/opensearchdescription+xml" title="Search Books"/>',
         f'  <link rel="search" href="{escape_xml(base_url + search_path)}?q={{searchTerms}}" type="application/atom+xml" title="Search Books"/>',
     ]
     if next_link:
         lines.append(
-            f'  <link rel="next" href="{escape_xml(next_link)}" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>'
+            f'  <link rel="next" href="{escape_xml(next_link)}" type="{catalog_content_type(request.path)}"/>'
         )
 
     for entry in entries:
@@ -39,8 +42,7 @@ def build_app_opds_xml(request, title: str, entries: list, start_path: str, sear
             f'    <id>{escape_xml(entry["id"])}</id>',
             f'    <updated>{now}</updated>',
         ]
-        if entry.get('summary'):
-            lines.append(f'    <summary>{escape_xml(entry["summary"])}</summary>')
+        lines.extend(entry_description(entry))
         if entry.get('format_term'):
             lines.append(
                 f'    <category term="{escape_xml(entry["format_term"])}" '
@@ -51,19 +53,9 @@ def build_app_opds_xml(request, title: str, entries: list, start_path: str, sear
         if entry['type'] == 'navigation':
             lines.append(
                 f'    <link rel="subsection" href="{escape_xml(href)}" '
-                f'type="application/atom+xml;profile=opds-catalog;kind=navigation"/>'
+                f'type="{catalog_content_type(entry["href"])}"/>'
             )
-            cover_url = None
-            cover_mime = entry.get('cover_mime')
-            if entry.get('cover_url'):
-                cover_url = f"{base_url}{entry['cover_url']}"
-            elif entry.get('cover'):
-                cover_url = f"{base_url}/covers/{escape_xml(entry['cover'])}"
-                cover_mime = cover_mime or mimetypes.guess_type(entry['cover'])[0] or 'image/png'
-            if cover_url:
-                cover_mime = cover_mime or 'image/png'
-                lines.append(f'    <link rel="http://opds-spec.org/image" href="{escape_xml(cover_url)}" type="{escape_xml(cover_mime)}"/>')
-                lines.append(f'    <link rel="http://opds-spec.org/image/thumbnail" href="{escape_xml(cover_url)}" type="{escape_xml(cover_mime)}"/>')
+            lines.extend(cover_links(base_url, entry))
         elif entry['type'] == 'acquisition':
             # 타치요미 스트리밍용 open-book 링크 지원
             if entry.get('stream_href'):
@@ -76,17 +68,7 @@ def build_app_opds_xml(request, title: str, entries: list, start_path: str, sear
                 f'    <link rel="http://opds-spec.org/acquisition" '
                 f'href="{escape_xml(href)}" type="{escape_xml(entry["mime"])}"/>'
             )
-            cover_url = None
-            cover_mime = entry.get('cover_mime')
-            if entry.get('cover_url'):
-                cover_url = f"{base_url}{entry['cover_url']}"
-            elif entry.get('cover'):
-                cover_url = f"{base_url}/covers/{escape_xml(entry['cover'])}"
-                cover_mime = cover_mime or mimetypes.guess_type(entry['cover'])[0] or 'image/png'
-            if cover_url:
-                cover_mime = cover_mime or 'image/png'
-                lines.append(f'    <link rel="http://opds-spec.org/image" href="{escape_xml(cover_url)}" type="{escape_xml(cover_mime)}"/>')
-                lines.append(f'    <link rel="http://opds-spec.org/image/thumbnail" href="{escape_xml(cover_url)}" type="{escape_xml(cover_mime)}"/>')
+            lines.extend(cover_links(base_url, entry))
         lines.append('  </entry>')
 
     lines.append('</feed>')

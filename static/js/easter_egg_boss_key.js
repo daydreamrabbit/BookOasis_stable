@@ -6,10 +6,20 @@
     var overlay = null;
     var lastQTime = 0;
 
-    function isTypingTarget(target) {
-        if (!target) return false;
+    // 글을 쓰는 중에 누른 키인지. 플러그인 위젯처럼 Shadow DOM 안에 있는 입력칸에서 누른 키는
+    // document에서 event.target이 그림자 루트의 주인으로 보이므로, 실제로 키를 받은 요소
+    // (composedPath()의 첫 요소)를 본다. 모듈이 아니라서 utils/key_target.js와 같은 판단을 따로 둔다.
+    var EDITING_ROLES = ['textbox', 'searchbox', 'combobox', 'spinbutton'];
+
+    function isTypingEvent(e) {
+        if (e.isComposing || e.keyCode === 229) return true;
+        var path = typeof e.composedPath === 'function' ? e.composedPath() : null;
+        var target = path && path.length && path[0].nodeType === 1 ? path[0] : e.target;
+        if (!target || target.nodeType !== 1) return false;
         var tag = target.tagName;
-        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return true;
+        var role = (target.getAttribute('role') || '').trim().toLowerCase();
+        return EDITING_ROLES.indexOf(role) !== -1;
     }
 
     function showOverlay() {
@@ -50,7 +60,7 @@
             return;
         }
 
-        if (isTypingTarget(e.target)) return;
+        if (isTypingEvent(e)) return;
 
         if (e.key === 'q' || e.key === 'Q') {
             var now = Date.now();

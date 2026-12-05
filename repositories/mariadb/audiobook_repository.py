@@ -200,66 +200,32 @@ class AudiobookRepository:
         return dict(row) if row else None
 
     @staticmethod
-    def save_audiobook_progress(audiobook_id, user_id, current_track_id, current_time, total_pct, playback_rate, is_completed):
-        conn = database.get_connection('audiobook')
-        cursor = conn.cursor()
-        try:
-            cursor.execute("""
-                REPLACE INTO audiobook_progress (
-                    audiobook_id, user_id, current_track_id, `current_time`, total_progress_pct, playback_rate, is_completed, last_listened_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
-            """, (audiobook_id, user_id, current_track_id, current_time, total_pct, playback_rate, is_completed))
-            conn.commit()
-            return True
-        except Exception as e:
-            conn.rollback()
-            raise e
-        finally:
-            conn.close()
-
-    @staticmethod
-    def save_audiobook_track_progress(audiobook_id, user_id, track_id, current_time, progress_pct, is_completed):
-        conn = database.get_connection('audiobook')
-        cursor = conn.cursor()
-        try:
-            AudiobookRepository._ensure_track_progress_table(conn)
-            cursor.execute("""
-                REPLACE INTO audiobook_track_progress (
-                    audiobook_id, track_id, user_id, `current_time`, progress_pct, is_completed, updated_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
-            """, (audiobook_id, track_id, user_id, current_time, progress_pct, is_completed))
-            conn.commit()
-            return True
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-
-    @staticmethod
-    def mark_audiobook_tracks_completed(audiobook_id, user_id, tracks):
-        if not tracks:
-            return 0
-        conn = database.get_connection('audiobook')
-        cursor = conn.cursor()
-        try:
-            AudiobookRepository._ensure_track_progress_table(conn)
-            values = [
-                (audiobook_id, int(track['id']), user_id, float(track.get('duration') or 0.0), 100.0, 1)
-                for track in tracks
-            ]
-            cursor.executemany("""
-                REPLACE INTO audiobook_track_progress (
-                    audiobook_id, track_id, user_id, `current_time`, progress_pct, is_completed, updated_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
-            """, values)
-            conn.commit()
-            return len(values)
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+    def save_audiobook_progress(audiobook_id, user_id, current_track_id, current_time,
+                            total_pct, playback_rate, is_completed, *, track_progress=()):
+        """Commit the title and its changed playback parts together."""
+        with database.connection('audiobook') as conn:
+            try:
+                if track_progress:
+                    AudiobookRepository._ensure_track_progress_table(conn)
+                cursor = conn.cursor()
+                cursor.execute("""
+                    REPLACE INTO audiobook_progress (
+                        audiobook_id, user_id, current_track_id, `current_time`, total_progress_pct,
+                        playback_rate, is_completed, last_listened_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+                """, (audiobook_id, user_id, current_track_id, current_time, total_pct, playback_rate, is_completed))
+                if track_progress:
+                    cursor.executemany("""
+                        REPLACE INTO audiobook_track_progress (
+                            audiobook_id, track_id, user_id, `current_time`, progress_pct, is_completed, updated_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+                    """, [(audiobook_id, part_id, user_id, seconds, percent, completed)
+                          for part_id, seconds, percent, completed in track_progress])
+                conn.commit()
+                return True
+            except Exception:
+                conn.rollback()
+                raise
 
     @staticmethod
     def get_folder_paths(library_id=None):
@@ -426,7 +392,7 @@ class AudiobookRepository:
                     existing['track_number'] != int(t['track_number']) or
                     existing['track_code'] != str(t['track_code'] or '') or
                     existing['filename'] != str(t['filename'] or '') or
-                    int(float(existing['file_mtime'] or 0.0)) != int(float(t['file_mtime'] or 0.0)) or
+                    (has_file_mtime_col and existing['file_mtime'] != float(t['file_mtime'] or 0.0)) or
                     existing['file_size'] != int(t['file_size'] or 0) or
                     abs(existing['duration'] - float(t['duration'] or 0.0)) > 0.0001 or
                     existing['format'] != str(t['format'] or '')
@@ -650,19 +616,22 @@ class AudiobookRepository:
 
     @staticmethod
     def get_track_signatures(library_id):
-        """스캐너용: 카테고리의 (숨기지 않은) 책마다 트랙 {(책 폴더 기준 상대 경로, 크기)} - 폴더 안 변경 감지에 쓴다."""
+        """폴더별 {(트랙 상대 경로, 크기): 저장된 수정 시각}을 반환한다."""
         conn = database.get_connection('audiobook')
         cursor = conn.cursor()
         try:
+            timestamp = 't.file_mtime' if AudiobookRepository._has_file_mtime_column(cursor) else 'NULL'
             cursor.execute(
-                "SELECT a.folder_path, t.file_path, COALESCE(t.file_size, 0) AS file_size FROM audiobook_tracks t "
+                "SELECT a.folder_path, t.file_path, COALESCE(t.file_size, 0) AS file_size, "
+                f"{timestamp} AS file_mtime FROM audiobook_tracks t "
                 "JOIN audiobooks a ON a.id = t.audiobook_id WHERE a.library_id = %s AND COALESCE(a.is_deleted, 0) = 0",
                 (library_id,))
             sigs = {}
             for r in cursor.fetchall():
                 folder = os.path.normpath(str(r['folder_path']))
                 rel = os.path.relpath(os.path.normpath(str(r['file_path'])), folder)
-                sigs.setdefault(folder, set()).add((rel, int(r['file_size'] or 0)))
+                mtime = float(r['file_mtime']) if r['file_mtime'] else None
+                sigs.setdefault(folder, {})[(rel, int(r['file_size'] or 0))] = mtime
             return sigs
         finally:
             conn.close()

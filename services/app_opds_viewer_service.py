@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 """Service layer for App OPDS viewer compatibility endpoints."""
 
+import logging
 import mimetypes
 import os
 
-import database
 from services.stream_service import StreamService
 
 
-def get_stream_page(db_type: str, book_id: int, page_idx: int, user_id: int = 1, role=None):
+def get_stream_page(db_type: str, book_id: int, page_idx: int, *, user_id: int, role=None):
     file_path, file_format = StreamService.get_book_file_info(db_type, book_id, user_id=user_id, role=role)
     if not file_path:
         return {'status': 'book_not_found'}
@@ -18,23 +18,26 @@ def get_stream_page(db_type: str, book_id: int, page_idx: int, user_id: int = 1,
         return {'status': 'extract_failed'}
 
     img_data, mime_type = result
+    return {'status': 'ok', 'img_data': img_data, 'mime_type': mime_type,
+            'file_path': file_path, 'file_format': file_format}
 
+
+def record_stream_page(db_type, book_id, page_idx, page, *, user_id):
+    """Record a delivered page using the same file that was authorized and extracted."""
     try:
         total_pages = StreamService.get_total_pages_for_book(
             db_type,
             book_id,
-            file_path=file_path,
-            file_format=file_format,
+            file_path=page['file_path'],
+            file_format=page['file_format'],
         )
         if total_pages > 0:
             StreamService.record_progress(db_type, book_id, page_idx, total_pages, user_id=user_id)
-    except Exception as e:
-        print(f"[App-OPDS Progress Recorder] Fail: {e}")
-
-    return {'status': 'ok', 'img_data': img_data, 'mime_type': mime_type}
+    except Exception as error:
+        logging.getLogger(__name__).warning("Reader progress unavailable (%s)", type(error).__name__)
 
 
-def get_txt_content(db_type: str, book_id, user_id: int = 1, role=None):
+def get_txt_content(db_type: str, book_id, *, user_id: int, role=None):
     file_path = StreamService.get_file_path(db_type, book_id, user_id=user_id, role=role)
     if not file_path:
         return {'status': 'book_not_found'}
@@ -48,7 +51,7 @@ def get_txt_content(db_type: str, book_id, user_id: int = 1, role=None):
     return {'status': 'ok', 'content': content}
 
 
-def get_pdf_source(db_type: str, book_id, user_id: int = 1, role=None):
+def get_pdf_source(db_type: str, book_id, *, user_id: int, role=None):
     file_path = StreamService.get_file_path(db_type, book_id, user_id=user_id, role=role)
     if not file_path:
         return {'status': 'book_not_found'}
@@ -70,40 +73,46 @@ def get_pdf_source(db_type: str, book_id, user_id: int = 1, role=None):
     return {'status': 'ok', 'file_path': file_path, 'mime': mime}
 
 
-def get_progress_state(db_type: str, book_id, user_id: int = 1):
+def get_progress_state(db_type: str, book_id, *, user_id: int):
     state = StreamService.get_progress_state(db_type, book_id, user_id=user_id)
     if not state:
         return {'status': 'book_not_found'}
     return {'status': 'ok', 'state': state}
 
 
-def save_progress(db_type: str, book_id, page_idx, total_pages, epub_session=None, user_id: int = 1):
+def save_progress(db_type: str, book_id, page_idx, total_pages, epub_session=None, *, user_id: int, flush_immediately=False):
     if total_pages is None:
         total_pages = 1
-    StreamService.record_progress(
+    return StreamService.record_progress(
         db_type,
         book_id,
         page_idx,
         total_pages,
         user_id=user_id,
         epub_session=epub_session,
+        flush_immediately=flush_immediately,
     )
 
 
-def mark_unread(db_type: str, book_id, user_id: int = 1):
+def mark_unread(db_type: str, book_id, *, user_id: int):
     from services.reading_progress_service import ReadingProgressService
     ReadingProgressService.mark_unread(db_type, book_id, user_id=user_id)
 
 
-def preload_next_book(db_type: str, book_id, user_id: int = 1):
+def preload_next_book(db_type: str, book_id, account):
+    from repositories.opds_visibility import book_file
+    from services.content_rating_service import ContentRatingService, get_user_content_rating_max
     from services.book_service import BookService
     from utils.cache_helper import start_background_copy
 
-    next_book = BookService.get_next_book(db_type, book_id, user_id=user_id)
+    next_book = BookService.get_next_book(db_type, book_id, user_id=account['id'])
     if not next_book or not next_book.get('file_path'):
         return {'status': 'no_next'}
 
-    next_file_path = next_book['file_path']
+    visible = book_file(db_type, next_book['id'], account['id'])
+    if not visible or not ContentRatingService.can_view_book(db_type, next_book['id'], get_user_content_rating_max(account)):
+        return {'status': 'no_next'}
+    next_file_path = visible['file_path']
     if os.path.exists(next_file_path):
         start_background_copy(next_file_path)
         print(f"[App-OPDS Viewer-Preload] Preloading next book successfully: {next_book['title']}")

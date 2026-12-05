@@ -16,46 +16,55 @@ ALLOWED_BRUSH_TYPES = {"round", "soft", "square"}
 ALLOWED_SHAPES = {"freehand", "line", "rect", "ellipse"}
 
 
+class DrawingInputError(ValueError):
+    def __init__(self, field):
+        self.key = f'api.drawings.{field}'
+        super().__init__(self.key)
+
+
 def _number(value, minimum=0.0, maximum=1.0):
-    value = float(value)
-    if value != value or value < minimum or value > maximum:
-        raise ValueError("그림 좌표가 올바르지 않습니다.")
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise DrawingInputError('invalid_point') from error
+    if not minimum <= value <= maximum:
+        raise DrawingInputError('invalid_point')
     return value
 
 
 def _validate_strokes(strokes):
     if not isinstance(strokes, list) or len(strokes) > MAX_STROKES:
-        raise ValueError("그림 데이터가 너무 큽니다.")
+        raise DrawingInputError('size_limit')
 
     normalized = []
     for stroke in strokes:
         if not isinstance(stroke, dict):
-            raise ValueError("그림 데이터 형식이 올바르지 않습니다.")
+            raise DrawingInputError('invalid_stroke')
         pen_type = str(stroke.get("pen_type") or "pen").strip().lower()
         brush_type = str(stroke.get("brush_type") or "round").strip().lower()
         shape = str(stroke.get("shape") or "freehand").strip().lower()
         if pen_type not in ALLOWED_PEN_TYPES or brush_type not in ALLOWED_BRUSH_TYPES or shape not in ALLOWED_SHAPES:
-            raise ValueError("지원하지 않는 그림 도구입니다.")
+            raise DrawingInputError('invalid_tool')
 
         color = str(stroke.get("color") or "#000000").strip()
         if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
-            raise ValueError("색상 값이 올바르지 않습니다.")
+            raise DrawingInputError('invalid_color')
 
         try:
             size = float(stroke.get("size", 6))
-        except (TypeError, ValueError):
-            raise ValueError("브러시 크기가 올바르지 않습니다.")
-        if size < 1 or size > 128:
-            raise ValueError("브러시 크기가 올바르지 않습니다.")
+        except (TypeError, ValueError, OverflowError) as error:
+            raise DrawingInputError('invalid_brush_size') from error
+        if not 1 <= size <= 128:
+            raise DrawingInputError('invalid_brush_size')
         eraser = bool(stroke.get("eraser", False))
 
         points = stroke.get("points")
         if not isinstance(points, list) or not points or len(points) > MAX_POINTS_PER_STROKE:
-            raise ValueError("그림 선 데이터가 올바르지 않습니다.")
+            raise DrawingInputError('invalid_stroke')
         normalized_points = []
         for point in points:
             if not isinstance(point, (list, tuple)) or len(point) < 2 or len(point) > 3:
-                raise ValueError("그림 좌표가 올바르지 않습니다.")
+                raise DrawingInputError('invalid_point')
             pressure = _number(point[2], 0.0, 1.0) if len(point) == 3 else 0.5
             normalized_points.append([_number(point[0]), _number(point[1]), pressure])
 
@@ -71,7 +80,7 @@ def _validate_strokes(strokes):
 
     encoded = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
     if len(encoded) > MAX_STROKES_JSON_LEN:
-        raise ValueError("그림 데이터가 너무 큽니다.")
+        raise DrawingInputError('size_limit')
     return normalized, encoded
 
 
@@ -96,7 +105,7 @@ class ImageDrawingService:
     def save_page_drawing(db_type, book_id, user_id, page_key, strokes):
         page_key = str(page_key or "").strip()
         if len(page_key) > MAX_PAGE_KEY_LEN or not PAGE_KEY_RE.fullmatch(page_key):
-            raise ValueError("페이지 식별자가 올바르지 않습니다.")
+            raise DrawingInputError('invalid_page_key')
         normalized, encoded = _validate_strokes(strokes)
         if normalized:
             ImageDrawingRepository.save_page_drawing(db_type, int(book_id), int(user_id), page_key, encoded)
@@ -108,5 +117,5 @@ class ImageDrawingService:
     def delete_page_drawing(db_type, book_id, user_id, page_key):
         page_key = str(page_key or "").strip()
         if len(page_key) > MAX_PAGE_KEY_LEN or not PAGE_KEY_RE.fullmatch(page_key):
-            raise ValueError("페이지 식별자가 올바르지 않습니다.")
+            raise DrawingInputError('invalid_page_key')
         return ImageDrawingRepository.delete_page_drawing(db_type, int(book_id), int(user_id), page_key)

@@ -15,7 +15,50 @@
        .settings-tab-content [style*="overflow"], .library-modal [style*="overflow"])::-webkit-scrollbar-thumb { background: var(--app-text-muted); border-radius: 8px; }
 :where(.settings-table-wrapper, .library-modal-content, .advanced-search-panel,
        .settings-tab-content [style*="overflow"], .library-modal [style*="overflow"])::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
-:where(.settings-tab-content, .library-modal) :where(button,select):focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+/* 키보드 포커스 표시. 마우스 클릭에는 나타나지 않고(:focus-visible) 테마의 포커스 색(--app-focus-ring, 기본은 강조색)을 쓴다.
+   :where()라 명시도가 0이어서 자체 포커스 표시를 가진 컴포넌트 규칙이 그대로 우선한다. */
+:where(a[href], button, select, summary,
+       input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="button"], [type="submit"], [type="reset"]),
+       [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="option"]):focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: 2px;
+}
+/* 대화상자의 선택 상자와 체크박스는 .library-form-group 규칙이 outline을 지우므로 따로 되살린다. */
+.library-modal :is(select, input:is([type="checkbox"], [type="radio"], [type="range"])):focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: 2px;
+}
+/* 사이드바 항목은 스크롤 영역 가장자리에서 잘리지 않게 안쪽에 그린다. */
+.sidebar-menu .menu-item:focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: -2px;
+}
+/* 설정 탭의 입력란. 글·숫자 칸은 위 규칙에 없고, 선택 상자·체크박스·슬라이더는 .library-form-group 규칙(style.css)이
+   outline을 지워서, 초점 표시가 40% 그림자나 1px 테두리 색뿐이었다(글·숫자·선택 칸은 템플릿 인라인 outline:none도 있었다).
+   그림자를 지우는 e-paper에서는 아무 표시가 없었다. 테두리 바깥에 테마의 포커스 색 2px 선을 그린다.
+   아래 e-paper 규칙과 구체성이 같아서, 이 규칙을 앞에 두어 e-paper는 3px 선을 쓰게 한다. */
+.settings-tab-content :is(input:not([type="hidden"]), select, textarea):focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: 2px;
+}
+/* e-paper 테마는 그림자와 테두리 색 변화가 없어 입력란의 포커스가 보이지 않으므로 모든 컨트롤에 굵은 테두리를 준다. */
+[data-app-theme="epaper"] :is(a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="tab"]):focus-visible {
+    outline: 3px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: 2px;
+}
+[data-app-theme="epaper"] .sidebar-menu .menu-item:focus-visible { outline-offset: -3px; }
+/* 오디오북 플레이어(전체 화면·미니바)는 테마와 상관없이 어두운 화면이다(전체 화면 #090d16, 미니바는 86% 불투명한 남색).
+   밝은 테마의 포커스 색은 밝은 바탕에 맞춘 색이라 그 위에서 묻힌다(e-paper 검정 1.08:1, light·sepia의 미니바 2.4~2.7:1).
+   플레이어 안에서는 굵기는 테마 그대로(e-paper 3px) 두고 흰 선으로 그린다. 어두운 테마의 포커스 색은 이미 3:1 이상이다. */
+:is([data-app-theme="light"], [data-app-theme="sepia"], [data-app-theme="epaper"]) :is(#audio-player-modal, #audio-player-mini-bar) :is(a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="tab"]):focus-visible {
+    outline-color: #ffffff;
+}
+/* light·sepia·e-paper는 label·p·h1~h5 글자색을 !important로 정해 플레이어 안까지 덮는다. 그러면 어두운 플레이어에서
+   작품 제목·저자 줄·'트랙 / 목차' 제목이 바탕과 거의 같은 색(1.1~2.8:1)이 된다. 플레이어 안에서는 요소가 적어 둔
+   자기 색(--player-ink)을, 없으면 물려받은 색을 쓴다(뷰어의 같은 처리는 tab_media_library_viewer.css에 있다). */
+:is([data-app-theme="light"], [data-app-theme="sepia"], [data-app-theme="epaper"]) :is(#audio-player-modal, #audio-player-mini-bar) :is(label, p, h1, h2, h3, h4, h5) {
+    color: var(--player-ink, currentColor) !important;
+}
 #settings-tab-reports .report-selectors {
     flex-wrap: wrap;
     flex: 0 1 460px;
@@ -41,4 +84,60 @@
     background: var(--app-bg-card);
     color: var(--app-text-secondary);
     border-bottom: 1px solid var(--app-border);
+}
+/* 작품 카드의 포커스 표시. 줄과 그리드의 첫 카드는 스크롤 영역 가장자리에 붙어 있어 바깥쪽 테두리의 왼쪽이 잘린다.
+   그래서 카드 테두리 바로 안쪽에 그리고, 표지 그림이 outline을 덮으므로 같은 자리에 ::after로 한 번 더 그린다. */
+.book-card[role="link"]:focus-visible { outline-offset: -3px; }
+.book-card[role="link"]:focus-visible::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 8;
+    border: 2px solid var(--app-focus-ring, var(--app-accent));
+    border-radius: inherit;
+    pointer-events: none;
+}
+[data-app-theme="epaper"] .book-card[role="link"]:focus-visible { outline-offset: -4px; }
+[data-app-theme="epaper"] .book-card[role="link"]:focus-visible::after { border-width: 3px; }
+/* 작품 카드를 키보드로 쓸 때: 카드나 카드 안 버튼에 포커스가 오면, 마우스를 올려야 보이던 즐겨찾기·선택·이어 읽기 버튼을 보여 준다.
+   :focus-visible이라 마우스로 카드를 누른 뒤에는 나타나지 않는다. */
+.book-card:is(:focus-visible, :has(:focus-visible)) :is(.btn-card-fav-toggle, .book-card-select-toggle),
+:is(.btn-card-fav-toggle, .btn-resume-series):focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+}
+.book-card:is(:focus-visible, :has(:focus-visible)) .btn-resume-series {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+    pointer-events: auto;
+}
+/* 메뉴가 화면보다 길면(작은 화면, 플러그인 항목이 많을 때) 화면 안에서 스크롤한다.
+   높이에는 메뉴의 위아래 여백과 테두리가 더해지므로 그만큼 더 뺀다. */
+.context-menu {
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+}
+/* 키보드로 고른 메뉴 항목. 메뉴가 스크롤 영역이라 바깥쪽 테두리는 잘리므로 안쪽에 그린다. */
+.context-menu-item:focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: -2px;
+    background: color-mix(in srgb, var(--app-accent) 20%, transparent);
+    color: var(--app-text-primary);
+}
+[data-app-theme="epaper"] .context-menu-item:focus-visible {
+    outline-width: 3px;
+    outline-offset: -3px;
+}
+/* 항목 아래 작은 설명 줄(대상 범위, 이어지는 작업). 이름에는 들어가지 않고 aria-describedby로 읽힌다.
+   너비를 묶어 두어 설명 때문에 메뉴가 넓어지지 않게 한다. */
+.context-menu-item-desc {
+    grid-column: 2;
+    max-width: 17rem;
+    margin-top: 2px;
+    color: var(--app-text-muted);
+    font-size: 0.75rem;
+    line-height: 1.35;
 }

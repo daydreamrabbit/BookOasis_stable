@@ -17,13 +17,22 @@ MAX_ANCHOR_CHARS = 200
 MAX_INT = 2_000_000_000
 
 
+class TTSProgressInputError(ValueError):
+    def __init__(self, field):
+        super().__init__(f'Invalid listening position field: {field}')
+        self.field = field
+
+
 def _non_negative_int(value, name):
+    text = str(value).strip()
+    if not text.isdecimal():
+        raise TTSProgressInputError(name)
     try:
-        number = int(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name} must be an integer")
-    if number < 0 or number > MAX_INT:
-        raise ValueError(f"{name} out of range")
+        number = int(text)
+    except ValueError as exc:
+        raise TTSProgressInputError(name) from exc
+    if number > MAX_INT:
+        raise TTSProgressInputError(name)
     return number
 
 
@@ -45,10 +54,12 @@ class TTSProgressService:
         """요청 본문을 검증해 (kind, position, settings)로 정규화. 잘못된 값은 ValueError."""
         kind = payload.get('kind')
         if kind not in ('listen', 'read'):
-            raise ValueError("kind must be 'listen' or 'read'")
-        anchor = payload.get('anchor') or ''
+            raise TTSProgressInputError('kind')
+        anchor = payload.get('anchor', '')
+        if anchor is None:
+            anchor = ''
         if not isinstance(anchor, str):
-            raise ValueError("anchor must be a string")
+            raise TTSProgressInputError('anchor')
         position = {
             'chapter': _non_negative_int(payload.get('chapter_idx', 0), 'chapter_idx'),
             'offset': _non_negative_int(payload.get('char_offset', 0), 'char_offset'),
@@ -59,24 +70,26 @@ class TTSProgressService:
         if kind == 'listen':
             voice = payload.get('voice')
             if voice is not None:
-                if voice not in VOICES:
-                    raise ValueError("invalid voice")
+                if not isinstance(voice, str) or voice not in VOICES:
+                    raise TTSProgressInputError('voice')
                 settings['voice'] = voice
             steps = payload.get('steps')
             if steps is not None:
                 steps = _non_negative_int(steps, 'steps')
                 if steps not in STEPS:
-                    raise ValueError("invalid steps")
+                    raise TTSProgressInputError('steps')
                 # Older clients may still send the removed Fast preset.
                 settings['steps'] = 4 if steps == 2 else steps
             speed = payload.get('speed')
             if speed is not None:
+                if isinstance(speed, bool):
+                    raise TTSProgressInputError('speed')
                 try:
                     speed = float(speed)
-                except (TypeError, ValueError):
-                    raise ValueError("speed must be a number")
+                except (OverflowError, TypeError, ValueError) as exc:
+                    raise TTSProgressInputError('speed') from exc
                 if not 0.5 <= speed <= 2.0:
-                    raise ValueError("speed out of range")
+                    raise TTSProgressInputError('speed')
                 settings['speed'] = speed
         return kind, position, settings
 

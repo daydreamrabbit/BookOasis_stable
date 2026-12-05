@@ -4,12 +4,23 @@ experimental_routes.py - 기존 뷰어 로직과 완전히 분리된 실험적 �
 여기 추가되는 화면들은 프로덕션 뷰어 코드를 전혀 건드리지 않고,
 기존 읽기 전용 API(/api/media/stream, /api/media/books/<id>/info)만 재사용한다.
 """
-from api.helpers.route_helpers import error_response
 import os
-from flask import Blueprint, render_template, request, jsonify, Response, redirect
+from flask import Blueprint, render_template, request, jsonify, redirect
+
 from api.auth import login_required
+from api.reader_requests import ReaderInput, integer
+from utils.http_errors import failure_response, request_rejection
 
 experimental_bp = Blueprint('experimental', __name__)
+
+
+@experimental_bp.after_request
+def _private_test_api(response):
+    if request.path.startswith('/experimental/pagedjs-test/api/'):
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+    return response
 
 
 @experimental_bp.route('/experimental/tts/player', methods=['GET'])
@@ -89,8 +100,8 @@ def pagedjs_test_files():
                     'label': subdir + ' / ' + f + f' ({size_mb}MB)',
                 })
         return jsonify({'success': True, 'files': entries})
-    except Exception as e:
-        return error_response(e)
+    except OSError as error:
+        return failure_response(error, 500, 'experimental_file_list_failed', 'api.err_internal')
 
 
 @experimental_bp.route('/experimental/pagedjs-test/api/meta', methods=['GET'])
@@ -102,12 +113,13 @@ def pagedjs_test_meta():
     filename = request.args.get('file', '')
     file_path = _resolve_test_epub_path(filename)
     if not file_path or not os.path.exists(file_path):
-        return jsonify({'success': False, 'error': '파일을 찾을 수 없습니다'}), 404
+        return request_rejection(404, 'experimental_file_not_found', 'api.err_file_not_found')
 
     from services.text_epub_content_service import TextEpubContentService
+
     meta, err = TextEpubContentService.get_epub_meta(file_path, None, 'pagedjs_test')
     if err:
-        return jsonify({'success': False, 'error': err}), 400
+        return request_rejection(400, 'experimental_epub_unreadable', 'api.err_reader_content_failed')
     return jsonify({'success': True, 'meta': meta})
 
 
@@ -116,15 +128,19 @@ def pagedjs_test_meta():
 def pagedjs_test_chapter():
     """선택한 테스트 EPUB의 챕터 1개 HTML 본문 조회."""
     filename = request.args.get('file', '')
-    chapter_idx = request.args.get('idx', '0')
     file_path = _resolve_test_epub_path(filename)
     if not file_path or not os.path.exists(file_path):
-        return jsonify({'success': False, 'error': '파일을 찾을 수 없습니다'}), 404
+        return request_rejection(404, 'experimental_file_not_found', 'api.err_file_not_found')
+    try:
+        chapter_idx = integer(request.args.get('idx', 0), minimum=0, key='api.err_epub_chapter_invalid')
+    except ReaderInput as error:
+        return request_rejection(error.status, 'epub_chapter_invalid', error.key)
 
     from services.text_epub_content_service import TextEpubContentService
+
     result, err = TextEpubContentService.get_epub_chapter(file_path, None, 'pagedjs_test', chapter_idx)
     if err:
-        return jsonify({'success': False, 'error': err}), 400
+        return request_rejection(400, 'experimental_epub_unreadable', 'api.err_reader_content_failed')
     return jsonify({'success': True, 'chapter': result})
 
 
@@ -141,12 +157,16 @@ def pagedjs_test_epub_image():
     resource_path = request.args.get('path', '')
     file_path = _resolve_test_epub_path(filename)
     if not file_path or not os.path.exists(file_path) or not resource_path:
-        return jsonify({'success': False, 'error': '이미지를 찾을 수 없습니다'}), 404
+        return request_rejection(404, 'epub_resource_not_found', 'api.err_epub_resource_not_found')
 
     from services.stream_service import StreamService
+
     data, mime, error = StreamService.extract_epub_resource(file_path, resource_path)
+    if error == 'Resource not found':
+        return request_rejection(404, 'epub_resource_not_found', 'api.err_epub_resource_not_found')
     if error:
-        return jsonify({'success': False, 'error': error}), 404 if error == 'Resource not found' else 500
+        return failure_response(RuntimeError(error), 500, 'experimental_epub_resource_failed',
+                                'api.err_reader_content_failed')
 
     from utils.safe_media import book_resource_response
     return book_resource_response(data, mime)

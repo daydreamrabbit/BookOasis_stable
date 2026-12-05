@@ -1,15 +1,20 @@
 // Support AniList image notation and standard Markdown images; never execute HTML.
+import {pt} from './profile_i18n.js';
+import {errorReference,stripErrorReference} from './app_state.js';
 const bioImageURL=/^\/api\/account\/profile\/bio-images\/\d+\/[a-f0-9]{64}$/;
 let bioEditorInitialized=false,bioEditorGeneration=0;
 const bioUploads=new Set();
 const bioRichPrefix='<!--bookoasis-bio-rich-->';
 const bioRichTags=new Set(['B','STRONG','I','EM','U','S','STRIKE','H2','A','BR','P','DIV','SPAN','CENTER','BLOCKQUOTE','PRE','CODE','OL','UL','LI']);
 const bioImageLoaders=new WeakMap();
+// 저장되는 소개 글에 들어가는 기본 이미지 설명. 저장 값은 언어와 상관없이 그대로 두고, 보여 줄 때만 화면 언어로 바꾼다.
+const BIO_IMAGE_ALT='소개 이미지';
+const bioImageAlt=alt=>{const value=String(alt||'').trim();return !value||value===BIO_IMAGE_ALT||value.toLowerCase()==='image'?pt('profile.bio_image_alt',BIO_IMAGE_ALT):value;};
 
 function createBioImage(url,alt,width=null){
   const img=document.createElement('img');
   // Do not set src while constructing detached fragments: it starts a request immediately.
-  img.dataset.bioSrc=url;img.alt=alt||'소개 이미지';img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer';
+  img.dataset.bioSrc=url;img.alt=bioImageAlt(alt);img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer';
   if(width!==null){img.style.width=width+'%';img.dataset.bioImageWidth=String(width);if(width<=25)img.className='profile-bio-badge-image';}
   return img;
 }
@@ -61,7 +66,7 @@ function safeBioRich(source){
     }
     if(node.tagName==='IFRAME'){
       const src=node.getAttribute('src')||'';if(!/^https:\/\/www\.youtube-nocookie\.com\/embed\/[\w-]{11}$/.test(src))return [];
-      const frame=document.createElement('iframe');frame.src=src;frame.title='YouTube 동영상';frame.loading='lazy';frame.referrerPolicy='no-referrer';frame.allowFullscreen=true;frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-presentation');return [frame];
+      const frame=document.createElement('iframe');frame.src=src;frame.title=pt('profile.bio_youtube_title','YouTube 동영상');frame.loading='lazy';frame.referrerPolicy='no-referrer';frame.allowFullscreen=true;frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-presentation');return [frame];
     }
     if(node.tagName==='VIDEO'){
       const src=safeBioImageURL(node.getAttribute('src')||'');if(!src||!new URL(src,location.origin).pathname.endsWith('.webm'))return [];
@@ -87,7 +92,7 @@ function serializeBioEditor(editor){
   const copy=node=>{
     if(node.nodeType===Node.ELEMENT_NODE&&node.tagName==='IMG'){
       const width=node.dataset.bioImageWidth,url=node.dataset.bioSrc||node.getAttribute('src');
-      return document.createTextNode(width?`img${width}%(${url})`:`![소개 이미지](${url})`);
+      return document.createTextNode(width?`img${width}%(${url})`:`![${BIO_IMAGE_ALT}](${url})`);
     }
     const clone=node.cloneNode(false);for(const child of node.childNodes)clone.append(copy(child));return clone;
   };
@@ -140,7 +145,7 @@ export function profileBioIsUploading(){return bioUploads.size>0;}
 export function previewProfileBio(){
   const input=document.getElementById('profile-bio-input'),editor=document.getElementById('profile-bio-editor');
   if(editor){editor.style.removeProperty('text-align');renderProfileBio(editor,input?.value);editor.dispatchEvent(new Event('biohydrate'));}
-  renderProfileBio(document.getElementById('profile-bio-preview'),input?.value,'소개 미리보기');
+  renderProfileBio(document.getElementById('profile-bio-preview'),input?.value,pt('profile.bio_preview_empty','소개 미리보기'));
 }
 
 export function initProfileBioEditor(){
@@ -151,7 +156,7 @@ export function initProfileBioEditor(){
   editor.addEventListener('biohydrate',()=>{lastHTML=editor.innerHTML;savedRange=null;});
   const changed=()=>{
     const source=serializeBioEditor(editor);
-    if(source.length>20000||new TextEncoder().encode(source).length>60000){stopBioImages(editor);editor.innerHTML=lastHTML;loadBioImages(editor);status('소개는 서식을 포함해 20,000자까지 입력할 수 있습니다.');return false;}
+    if(source.length>20000||new TextEncoder().encode(source).length>60000){stopBioImages(editor);editor.innerHTML=lastHTML;loadBioImages(editor);status(pt('profile.bio_too_long','소개는 서식을 포함해 20,000자까지 입력할 수 있습니다.'));return false;}
     input.value=source;lastHTML=editor.innerHTML;loadBioImages(editor);input.dispatchEvent(new Event('input',{bubbles:true}));return true;
   };
   const remember=()=>{
@@ -184,22 +189,23 @@ export function initProfileBioEditor(){
     const fragment=document.createDocumentFragment();fragment.append(...holder.childNodes);if(fragment.childNodes.length)insertNode(fragment);
   };
   async function insert(file){
-    if(!file?.type.startsWith('image/')||file.size>5*1024*1024){status('이미지는 파일당 5MB 이하로 선택해 주세요.');return;}
-    if(input.value.length+150>(input.maxLength>0?input.maxLength:20000)){status('소개에 이미지를 넣을 공간이 부족합니다. 소개 내용을 줄여 주세요.');return;}
+    if(!file?.type.startsWith('image/')||file.size>5*1024*1024){status(pt('profile.bio_image_too_large','이미지는 파일당 5MB 이하로 선택해 주세요.'));return;}
+    if(input.value.length+150>(input.maxLength>0?input.maxLength:20000)){status(pt('profile.bio_image_no_room','소개에 이미지를 넣을 공간이 부족합니다. 소개 내용을 줄여 주세요.'));return;}
     const generation=bioEditorGeneration,controller=new AbortController();bioUploads.add(controller);
-    const marker=document.createElement('span');marker.textContent='[이미지 업로드 중…]';marker.dataset.bioUpload=crypto.randomUUID();insertNode(marker);status('소개 이미지를 업로드하는 중…');
+    const marker=document.createElement('span');marker.textContent=`[${pt('profile.bio_image_uploading_marker','이미지 업로드 중…')}]`;marker.dataset.bioUpload=crypto.randomUUID();insertNode(marker);status(pt('profile.bio_image_uploading','소개 이미지를 업로드하는 중…'));
     try{
       const form=new FormData();form.append('image',file);
       const response=await fetch('/api/account/profile/bio-images',{method:'POST',body:form,signal:controller.signal});
-      if(!response.headers.get('content-type')?.includes('application/json'))throw Error('이미지 업로드 응답을 확인하지 못했습니다. 다시 붙여넣어 주세요.');
-      const data=await response.json();if(!response.ok||!data.success)throw Error(data.error||'이미지를 업로드하지 못했습니다.');
-      if(!bioImageURL.test(data.url))throw Error('이미지 주소가 올바르지 않습니다.');
+      if(!response.headers.get('content-type')?.includes('application/json'))throw Object.assign(Error(pt('profile.bio_image_unconfirmed','이미지 업로드 응답을 확인하지 못했습니다. 다시 붙여넣어 주세요.')),{reference:errorReference({error_id:response.status>=500?response.headers.get('X-Request-ID'):''})});
+      const data=await response.json();
+      if(!response.ok||!data.success){const reference=errorReference(data);throw Object.assign(Error(stripErrorReference(data.error,reference)||pt('profile.bio_image_failed','이미지를 업로드하지 못했습니다.')),{reference});}
+      if(!bioImageURL.test(data.url))throw Error(pt('profile.bio_image_invalid','이미지 주소가 올바르지 않습니다.'));
       if(generation!==bioEditorGeneration)return;
       if(!editor.contains(marker))return;
-      const part=document.createElement('span');renderProfileBio(part,`![소개 이미지](${data.url})`);marker.replaceWith(...part.childNodes);
-      changed();status('이미지가 삽입되었습니다. 저장을 누르면 소개에 반영됩니다.');
+      const part=document.createElement('span');renderProfileBio(part,`![${BIO_IMAGE_ALT}](${data.url})`);marker.replaceWith(...part.childNodes);
+      changed();status(pt('profile.bio_image_inserted','이미지가 삽입되었습니다. 저장을 누르면 소개에 반영됩니다.'));
     }catch(error){
-      if(generation===bioEditorGeneration){marker.remove();changed();if(error.name!=='AbortError')status(error.message);}
+      if(generation===bioEditorGeneration){marker.remove();changed();if(error.name!=='AbortError')status(error.reference?`${error.message} (${pt('common.error_reference_label','문의 번호')}: ${error.reference})`:error.message);}
     }finally{bioUploads.delete(controller);}
   }
   editor.addEventListener('paste',event=>{
@@ -223,18 +229,18 @@ export function initProfileBioEditor(){
     else if(['heading','quote','code'].includes(command)){const tag={heading:'h2',quote:'blockquote',code:'pre'}[command];document.execCommand('formatBlock',false,String(document.queryCommandValue('formatBlock')).toLowerCase()===tag?'div':tag);}
     else if(command==='center')document.execCommand(document.queryCommandState('justifyCenter')?'justifyLeft':'justifyCenter');
     else if(command==='spoiler'){
-      const selection=getSelection(),range=selection.getRangeAt(0),span=document.createElement('span');span.className='profile-bio-spoiler';span.tabIndex=0;span.append(range.extractContents());if(!span.textContent)span.textContent='스포일러';insertNode(span);
+      const selection=getSelection(),range=selection.getRangeAt(0),span=document.createElement('span');span.className='profile-bio-spoiler';span.tabIndex=0;span.append(range.extractContents());if(!span.textContent)span.textContent=pt('profile.bio_spoiler','스포일러');insertNode(span);
     }else{
-      const value=prompt(command==='image'?'이미지 URL (https://)':command==='youtube'?'YouTube URL':command==='video'?'WebM URL (https://)':'링크 URL (https://)');if(!value)return;
-      const url=safeBioImageURL(value.trim());if(!url){status('올바른 HTTPS 주소를 입력해 주세요.');return;}restore();
+      const value=prompt(command==='image'?pt('profile.bio_prompt_image','이미지 URL (https://)'):command==='youtube'?pt('profile.bio_prompt_youtube','YouTube URL'):command==='video'?pt('profile.bio_prompt_video','WebM URL (https://)'):pt('profile.bio_prompt_link','링크 URL (https://)'));if(!value)return;
+      const url=safeBioImageURL(value.trim());if(!url){status(pt('profile.bio_invalid_url','올바른 HTTPS 주소를 입력해 주세요.'));return;}restore();
       if(command==='image')insertText(`[image](${url})`);
       if(command==='link'){if(getSelection().isCollapsed){const a=document.createElement('a');a.href=url;a.textContent=url;a.target='_blank';a.rel='noopener noreferrer';insertNode(a);}else document.execCommand('createLink',false,url);}
       if(command==='youtube'){
         const parsed=new URL(url),id=parsed.hostname==='youtu.be'?parsed.pathname.slice(1):['youtube.com','www.youtube.com'].includes(parsed.hostname)?parsed.searchParams.get('v'):null;
-        if(!/^[\w-]{11}$/.test(id||'')){status('올바른 YouTube 영상 주소를 입력해 주세요.');return;}
+        if(!/^[\w-]{11}$/.test(id||'')){status(pt('profile.bio_invalid_youtube','올바른 YouTube 영상 주소를 입력해 주세요.'));return;}
         insertNode(safeBioRich(`<iframe src="https://www.youtube-nocookie.com/embed/${id}"></iframe>`));
       }
-      if(command==='video'){if(!new URL(url).pathname.endsWith('.webm')){status('WebM 파일 주소를 입력해 주세요.');return;}const video=document.createElement('video');video.src=url;video.controls=true;video.preload='none';insertNode(video);}
+      if(command==='video'){if(!new URL(url).pathname.endsWith('.webm')){status(pt('profile.bio_invalid_webm','WebM 파일 주소를 입력해 주세요.'));return;}const video=document.createElement('video');video.src=url;video.controls=true;video.preload='none';insertNode(video);}
     }
     changed();remember();
   });

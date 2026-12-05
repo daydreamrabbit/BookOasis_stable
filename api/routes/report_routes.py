@@ -2,34 +2,42 @@
 """
 report_routes.py – 스캔 에러 리포트 조회 라우터
 """
-from api.helpers.route_helpers import error_response
 import os
 import json
 import re
 from flask import Blueprint, request, jsonify
 from api.auth import admin_required
-from utils.i18n import _t
+from utils.http_errors import failure_response, request_rejection
+from utils.media_types import MEDIA_DB_TYPES
 
 report_bp = Blueprint('report', __name__)
 
 _SAFE_REPORT_FILENAME_RE = re.compile(r'^[A-Za-z0-9_-]+\.json$')
 
 
+class ReportFilenameError(ValueError):
+    pass
+
+
 def _resolve_report_file_path(user_filename):
     """사용자 입력 파일명을 reports 디렉토리 내부의 안전한 절대경로로 변환합니다."""
     filename = os.path.basename(str(user_filename or '').strip())
     if not filename:
-        raise ValueError(_t('api.err_filename_param_invalid'))
+        raise ReportFilenameError()
     if '\x00' in filename:
-        raise ValueError(_t('api.err_filename_param_invalid'))
+        raise ReportFilenameError()
     if not _SAFE_REPORT_FILENAME_RE.match(filename):
-        raise ValueError(_t('api.err_filename_param_invalid'))
+        raise ReportFilenameError()
 
     from utils.report_helper import get_reports_dir
     reports_dir = os.path.realpath(get_reports_dir())
     filepath = os.path.realpath(os.path.join(reports_dir, filename))
-    if os.path.commonpath([filepath, reports_dir]) != reports_dir:
-        raise ValueError(_t('api.err_filename_param_invalid'))
+    try:
+        parent = os.path.commonpath((filepath, reports_dir))
+    except ValueError as error:
+        raise ReportFilenameError() from error
+    if parent != reports_dir:
+        raise ReportFilenameError()
 
     return filepath, filename
 
@@ -37,9 +45,13 @@ def _resolve_report_file_path(user_filename):
 @admin_required
 def get_library_reports(library_id):
     """특정 라이브러리 카테고리의 스캔 에러 리포트 목록 조회"""
+    db_type = (request.args.get('type') or 'general').strip()
+    if db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'invalid_library_store', 'api.scan_request.invalid_library_store')
+    if not 0 < library_id <= 2**63 - 1:
+        return request_rejection(400, 'invalid_library_id', 'api.scan_request.invalid_library_id')
     try:
         from utils.report_helper import list_report_files
-        db_type = (request.args.get('type') or 'general').strip()
         files = list_report_files(library_id, db_type)
         # 파일명 기준 역순(최신순) 정렬
         files.sort(key=os.path.basename, reverse=True)
@@ -59,10 +71,8 @@ def get_library_reports(library_id):
         report_list.extend(list_task_reports(db_type, library_id))
         report_list.sort(key=lambda item: item['timestamp'], reverse=True)
         return jsonify({'success': True, 'reports': report_list})
-    except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return failure_response(error, 500, 'reports_load_failed', 'api.report_request.list_failed')
 
 @report_bp.route('/api/media/libraries/reports/view', methods=['GET'])
 @admin_required
@@ -75,20 +85,22 @@ def view_report_detail():
             from services.task_failure_reports import task_report
             report = task_report(user_file)
             if report is None:
-                return jsonify({'success': False, 'error': _t('api.err_report_not_found')}), 404
+                return request_rejection(404, 'report_not_found', 'api.err_report_not_found')
             return jsonify({'success': True, 'report': report})
         filepath, _ = _resolve_report_file_path(user_file)
         if not os.path.exists(filepath):
-            return jsonify({'success': False, 'error': _t('api.err_report_not_found')}), 404
+            return request_rejection(404, 'report_not_found', 'api.err_report_not_found')
         
         with open(filepath, 'r', encoding='utf-8') as f:
             report_data = json.load(f)
         
         return jsonify({'success': True, 'report': report_data})
-    except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
-    except Exception as e:
-        return error_response(e)
+    except ReportFilenameError:
+        return request_rejection(400, 'report_filename_invalid', 'api.err_filename_param_invalid')
+    except FileNotFoundError:
+        return request_rejection(404, 'report_not_found', 'api.err_report_not_found')
+    except Exception as error:
+        return failure_response(error, 500, 'report_read_failed', 'api.report_request.read_failed')
 
 def _parse_report_timestamp(filename):
     """리포트 파일명에서 타임스탬프 파싱"""

@@ -1,6 +1,7 @@
 // seekbar_controller.js - unified seekbar routing for comic/txt/epub/pdf
 import { state } from '../state.js';
 import { syncSeekbarDirection, seekbarVisualRatio } from './seekbar_direction.js';
+import { vt } from './viewer_i18n.js';
 
 let viewerSeekbarInited = false;
 let seekbarPointerId = null;
@@ -19,7 +20,7 @@ async function getViewerModule(fmt) {
       return viewerModules.comic;
     }
     if (fmt === 'epub' || fmt === 'txt') {
-      if (!viewerModules.txt) viewerModules.txt = await import('../viewer_txt.js?rev=20260927-tts-session-v8');
+      if (!viewerModules.txt) viewerModules.txt = await import('../viewer_txt.js');
       return viewerModules.txt;
     }
     if (fmt === 'pdf') {
@@ -131,7 +132,7 @@ export async function returnToPreviousViewerPosition() {
   const key = positionKey();
   const previous = previousPositions.get(key);
   if (!slider || !previous) {
-    window.showToast?.('되돌아갈 이전 읽기 위치가 없습니다.', 'info');
+    window.showToast?.(vt('viewer.chrome.no_previous_position', '되돌아갈 이전 읽기 위치가 없습니다.'), 'info');
     return;
   }
   const current = snapshotSlider();

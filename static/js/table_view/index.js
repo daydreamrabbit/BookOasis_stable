@@ -9,6 +9,8 @@ import {
 } from './columns.js';
 import { isTableModeActive } from './mode.js';
 import { getBookCoverSrc, handleCoverError } from '../cover_fallback.js';
+import { renderState, errorReference, stripErrorReference } from '../app_state.js';
+import { clearListConditions, listEmptyState } from '../list_empty_state.js';
 
 const PAGE_SIZE = 100;
 
@@ -32,6 +34,19 @@ function t(key, fallback, vars) {
   return text && text !== key ? text : fallback;
 }
 
+// 실패 안내: 무엇을 못 했는지, 서버 안내(끝의 " [문의 번호]"를 뗀 것), 문의 번호. 예외 원문은 콘솔에만 둔다.
+function failureOf(what, data) {
+  const reference = errorReference(data);
+  const reason = data ? stripErrorReference(data.error || '', reference) : '';
+  // 사용자 안내와 서버 안내의 문장이 같으면 한 번만 표시한다.
+  return { message: reason && reason !== what ? `${what} ${reason}` : what, reference };
+}
+
+function toastFailure(what, data) {
+  const { message, reference } = failureOf(what, data);
+  showToast(message, 'error', reference ? { reference } : undefined);
+}
+
 function loadVisibleKeys() {
   let stored = null;
   try {
@@ -53,8 +68,10 @@ function el(tag, className, text) {
   return node;
 }
 
+// 앱 전체가 쓰는 Font Awesome 6 아이콘. 처음 코드는 어디에도 정의가 없는 'lc lc-*'를 써서 자물쇠·설명·필터·컬럼·
+// 내려받기·정렬 화살표가 하나도 보이지 않았다(단추는 눌리지만 빈칸으로 보였다). name 뒤에 다른 class를 붙여도 된다.
 function icon(name) {
-  const node = el('i', `lc ${name}`);
+  const node = el('i', `fa-solid ${name}`);
   node.setAttribute('aria-hidden', 'true');
   return node;
 }
@@ -91,13 +108,13 @@ function ensureShell() {
   const bar = el('div', 'series-table-bar');
   bar.appendChild(el('div', 'series-table-status'));
   const actions = el('div', 'series-table-actions');
-  actions.appendChild(menuButton('missing', 'lc-filter', t('table_view.missing_filter', '빈 값 필터')));
-  actions.appendChild(menuButton('columns', 'lc-columns-3', t('table_view.columns', '컬럼')));
+  actions.appendChild(menuButton('missing', 'fa-filter', t('table_view.missing_filter', '빈 값 필터')));
+  actions.appendChild(menuButton('columns', 'fa-table-columns', t('table_view.columns', '컬럼')));
   const exportBtn = el('button', 'library-list-btn');
   exportBtn.type = 'button';
   exportBtn.dataset.act = 'export';
   exportBtn.title = t('table_view.export_title', '지금 조건에 맞는 전체 행을 CSV로 내려받기 (확인용 - 다시 가져오기는 지원하지 않습니다)');
-  exportBtn.append(icon('lc-download'), el('span', '', 'CSV'));
+  exportBtn.append(icon('fa-download'), el('span', '', 'CSV'));
   actions.appendChild(exportBtn);
   bar.appendChild(actions);
 
@@ -136,7 +153,7 @@ function menuButton(name, iconName, label) {
   btn.dataset.act = name;
   btn.setAttribute('aria-haspopup', 'true');
   btn.setAttribute('aria-expanded', 'false');
-  btn.append(icon(iconName), el('span', '', label), icon('lc-chevron-down library-list-btn-caret'));
+  btn.append(icon(iconName), el('span', '', label), icon('fa-chevron-down library-list-btn-caret'));
   const menu = el('div', 'series-table-menu');
   menu.dataset.menu = name;
   menu.hidden = true;
@@ -162,7 +179,7 @@ function renderHead() {
       btn.appendChild(el('span', '', columnLabel(col)));
       if (view.sort.key === col.key) {
         btn.classList.add('active');
-        btn.appendChild(icon(`lc-arrow-up series-table-sort-arrow${view.sort.dir === 'desc' ? ' is-desc' : ''}`));
+        btn.appendChild(icon(`fa-arrow-up series-table-sort-arrow${view.sort.dir === 'desc' ? ' is-desc' : ''}`));
         th.setAttribute('aria-sort', view.sort.dir === 'desc' ? 'descending' : 'ascending');
       }
       th.appendChild(btn);
@@ -220,7 +237,7 @@ function renderCell(col, row) {
       ? (value.length > 200 ? `${value.slice(0, 200)}…` : value)
       : t('table_view.summary_empty', '설명 없음');
     btn.setAttribute('aria-label', `${columnLabel(col)}: ${value ? t('table_view.summary_has', '있음') : t('table_view.summary_empty', '설명 없음')}`);
-    btn.appendChild(icon('lc-file-text'));
+    btn.appendChild(icon('fa-file-lines'));
     td.appendChild(btn);
     return td;
   }
@@ -235,7 +252,7 @@ function renderCell(col, row) {
       ? t('table_view.unlock_title', '잠금 해제 (다음 스캔부터 메타·kavita.yaml을 다시 반영)')
       : t('table_view.lock_title', '잠금 (스캔이 메타를 덮어쓰지 않게 - kavita.yaml도 반영되지 않음)');
     btn.setAttribute('aria-label', btn.title);
-    btn.appendChild(icon(locked ? 'lc-lock' : 'lc-lock-open'));
+    btn.appendChild(icon(locked ? 'fa-lock' : 'fa-lock-open'));
     td.appendChild(btn);
     return td;
   }
@@ -264,9 +281,31 @@ function renderBody(fromIndex = 0) {
   tbody.appendChild(fragment);
 }
 
+// 한 행을 새로 그린다. 그 안에 초점이 있었으면(키보드로 고친 칸, 자물쇠, 설명 단추) 새 행의 같은 자리로 옮긴다.
+// 예전에는 Enter·Esc로 편집을 끝내거나 저장·잠금이 끝나 행을 바꾸면 초점이 떨어져 나간 칸에 남아 문서 처음(body)으로 빠졌다.
 function rerenderRow(index) {
   const tr = root().querySelector(`tbody tr[data-index="${index}"]`);
-  if (tr) tr.replaceWith(renderRow(view.rows[index], index));
+  if (!tr) return;
+  const active = document.activeElement;
+  const spot = active && tr.contains(active) ? focusSpot(active) : null;
+  const fresh = renderRow(view.rows[index], index);
+  tr.replaceWith(fresh);
+  if (spot) restoreFocus(fresh, spot);
+}
+
+const FOCUS_CONTROLS = ['[data-lock-toggle]', '[data-longtext]', '[data-open]'];
+
+function focusSpot(node) {
+  const td = node.closest('td[data-key]');
+  if (!td) return null;
+  return { key: td.dataset.key, control: FOCUS_CONTROLS.find(selector => node.closest(selector)) || null };
+}
+
+function restoreFocus(tr, { key, control }) {
+  const td = Array.from(tr.querySelectorAll('td[data-key]')).find(cell => cell.dataset.key === key);
+  if (!td) return;
+  const target = (control && td.querySelector(control)) || (td.tabIndex >= 0 ? td : null);
+  target?.focus({ preventScroll: true });
 }
 
 function renderStatus(message) {
@@ -283,7 +322,7 @@ function renderStatus(message) {
     chip.type = 'button';
     chip.dataset.clearMissing = key;
     chip.title = t('table_view.missing_chip_remove', '이 필터 끄기');
-    chip.append(el('span', '', t('table_view.missing_chip', `빈 값: ${columnLabel(getColumn(key))}`, { name: columnLabel(getColumn(key)) })), icon('lc-x'));
+    chip.append(el('span', '', t('table_view.missing_chip', `빈 값: ${columnLabel(getColumn(key))}`, { name: columnLabel(getColumn(key)) })), icon('fa-xmark'));
     status.appendChild(chip);
   });
 
@@ -294,10 +333,30 @@ function renderStatus(message) {
   const more = container.querySelector('.series-table-more');
   more.textContent = '';
   if (view.loading) {
-    more.appendChild(icon('lc-loader-circle lc-spin'));
+    // 불러오는 중임을 화면 낭독기에도 알린다(role="status", aria-busy).
+    renderState(more, { kind: 'loading', compact: true, titleKey: 'common.loading' });
   } else if (!view.rows.length && !message) {
-    more.textContent = t('table_view.empty', '조건에 맞는 시리즈가 없습니다.');
+    // 검색·필터·빈 값 필터 때문에 비었는지, 서재가 정말 비었는지 구분하고 지우는 버튼을 준다.
+    renderState(more, listEmptyState({
+      search: !!String(state.searchQuery || '').trim(),
+      filters: (state.filterGenres || []).length > 0 || (state.filterTags || []).length > 0 || view.missing.length > 0,
+      onClear: clearTableConditions,
+    }));
   }
+}
+
+// 빈 표 안내의 '검색 지우기'·'필터 모두 해제'. 표에만 있는 빈 값 필터도 함께 끈다.
+// 검색이나 장르·태그 필터를 지우면 목록 쪽(book_list.js)이 표를 다시 불러오므로 여기서는 한 번만 부른다.
+function clearTableConditions({ search = false, filters = false } = {}) {
+  if (filters) view.missing = [];
+  const listFilters = filters && ((state.filterGenres || []).length > 0 || (state.filterTags || []).length > 0);
+  if (search || listFilters) {
+    clearListConditions({ search, filters: listFilters });
+    return;
+  }
+  // 빈 값 필터만 걸려 있었다: 표만 다시 불러오고, 누른 버튼 대신 빈 값 필터 메뉴 버튼에 초점을 둔다.
+  reloadSeriesTable();
+  root()?.querySelector('button[data-act="missing"]')?.focus({ preventScroll: true });
 }
 
 // ───────── 불러오기 ─────────
@@ -332,7 +391,8 @@ export async function reloadSeriesTable() {
       view.total = null;
       view.loading = false;
       renderBody();
-      renderStatus(data.error || t('table_view.load_failed', '표를 불러오지 못했습니다.'));
+      const { message, reference } = failureOf(t('table_view.load_failed', '표를 불러오지 못했습니다.'), data);
+      renderStatus(reference ? `${message} (${t('common.error_reference_label', '문의 번호')}: ${reference})` : message);
       return false;
     }
     view.rows = data.rows || [];
@@ -363,7 +423,7 @@ async function loadNextPage() {
     view.loading = false;
     if (!data.success) {
       view.hasMore = false;
-      showToast(data.error || t('table_view.load_failed', '표를 불러오지 못했습니다.'), 'error');
+      toastFailure(t('table_view.load_failed', '표를 불러오지 못했습니다.'), data);
       renderStatus();
       return;
     }
@@ -528,21 +588,24 @@ async function toggleLock(index) {
   form.append('type', state.currentLibraryType);
   form.append('series_name', row.series_name);
   form.append('library_id', row.library_id);
-  if (!row.series_name) form.append('book_id', row.representative_book_id);
+  form.append(row.series_name ? 'representative_book_id' : 'book_id', row.representative_book_id);
   // 먼저 화면에 반영하고, 실패하면 되돌린다
   row.lockBusy = true;
   row.metadata_locked = wasLocked ? 0 : 1;
   rerenderRow(index);
+  let data = null;
   try {
     const url = wasLocked ? '/api/media/unlock-metadata' : '/api/media/lock-metadata';
-    const data = await (await fetch(url, { method: 'POST', body: form })).json();
-    if (!data.success) throw new Error(data.error || '');
+    data = await (await fetch(url, { method: 'POST', body: form })).json();
+    if (!data?.success) throw new Error('lock request refused');
   } catch (e) {
     if (view.rows[index] === row) row.metadata_locked = wasLocked ? 1 : 0;
-    const fallback = wasLocked
+    const what = wasLocked
       ? t('table_view.unlock_failed', '잠금을 해제하지 못했습니다.')
       : t('table_view.lock_failed', '잠그지 못했습니다.');
-    showToast(e.message || fallback, 'error');
+    // 서버가 거절했으면 그 안내와 문의 번호를, 연결·응답 문제면 무엇을 못 했는지만 보인다(예외 원문은 콘솔).
+    if (!data?.error) console.error('[Table-View] 잠금 요청 실패:', e);
+    toastFailure(what, data && typeof data === 'object' && !data.success ? data : null);
   } finally {
     row.lockBusy = false;
     if (view.rows[index] === row && (!view.editing || view.editing.index !== index)) rerenderRow(index);
@@ -678,7 +741,7 @@ async function saveLongtextPopover() {
     current.saving = false;
     box.classList.remove('is-saving');
     box.querySelectorAll('button, textarea').forEach((node) => { node.disabled = false; });
-    showToast(result.error || t('table_view.save_failed', '저장하지 못했습니다.'), 'error');
+    toastFailure(t('table_view.save_failed', '저장하지 못했습니다.'), result);
   }
 }
 
@@ -718,14 +781,13 @@ function startEdit(td, index) {
   if (typeof input.select === 'function' && input.tagName === 'INPUT') input.select();
 
   input.addEventListener('keydown', (event) => {
+    // 편집을 끝내면 행을 새로 그리고, rerenderRow가 초점을 새 행의 같은 칸으로 옮긴다.
     if (event.key === 'Escape') {
       event.preventDefault();
       cancelEdit();
-      td.focus();
     } else if (event.key === 'Enter') {
       event.preventDefault();
       commitEdit();
-      td.focus();
     } else if (event.key === 'Tab') {
       event.preventDefault();
       const next = neighborEditable(td, event.shiftKey ? -1 : 1);
@@ -784,7 +846,7 @@ function commitEdit() {
       row.metadata_locked = 1;
     } else {
       row[col.key] = before;
-      showToast(result.error || t('table_view.save_failed', '저장하지 못했습니다.'), 'error');
+      toastFailure(t('table_view.save_failed', '저장하지 못했습니다.'), result);
     }
     if (!view.editing || view.editing.index !== index) rerenderRow(index);
   });
@@ -799,13 +861,14 @@ async function saveCell(row, col, value) {
         type: state.currentLibraryType,
         library_id: row.library_id,
         series_name: row.series_name,
+        representative_book_id: row.representative_book_id,
         field: col.key,
         value,
       }),
     });
     const data = await res.json();
     if (data.success) return { ok: true, value: String(data.value ?? value) };
-    return { ok: false, error: data.error };
+    return { ok: false, error: data.error, error_id: data.error_id };
   } catch (e) {
     console.error('[Table-View] 저장 실패:', e);
     return { ok: false, error: '' };

@@ -4,14 +4,14 @@
         <div class="mcp-pending-section-header" style="margin-bottom: 1.2rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.6rem;">
             <div>
                 <h3 class="section-title" style="margin: 0; color: var(--app-text-primary); font-size: 1.2rem; font-weight: 700;">
-                    <i class="fa-solid fa-robot" style="color: var(--app-accent); margin-right: 0.5rem;"></i> <span data-i18n="mcp_pending.title">MCP 승인 대기</span>
+                    <i class="fa-solid fa-robot" style="color: var(--app-accent); margin-right: 0.5rem;" aria-hidden="true"></i> <span data-i18n="mcp_pending.title">MCP 승인 대기</span>
                 </h3>
                 <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="mcp_pending.desc">
                     AI(MCP)가 대량으로 제안한 변경 사항입니다. 아래 변경 전/후 값을 확인한 뒤 승인해야 실제로 서재 DB에 반영됩니다.
                 </p>
             </div>
             <button class="action-btn" data-role="mcp-pending-refresh" style="padding: 0.4rem 1rem; background-color: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.4); border-radius: 6px; color: #93c5fd; font-weight: 600; cursor: pointer;">
-                <i class="fa-solid fa-rotate-right"></i> <span data-i18n="mcp_pending.btn_refresh">새로고침</span>
+                <i aria-hidden="true" class="fa-solid fa-rotate-right"></i> <span data-i18n="mcp_pending.btn_refresh">새로고침</span>
             </button>
         </div>
 
@@ -37,4 +37,4 @@
     </div>
 </div>
 
-<script type="module" src="{{ static_asset_url('js/settings/mcp_pending.js') }}"></script>
+<script type="module" src="{{ url_for('static', filename='js/settings/mcp_pending.js') }}"></script>

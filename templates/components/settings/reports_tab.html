@@ -1,4 +1,10 @@
 <!-- 4. 스캔 에러 리포트 & 스캔 히스토리 탭 -->
+{# 스캔 스케줄·대기열, 스캔 리포트, 수집 이력 표를 좁은 화면(휴대폰은 항상, 태블릿은 표가 넘칠 때)에서 카드로 쌓는 전용 자산.
+   세 탭이 함께 쓰며 한 번만 불러온다.
+   schedule_tab.html과 metadata_history_tab.html은 테스트(test_settings_library_identity.mjs)가 Jinja 없이 원문을 읽으므로
+   자산 주소를 두지 않고, 항상 같이 렌더링되는 이 파일에 둔다. #}
+<link rel="stylesheet" href="{{ static_asset_url('css/settings_operations.css') }}">
+<script type="module" src="{{ static_asset_url('js/settings/stacked_table.js') }}"></script>
 <div id="settings-tab-reports" class="settings-tab-content" style="display: none; flex-direction: column; gap: 2rem;">
     
     <!-- 4-1. 최근 스캔 실행 히스토리 (최대 20건) -->
@@ -6,31 +12,31 @@
         <div class="section-header" style="margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.8rem;">
             <div>
                 <h3 class="section-title" style="margin: 0; color: var(--app-text-primary); font-size: 1.15rem; font-weight: 700;">
-                    <i class="fa-solid fa-clock-rotate-left" style="color: var(--app-accent); margin-right: 0.5rem;"></i> <span>최근 스캔 히스토리</span>
+                    <i class="fa-solid fa-clock-rotate-left" style="color: var(--app-accent); margin-right: 0.5rem;" aria-hidden="true"></i> <span data-i18n="settings.scan_history_title">최근 스캔 히스토리</span>
                 </h3>
-                <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0.3rem 0 0 0;">수동 실행 및 크론(Cron) 자동 스케줄로 구동된 최근 스캔 이력 (최대 20건)</p>
+                <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0.3rem 0 0 0;" data-i18n="settings.scan_history_subtitle">직접 실행했거나 예약으로 실행된 최근 스캔 (최대 20건)</p>
             </div>
             <button data-role="reports-history-refresh" class="btn-toggle" style="padding: 0.4rem 0.8rem; font-size: 0.8rem; border-radius: 6px; display: inline-flex; align-items: center; gap: 0.4rem; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); color: var(--app-text-primary); cursor: pointer;">
-                <i class="fa-solid fa-rotate-right"></i> 이력 새로고침
+                <i class="fa-solid fa-rotate-right" aria-hidden="true"></i> <span data-i18n="settings.scan_history_refresh">이력 새로고침</span>
             </button>
         </div>
 
         <div class="settings-table-wrapper" style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; overflow: hidden; backdrop-filter: blur(10px);">
-            <table class="settings-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.85rem;">
+            <table class="settings-table" data-stack-table="scan-history" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.85rem;">
                 <thead>
                     <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-muted);">
-                        <th style="padding: 0.8rem 1rem; width: 22%;">카테고리명</th>
-                        <th style="padding: 0.8rem 1rem; width: 14%; text-align: center;">경과 시각</th>
-                        <th style="padding: 0.8rem 1rem; width: 22%; text-align: center;">시작 시간</th>
-                        <th style="padding: 0.8rem 1rem; width: 22%; text-align: center;">종료 시간</th>
-                        <th style="padding: 0.8rem 1rem; width: 10%; text-align: center;">종류</th>
-                        <th style="padding: 0.8rem 1rem; width: 10%; text-align: center;">상태</th>
+                        <th data-col="name" style="padding: 0.8rem 1rem; width: 22%;" data-i18n="settings.col_category">카테고리명</th>
+                        <th data-col="elapsed" style="padding: 0.8rem 1rem; width: 14%; text-align: center;" data-i18n="settings.scan_history_col_elapsed">경과 시각</th>
+                        <th data-col="started" style="padding: 0.8rem 1rem; width: 22%; text-align: center;" data-i18n="settings.scan_history_col_started">시작 시간</th>
+                        <th data-col="finished" style="padding: 0.8rem 1rem; width: 22%; text-align: center;" data-i18n="settings.scan_history_col_finished">종료 시간</th>
+                        <th data-col="trigger" style="padding: 0.8rem 1rem; width: 10%; text-align: center;" data-i18n="settings.scan_history_col_trigger">종류</th>
+                        <th data-col="status" style="padding: 0.8rem 1rem; width: 10%; text-align: center;" data-i18n="settings.col_status">상태</th>
                     </tr>
                 </thead>
                 <tbody id="scan-history-table-body">
                     <tr>
                         <td colspan="6" style="padding: 2rem; text-align: center; color: var(--app-text-muted);">
-                            <i class="fa-solid fa-circle-notch fa-spin" style="margin-right: 0.3rem; color: var(--app-accent);"></i> 최근 스캔 이력을 불러오는 중...
+                            <i class="fa-solid fa-circle-notch fa-spin" style="margin-right: 0.3rem; color: var(--app-accent);" aria-hidden="true"></i> <span data-i18n="settings.scan_history_loading">최근 스캔 이력을 불러오는 중...</span>
                         </td>
                     </tr>
                 </tbody>
@@ -43,33 +49,33 @@
         <div class="section-header" style="margin-bottom: 1.2rem; display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 1rem;">
             <div>
                 <h3 class="section-title" style="margin: 0; color: var(--app-text-primary); font-size: 1.15rem; font-weight: 700;">
-                    <i class="fa-solid fa-triangle-exclamation" style="color: #ea580c; margin-right: 0.5rem;"></i> <span data-i18n="settings.report_title">도서 스캔 에러 리포트 뷰어</span>
+                    <i class="fa-solid fa-triangle-exclamation" style="color: #ea580c; margin-right: 0.5rem;" aria-hidden="true"></i> <span data-i18n="settings.report_title">도서 스캔 에러 리포트 뷰어</span>
                 </h3>
                 <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.report_subtitle">스캔 작업 도중 발생한 손상 압축파일 및 표지 추출 오류 등 비정상 도서 내역을 카테고리별로 모니터링합니다.</p>
             </div>
             <div class="report-selectors" style="display: flex; gap: 0.5rem; align-items: center;">
-                <select id="report-library-select" data-role="reports-library-select" style="background: rgba(var(--app-panel-rgb), 0.8); border: 1px solid rgba(var(--app-panel-border-rgb), 0.15); color: var(--app-text-primary); padding: 0.5rem 0.8rem; border-radius: 6px; outline: none; cursor: pointer; font-size: 0.85rem;">
+                <select id="report-library-select" title="리포트를 볼 서재" data-i18n-title="settings.report_library_select_label" data-role="reports-library-select" style="background: rgba(var(--app-panel-rgb), 0.8); border: 1px solid rgba(var(--app-panel-border-rgb), 0.15); color: var(--app-text-primary); padding: 0.5rem 0.8rem; border-radius: 6px; cursor: pointer; font-size: 0.85rem;">
                     <option value="" data-i18n="settings.report_select_category">-- 카테고리 선택 --</option>
                 </select>
-                <select id="report-file-select" data-role="reports-file-select" style="background: rgba(var(--app-panel-rgb), 0.8); border: 1px solid rgba(var(--app-panel-border-rgb), 0.15); color: var(--app-text-primary); padding: 0.5rem 0.8rem; border-radius: 6px; outline: none; cursor: pointer; font-size: 0.85rem; min-width: 0;">
+                <select id="report-file-select" title="리포트 파일" data-i18n-title="settings.report_file_select_label" data-role="reports-file-select" style="background: rgba(var(--app-panel-rgb), 0.8); border: 1px solid rgba(var(--app-panel-border-rgb), 0.15); color: var(--app-text-primary); padding: 0.5rem 0.8rem; border-radius: 6px; cursor: pointer; font-size: 0.85rem; min-width: 0;">
                     <option value="" data-i18n="settings.report_select_report">-- 리포트 선택 --</option>
                 </select>
             </div>
         </div>
 
         <div class="settings-table-wrapper" style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; overflow: hidden; backdrop-filter: blur(10px);">
-            <table class="settings-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem;">
+            <table class="settings-table" data-stack-table="report-errors" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem;">
                 <thead>
                     <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-muted);">
-                        <th style="padding: 1rem; width: 35%;" data-i18n="settings.report_col_file">도서 파일명</th>
-                        <th style="padding: 1rem; width: 15%; text-align: center;" data-i18n="settings.report_col_error_type">오류 구분</th>
-                        <th style="padding: 1rem; width: 50%;" data-i18n="settings.report_col_error_detail">상세 사유 및 오류 경로</th>
+                        <th data-col="file" style="padding: 1rem; width: 35%;" data-i18n="settings.report_col_file">도서 파일명</th>
+                        <th data-col="type" style="padding: 1rem; width: 15%; text-align: center;" data-i18n="settings.report_col_error_type">오류 구분</th>
+                        <th data-col="detail" style="padding: 1rem; width: 50%;" data-i18n="settings.report_col_error_detail">상세 사유 및 오류 경로</th>
                     </tr>
                 </thead>
                 <tbody id="report-detail-table-body">
                     <tr>
                         <td colspan="3" style="padding: 2rem; text-align: center; color: var(--app-text-muted);">
-                            <i class="fa-solid fa-info-circle" style="margin-right: 0.3rem;"></i> <span data-i18n="settings.report_empty_message">카테고리와 리포트를 선택하여 상세 오류 내역을 확인하십시오.</span>
+                            <i aria-hidden="true" class="fa-solid fa-info-circle" style="margin-right: 0.3rem;"></i> <span data-i18n="settings.report_empty_message">카테고리와 리포트를 선택하여 상세 오류 내역을 확인하십시오.</span>
                         </td>
                     </tr>
                 </tbody>

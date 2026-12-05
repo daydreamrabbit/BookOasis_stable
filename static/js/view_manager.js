@@ -4,6 +4,7 @@ import { clearViewerReportAction, showViewerReportAction } from './viewer/report
 import { mountIndexScrollbar, unmountIndexScrollbar } from './index_scrollbar.js';
 import { clearCoverTint } from './detail/cover_tint.js';
 import { isTableModeActive, syncTableModeUi } from './table_view/mode.js';
+import { createErrorReference, stripErrorReference } from './app_state.js';
 
 /**
  * ────────────────────────────────────────────────────────
@@ -182,6 +183,12 @@ export function hideViewerLoading() {
 export function showViewerError(message = i18n.t("viewer.error_title_default"), subMessage = i18n.t("viewer.error_sub_default")) {
   showViewerReportAction(message, subMessage);
   if (document.getElementById('media-viewer-modal')?.style.display === 'none') return;
+  // 책을 여는 중에 실패하면 아래 쪽 표시줄에 여는 중의 문구('페이지 불러오는 중…', lifecycle_controller.js)가 남아
+  // 오류 안내 밑에서 아직 불러오는 것처럼 보였다. 그 문구일 때만 비운다. 읽던 중의 오류는 쪽 번호를 그대로 둔다.
+  // (여는 쪽은 viewer_i18n.vt라 사전이 없으면 한국어 기본 문구다.)
+  const pageLabel = document.getElementById('seekbar-start-label');
+  const openingText = [i18n.t('viewer.chrome.loading_pages', {}, null), '페이지 불러오는 중…'];
+  if (pageLabel && openingText.includes(pageLabel.textContent)) pageLabel.textContent = '';
   const overlay = document.getElementById('viewer-common-overlay');
   const spinner = document.getElementById('viewer-common-spinner');
   const textEl = document.getElementById('viewer-common-text');
@@ -204,74 +211,196 @@ export function showViewerError(message = i18n.t("viewer.error_title_default"), 
  * ────────────────────────────────────────────────────────
  * 📌 공통 토스트 메시지 헬퍼 (Toast Message Alert)
  * ────────────────────────────────────────────────────────
- * @param {string} message - 토스트 노출 메시지
- * @param {string} type - 'success' | 'error' | 'info'
+ * - #toast-container 안에 알림 영역 두 개를 미리 만들어 둔다. 오류는 role="alert"(바로 끼어들어 읽음),
+ *   나머지는 role="status"(하던 말을 마친 뒤 읽음)에 넣는다. 영역이 먼저 있어야 화면 낭독기가 바뀐 글을 읽는다.
+ * - 같은 문구가 연달아 와도 다시 읽히도록 영역을 비운 뒤 잠시 뒤에 채운다.
+ * - 초점은 옮기지 않는다(pointer-events: none). id는 focus_trap.js가 inert에서 빼는 데 쓰므로 바꾸지 않는다.
+ * - 아이콘 색은 테마 글자색과 섞어 어느 테마의 토스트 바탕에서도 3:1 이상이 되게 한다.
+ * - showModal()로 연 <dialog>는 맨 위 층(top layer)에 그려지고 그 밖의 문서는 inert가 된다. 그대로 두면 알림이
+ *   대화상자 밑에 가려지고 화면 낭독기에도 읽히지 않으므로(popover로 띄워도 inert는 그대로다), 알림을 띄울 때마다
+ *   알림 상자를 맨 위 모달 대화상자 안으로 옮기고, 그 대화상자가 닫히면 body로 되돌린다(placeToastContainer).
  */
-export function showToast(message, type = 'success') {
+const TOAST_TYPES = {
+  success: { icon: 'fa-circle-check', hue: '#22c55e', live: 'polite' },
+  info: { icon: 'fa-circle-info', hue: '#3b82f6', live: 'polite' },
+  warning: { icon: 'fa-triangle-exclamation', hue: '#f59e0b', live: 'polite' },
+  error: { icon: 'fa-circle-xmark', hue: '#ef4444', live: 'assertive' },
+};
+const TOAST_TYPE_ALIASES = { warn: 'warning', danger: 'error', fail: 'error', failed: 'error', failure: 'error' };
+// 영역을 비운 뒤 다시 채우기까지의 간격. 같은 글을 바로 다시 넣으면 바뀐 것으로 보지 않는다.
+const TOAST_ANNOUNCE_DELAY_MS = 100;
+const TOAST_HIDE_TRANSITION_MS = 300;
+
+function normalizeToastType(type) {
+  const value = String(type ?? '').trim().toLowerCase();
+  if (TOAST_TYPES[value]) return value;
+  return TOAST_TYPE_ALIASES[value] || 'info';
+}
+
+// 읽을 시간을 준다: 오류·경고는 더 오래, 긴 글은 글자 수만큼 더 둔다(최대 12초).
+function toastDuration(kind, text) {
+  const base = kind === 'error' || kind === 'warning' ? 6000 : 3000;
+  return Math.min(12000, base + Math.max(0, text.length - 40) * 60);
+}
+
+function createToastRegion(live) {
+  const region = document.createElement('div');
+  region.dataset.toastRegion = live;
+  region.setAttribute('role', live === 'assertive' ? 'alert' : 'status');
+  region.setAttribute('aria-live', live);
+  region.setAttribute('aria-atomic', 'true');
+  region.style.cssText = 'display: flex; align-items: center; gap: 0.6rem; min-width: 0;';
+  return region;
+}
+
+function ensureToastContainer() {
+  if (typeof document === 'undefined' || !document.body) return null;
   let container = document.getElementById('toast-container');
   if (!container) {
     container = document.createElement('div');
     container.id = 'toast-container';
+    document.body.appendChild(container);
+  }
+  if (container.dataset.toastReady !== '1') {
     container.style.cssText = `
       position: fixed;
       bottom: 2rem;
       left: 50%;
       transform: translateX(-50%) translateY(20px);
+      width: max-content;
+      max-width: calc(100vw - 2rem);
+      box-sizing: border-box;
       background: rgba(var(--app-panel-rgb), 0.95);
       border: 1px solid rgba(168, 85, 247, 0.5);
       color: var(--app-text-primary);
       padding: 0.75rem 1.5rem;
-      border-radius: 50px;
+      border-radius: 1.4rem;
       font-size: 0.9rem;
       font-weight: 600;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
       box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5), 0 0 15px rgba(168, 85, 247, 0.25);
-      z-index: 99999;
+      z-index: 2147483000;
       opacity: 0;
       transition: opacity 0.3s ease-out, transform 0.3s ease-out;
       pointer-events: none;
       display: flex;
       align-items: center;
-      gap: 0.6rem;
     `;
-    document.body.appendChild(container);
+    container.replaceChildren(createToastRegion('polite'), createToastRegion('assertive'));
+    container.dataset.toastReady = '1';
   }
+  return container;
+}
 
-  // 아이콘 결정
-  let iconHtml = '<i class="fa-solid fa-circle-check" style="color: #eab308; font-size: 1.05rem;"></i>';
-  if (type === 'error') {
-    iconHtml = '<i class="fa-solid fa-circle-xmark" style="color: #ef4444; font-size: 1.05rem;"></i>';
-  } else if (type === 'info') {
-    iconHtml = '<i class="fa-solid fa-circle-info" style="color: #3b82f6; font-size: 1.05rem;"></i>';
+// 지금 맨 위에 있는 모달 대화상자. 초점이 든 모달을 먼저 보고, 없으면 문서 순서로 마지막 모달을 쓴다.
+function topModalDialog() {
+  const isModal = (dialog) => {
+    try { return !!dialog?.open && dialog.matches(':modal'); } catch { return false; }
+  };
+  const focused = document.activeElement?.closest?.('dialog');
+  if (isModal(focused)) return focused;
+  const open = [...document.querySelectorAll('dialog[open]')].filter(isModal);
+  return open.length ? open[open.length - 1] : null;
+}
+
+// 알림 상자를 맨 위 모달 대화상자 안(없으면 body)으로 옮긴다. 알림 영역은 비운 채로 옮기고 잠시 뒤에 채우므로
+// (showToast의 TOAST_ANNOUNCE_DELAY_MS) 화면 낭독기는 옮긴 뒤의 영역에서 새 글로 읽는다.
+function placeToastContainer(container) {
+  const host = topModalDialog() || document.body;
+  if (container.parentElement === host) return;
+  host.appendChild(container);
+  if (host === document.body) return;
+  host.addEventListener('close', () => {
+    if (container.parentElement === host && document.body) document.body.appendChild(container);
+  }, { once: true });
+}
+
+function createToastIcon(kind) {
+  const spec = TOAST_TYPES[kind];
+  const icon = document.createElement('i');
+  icon.className = `fa-solid ${spec.icon}`;
+  icon.setAttribute('aria-hidden', 'true');
+  icon.style.cssText = `flex: none; font-size: 1.05rem; color: color-mix(in srgb, ${spec.hue} 60%, var(--app-text-primary));`;
+  return icon;
+}
+
+// 본문은 textContent로만 넣는다. 문의 번호는 공용 줄(app_state.js createErrorReference: 번호 모양만 통과,
+// translate="no")로 따로 붙인다.
+function createToastBody(text, reference) {
+  const body = document.createElement('div');
+  body.style.cssText = 'display: flex; flex-direction: column; gap: 0.15rem; min-width: 0;';
+  const refLine = reference ? createErrorReference(reference) : null;
+  const messageEl = document.createElement('span');
+  messageEl.dataset.toastMessage = '';
+  // 서버 500·503 안내는 끝에 같은 "[번호]"를 달고 온다. 번호를 아래 줄에 따로 보일 때는 그것을 떼어 한 번만 보인다.
+  messageEl.textContent = refLine ? stripErrorReference(text, reference) : text;
+  body.appendChild(messageEl);
+  if (refLine) {
+    refLine.dataset.toastReference = '';
+    refLine.style.cssText = 'margin: 0; font-size: 0.8rem; font-weight: 500; color: var(--app-text-secondary);';
+    body.appendChild(refLine);
   }
+  return body;
+}
+
+/**
+ * @param {string} message - 토스트 노출 메시지(글자로만 넣는다)
+ * @param {string} type - 'success' | 'error' | 'info' | 'warning' (모르는 값은 'info')
+ * @param {{reference?: string}} [options] - reference: 서버 문의 번호. 있으면 아래 줄에 따로 보인다.
+ */
+export function showToast(message, type = 'success', options = {}) {
+  const container = ensureToastContainer();
+  if (!container) return;
+  const kind = normalizeToastType(type);
+  const text = String(message ?? '');
+  const reference = String(options?.reference ?? '').trim();
 
   // 이전 타이머 및 스타일 즉시 리셋 (토스트 중복/재호출 시 고착 방지)
   if (window.toastTimer) {
     clearTimeout(window.toastTimer);
     window.toastTimer = null;
   }
+  const generation = (window.__toastGeneration = (window.__toastGeneration || 0) + 1);
 
-  container.innerHTML = iconHtml;
-  const messageEl = document.createElement('span');
-  messageEl.textContent = String(message ?? '');
-  container.appendChild(messageEl);
+  container.querySelectorAll('[data-toast-region]').forEach(region => region.replaceChildren());
+  container.dataset.toastType = kind;
   container.style.opacity = '0';
   container.style.transform = 'translateX(-50%) translateY(20px)';
-  
-  const generation = (window.__toastGeneration = (window.__toastGeneration || 0) + 1);
-  // A background tab pauses rAF: start the hide timer only after this toast is shown.
-  requestAnimationFrame(() => {
+  placeToastContainer(container);
+
+  setTimeout(() => {
+    if (generation !== window.__toastGeneration) return;
+    // 기다리는 사이에 대화상자가 열렸으면(실패 알림 직후 확인 창 등) 그 위로 옮긴다.
+    placeToastContainer(container);
+    const region = container.querySelector(`[data-toast-region="${TOAST_TYPES[kind].live}"]`);
+    if (!region) return;
+    region.replaceChildren(createToastIcon(kind), createToastBody(text, reference));
+    // A background tab pauses rAF: start the hide timer only after this toast is shown.
     requestAnimationFrame(() => {
-      if (generation !== window.__toastGeneration) return;
-      container.style.opacity = '1';
-      container.style.transform = 'translateX(-50%) translateY(0)';
-      if (window.toastTimer) clearTimeout(window.toastTimer);
-      window.toastTimer = setTimeout(() => {
+      requestAnimationFrame(() => {
         if (generation !== window.__toastGeneration) return;
-        container.style.opacity = '0';
-        container.style.transform = 'translateX(-50%) translateY(20px)';
-      }, 3000);
+        container.style.opacity = '1';
+        container.style.transform = 'translateX(-50%) translateY(0)';
+        if (window.toastTimer) clearTimeout(window.toastTimer);
+        window.toastTimer = setTimeout(() => {
+          if (generation !== window.__toastGeneration) return;
+          container.style.opacity = '0';
+          container.style.transform = 'translateX(-50%) translateY(20px)';
+          // 사라진 뒤에는 글도 비워서, 낭독기로 화면을 훑을 때 지난 알림이 남아 있지 않게 한다.
+          setTimeout(() => {
+            if (generation === window.__toastGeneration) region.replaceChildren();
+          }, TOAST_HIDE_TRANSITION_MS);
+        }, toastDuration(kind, text));
+      });
     });
-  });
+  }, TOAST_ANNOUNCE_DELAY_MS);
+}
+
+// 첫 알림도 읽히도록 빈 알림 영역을 미리 만들어 둔다.
+if (typeof document !== 'undefined') {
+  if (document.body) ensureToastContainer();
+  else document.addEventListener('DOMContentLoaded', ensureToastContainer, { once: true });
 }
 
 let viewerBoundaryTimer = null;
@@ -295,7 +424,10 @@ export function showViewerBoundaryNotice(boundary = 'start') {
   const iconClass = vertical
     ? (leadingSide ? 'fa-arrow-up' : 'fa-arrow-down')
     : (leadingSide ? 'fa-arrow-left' : 'fa-arrow-right');
-  notice.innerHTML = `<i class="fa-solid ${iconClass}"></i><span>${isStart ? '첫 페이지입니다' : '마지막 페이지입니다'}</span>`;
+  notice.innerHTML = `<i aria-hidden="true" class="fa-solid ${iconClass}"></i><span></span>`;
+  notice.querySelector('span').textContent = isStart
+    ? (window.i18n?.t?.('viewer.chrome.first_page_notice', '첫 페이지입니다') || '첫 페이지입니다')
+    : (window.i18n?.t?.('viewer.chrome.last_page_notice', '마지막 페이지입니다') || '마지막 페이지입니다');
   notice.classList.remove('visible');
   void notice.offsetWidth;
   notice.classList.add('visible');

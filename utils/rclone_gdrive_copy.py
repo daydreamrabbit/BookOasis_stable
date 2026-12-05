@@ -357,18 +357,16 @@ def validate_remote_access(remote_name, dest_path):
             timeout=DRIVE_API_TIMEOUT,
         )
         if about_resp.status_code != 200:
-            return {'success': False, 'error': f'Drive 계정 정보 조회 실패 (HTTP {about_resp.status_code})'}
+            return {'success': False}
         account_email = (about_resp.json().get('user') or {}).get('emailAddress')
 
         folder_id = resolve_dest_folder(access_token, dest_path, remote_name)
 
         return {'success': True, 'account_email': account_email, 'folder_id': folder_id}
-    except ValueError as e:
-        return {'success': False, 'error': str(e)}
-    except requests.RequestException as e:
-        return {'success': False, 'error': f'네트워크 오류: {e}'}
-    except Exception as e:
-        return {'success': False, 'error': f'알 수 없는 오류: {e}'}
+    except requests.RequestException:
+        raise
+    except ValueError:
+        return {'success': False}
 
 
 # ==============================================================================

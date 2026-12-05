@@ -1,8 +1,9 @@
 /* epub_loader.js – EPUB 챕터 비동기 로더, 이미지 사전디코딩 및 플레이스홀더 복구 엔진 */
 import { state } from '../state.js';
 import { rememberEpubImageSize } from './epub_image_layout.js';
-import { highlightEpubTocChapter } from './txt_toc.js?rev=20261125-reading-note-delete-v1';
+import { highlightEpubTocChapter } from './txt_toc.js';
 import { applyAnnotationsToChunkElement } from './annotation_render.js';
+import { emptyContentHtml } from './viewer_i18n.js';
 
 const epubChapterFetchInFlight = new Set();
 const epubChapterRetryState = new Map();
@@ -136,7 +137,7 @@ export function requestEpubChapterContent(txtChunks, chapterIdx, options = {}) {
     .then(r => r.json())
     .then(async d => {
       if (!isCurrentViewer()) return null;
-      const content = (d && d.content) ? d.content : '<p>내용이 없습니다.</p>';
+      const content = (d && d.content) ? d.content : emptyContentHtml();
       txtChunks[idx] = content;
       epubChapterRetryState.delete(idx);
 
@@ -210,7 +211,7 @@ export function requestEpubChaptersBatch(txtChunks, chapterIndices) {
         if (!Number.isFinite(idx)) continue;
         receivedIdxSet.add(idx);
 
-        const content = ch.content || '<p>내용이 없습니다.</p>';
+        const content = ch.content || emptyContentHtml();
         txtChunks[idx] = content;
         epubChapterRetryState.delete(idx);
 

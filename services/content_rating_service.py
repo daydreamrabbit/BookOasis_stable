@@ -96,6 +96,30 @@ ALLOWED_BOOKS_LV_VALUES = (
 
 
 class ContentRatingService:
+    ADULT_TOKENS = ('성인', 'adult', 'adultonly', 'r18', 'r18+')
+    WEB_NOVEL_TOKENS = ('웹소설', 'webnovel', 'webfiction', 'onlinenovel', 'web小説', '网络小说', '網絡小說')
+    LIGHT_NOVEL_SUFFIXES = ('라이트노벨', '라노벨')
+    LIGHT_NOVEL_FRAGMENT = 'lightnovel'
+
+    @classmethod
+    def _adult_metadata_tokens(cls, genre, tags):
+        text = f"{genre or ''},{tags or ''}".lower().replace('，', ',')
+        tokens = set(''.join(text.split()).split(','))
+        return tokens if not tokens.isdisjoint(cls.ADULT_TOKENS) else set()
+
+    @classmethod
+    def _has_light_novel(cls, tokens):
+        return any(token.endswith(cls.LIGHT_NOVEL_SUFFIXES) or cls.LIGHT_NOVEL_FRAGMENT in token
+                   for token in tokens)
+
+    @classmethod
+    def is_adult_light_novel(cls, genre, tags):
+        return int(cls._has_light_novel(cls._adult_metadata_tokens(genre, tags)))
+
+    @classmethod
+    def is_adult_web_novel(cls, genre, tags):
+        return int(not cls._adult_metadata_tokens(genre, tags).isdisjoint(cls.WEB_NOVEL_TOKENS))
+
     @staticmethod
     def normalize_books_lv(books_lv):
         """books_lv 원문 값을 5단계(0/15/18/19/20) 등급으로 정규화.
@@ -133,61 +157,12 @@ class ContentRatingService:
         return any(kw in combined for kw in keywords)
 
     @staticmethod
-    def _normalized_metadata_tokens(genre, tags):
-        """Normalize genre/tag values into the tokens used by rating facets."""
-        metadata_tokens = []
-        for value in (genre, tags):
-            normalized = str(value or '').replace('，', ',')
-            metadata_tokens.extend(
-                ''.join(token.strip().lower().split())
-                for token in normalized.split(',')
-            )
-        return metadata_tokens
-
-    @staticmethod
-    def is_adult_light_novel(genre, tags):
-        """Return whether metadata identifies an adult light novel.
-
-        A light-novel token must appear together with an adult marker. Keep
-        this rule in sync with the rated-series SQL predicate and detail badge.
-        """
-        metadata_tokens = ContentRatingService._normalized_metadata_tokens(genre, tags)
-        is_light_novel = any(
-            token.endswith('라이트노벨')
-            or token.endswith('라노벨')
-            or 'lightnovel' in token
-            for token in metadata_tokens
-        )
-        has_adult_marker = any(
-            token in {'성인', 'adult', 'adultonly', 'r18', 'r18+'}
-            for token in metadata_tokens
-        )
-        return bool(is_light_novel and has_adult_marker)
-
-    @staticmethod
-    def is_adult_web_novel(genre, tags):
-        """Return whether metadata identifies an adult web novel."""
-        metadata_tokens = ContentRatingService._normalized_metadata_tokens(genre, tags)
-        is_web_novel = any(
-            token.endswith('웹소설')
-            or 'webnovel' in token
-            or 'webfiction' in token
-            or 'onlinenovel' in token
-            or token.endswith('web小説')
-            or token.endswith('网络小说')
-            or token.endswith('網絡小說')
-            for token in metadata_tokens
-        )
-        has_adult_marker = any(
-            token in {'성인', 'adult', 'adultonly', 'r18', 'r18+'}
-            for token in metadata_tokens
-        )
-        return bool(is_web_novel and has_adult_marker)
-
-    @staticmethod
     def compute_effective_level(books_lv, genre, tags, adult_keywords=None):
-        """books_lv와 성인 장르/태그 키워드 매치 결과 중 더 높은 등급을 최종 등급으로 채택"""
+        """원본 등급, 성인 소설 표식, 관리자 키워드 중 가장 높은 등급을 적용한다."""
         level = ContentRatingService.normalize_books_lv(books_lv)
+        tokens = ContentRatingService._adult_metadata_tokens(genre, tags)
+        if not tokens.isdisjoint(ContentRatingService.WEB_NOVEL_TOKENS) or ContentRatingService._has_light_novel(tokens):
+            level = max(level, LEVEL_ADULT_MANGA)
         if ContentRatingService.genre_tag_matches_adult(genre, tags, adult_keywords):
             level = max(level, LEVEL_18)
         return level

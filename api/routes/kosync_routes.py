@@ -11,7 +11,12 @@ KOReader: 설정 → 진행 상황 동기화 → 사용자 지정 동기화 서�
 
 웹(로그인 세션): GET/POST/DELETE /api/kosync/settings - 동기화 비밀번호 설정 상태/설정/해제
 """
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, abort, current_app, jsonify, request, session
+
+from api.helpers.credential_attempts import CredentialAttemptLimited, verify_credential_attempt
+from api.helpers.validation import parse_media_id
+from api.query_errors import query_failure
+from utils.http_errors import request_rejection
 
 from services import kosync_service
 
@@ -27,12 +32,17 @@ def _reply(body, status=200):
 
 
 def _kosync_user():
-    username = request.headers.get('x-auth-user')
-    from utils import auth_throttle
-    auth_throttle.abort_if_blocked('kosync', username)
-    user = kosync_service.authenticate(username, request.headers.get('x-auth-key'))
-    auth_throttle.note_result(bool(user), 'kosync', username)
-    return user
+    name = request.headers.get('x-auth-user')
+    key = request.headers.get('x-auth-key')
+    if not name or not key:
+        return None
+    try:
+        return verify_credential_attempt('kosync', name, lambda: kosync_service.authenticate(name, key))
+    except CredentialAttemptLimited as error:
+        abort(error.protect_response(jsonify(message=str(error))))
+    except Exception:
+        from api.auth import _auth_read_unavailable
+        abort(current_app.make_response(_auth_read_unavailable()))
 
 
 @kosync_bp.route('/kosync/users/create', methods=['POST'])
@@ -68,21 +78,33 @@ def kosync_pull(document):
 
 # ---- 웹 계정 메뉴: 동기화 비밀번호 ----
 
+@kosync_bp.after_request
+def protect_settings_response(response):
+    if request.path == '/api/kosync/settings':
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+    return response
+
+
 def _session_user_id():
-    user_id = session.get('user_id')
-    return int(user_id) if user_id else None
+    return parse_media_id(session.get('user_id'))
 
 
 @kosync_bp.route('/api/kosync/settings', methods=['GET'])
 def kosync_settings_get():
     user_id = _session_user_id()
     if not user_id:
-        return jsonify({'success': False, 'error': '로그인이 필요합니다.'}), 401
+        return request_rejection(401, 'login_required', 'api.login_required')
+    try:
+        enabled = kosync_service.has_sync_password(user_id)
+    except Exception as error:
+        return query_failure(error)
     return jsonify({
         'success': True,
-        'enabled': kosync_service.has_sync_password(user_id),
+        'enabled': enabled,
         'username': session.get('username') or '',
-        'server_url': request.host_url.rstrip('/') + '/kosync',
+        'server_url': request.url_root.rstrip('/') + '/kosync',
     })
 
 
@@ -90,12 +112,18 @@ def kosync_settings_get():
 def kosync_settings_set():
     user_id = _session_user_id()
     if not user_id:
-        return jsonify({'success': False, 'error': '로그인이 필요합니다.'}), 401
-    password = (request.get_json(silent=True) or {}).get('password')
+        return request_rejection(401, 'login_required', 'api.login_required')
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return request_rejection(400, 'kosync_invalid_request', 'api.favorite_json_object_required')
+    password = payload.get('password')
+    minimum = kosync_service.MIN_SYNC_PASSWORD_LENGTH
+    if not isinstance(password, str) or len(password) < minimum:
+        return request_rejection(400, 'kosync_password_too_short', 'header.kosync_password_short', min=minimum)
     try:
         kosync_service.set_sync_password(user_id, password)
-    except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
+    except Exception as error:
+        return query_failure(error)
     return jsonify({'success': True, 'enabled': True})
 
 
@@ -103,6 +131,9 @@ def kosync_settings_set():
 def kosync_settings_clear():
     user_id = _session_user_id()
     if not user_id:
-        return jsonify({'success': False, 'error': '로그인이 필요합니다.'}), 401
-    kosync_service.clear_sync_password(user_id)
+        return request_rejection(401, 'login_required', 'api.login_required')
+    try:
+        kosync_service.clear_sync_password(user_id)
+    except Exception as error:
+        return query_failure(error)
     return jsonify({'success': True, 'enabled': False})

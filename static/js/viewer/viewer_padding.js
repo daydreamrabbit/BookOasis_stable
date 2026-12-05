@@ -158,7 +158,7 @@ export function commitViewerPadding() {
 
   applyMobileTextInsets(wrapper, contentArea, localStorage);
   // 뷰어 설정 강제 갱신 리로딩 호출
-  import('../viewer_txt.js?rev=20260927-tts-session-v8').then(m => {
+  import('../viewer_txt.js').then(m => {
     m.applyTxtSettings();
   }).catch(e => {
     console.error('[Viewer-Padding] Failed to load viewer_txt.js:', e);

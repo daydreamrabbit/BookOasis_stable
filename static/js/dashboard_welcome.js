@@ -1,5 +1,5 @@
 // Presentation only: keep the existing navigation, permissions and widget APIs.
-import {selectCategory} from './category_navigation.js?rev=20260920-library-content-kind-v2';
+import {selectCategory} from './category_navigation.js';
 import './home_welcome_banner.js';
 
 if (!window.__bookoasisWelcomeBound) {

@@ -33,6 +33,13 @@ function escapeHtml(value) {
         .replace(/'/g, '&#39;');
 }
 
+// 언어팩 문구. 키가 없거나 언어팩이 아직 없으면 한국어 기본값을 쓴다.
+function tr(key, fallback, vars = {}) {
+    const value = window.i18n?.t?.(key, vars);
+    if (value && value !== key) return value;
+    return Object.entries(vars).reduce((text, [name, item]) => text.split(`{${name}}`).join(String(item)), fallback);
+}
+
 export async function initFloatingFilter() {
     const modal = document.getElementById('floating-filter-modal');
     const header = document.getElementById('filter-modal-header');
@@ -51,18 +58,32 @@ export async function initFloatingFilter() {
     syncReadFilterUI();
     updateActiveFilterBar();
     if (!document.getElementById('genre-tag-filter-mode')) {
+        // 글자에 data-i18n을 달아 언어를 바꾸면 translateDOM이 함께 바꾼다. select의 이름은 보이는 글자다.
         const label = document.createElement('label');
         label.className = 'filter-match-mode';
-        label.textContent = '선택값 연결';
+        const text = document.createElement('span');
+        text.id = 'genre-tag-filter-mode-label';
+        text.dataset.i18n = 'filter.match_mode';
+        text.textContent = tr('filter.match_mode', '선택값 연결');
         const mode = document.createElement('select');
         mode.id = 'genre-tag-filter-mode';
-        mode.setAttribute('aria-label', '장르·태그 AND/OR');
-        for (const [value, text] of [['and', '모두 포함 AND'], ['or', '하나 이상 OR']]) {
-            const option = document.createElement('option'); option.value=value; option.textContent=text; mode.append(option);
+        mode.setAttribute('aria-labelledby', text.id);
+        for (const [value, key, fallback] of [['and', 'filter.match_all', '모두 포함 AND'], ['or', 'filter.match_any', '하나 이상 OR']]) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.dataset.i18n = key;
+            option.textContent = tr(key, fallback);
+            mode.append(option);
         }
         mode.value = state.filterMode || 'and';
-        label.append(mode); searchInput?.parentElement?.after(label);
+        label.append(text, mode); searchInput?.parentElement?.after(label);
     }
+    // 칩·고른 칩·알림 바는 그때그때 만드는 글자라 언어를 바꾸면 다시 그린다.
+    window.addEventListener('bookoasis_language_changed', () => {
+        renderChips();
+        renderSelectedChips();
+        updateActiveFilterBar();
+    });
 
     // 드래그 앤 드롭 바인딩
     header.addEventListener('mousedown', dragStart);
@@ -71,6 +92,13 @@ export async function initFloatingFilter() {
 
     // 버튼 이벤트 바인딩
     btnClose.addEventListener('click', closeFilterModal);
+    // Esc로 창을 닫는다(초점은 위 closeFilterModal이 연 단추로 돌려준다). 한글 조합 중의 Esc는 조합 취소로 둔다.
+    modal.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || event.isComposing || modal.style.display === 'none') return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeFilterModal();
+    });
     window.addEventListener('bookoasis:view-changing', event => {
         if (event.detail?.viewName !== 'grid') closeFilterModal();
     });
@@ -211,9 +239,9 @@ export function setMetadataFilterState({ genres = [], tags = [] } = {}) {
     state.filterTags = Array.from(selectedTags);
 }
 
-async function prepareTargetCategoryForQuickFilter(metadataFilters = null) {
+async function prepareTargetCategoryForQuickFilter(metadataFilters = null, { reload = false } = {}) {
     const targetCategoryId = getScopedLibraryIdForTagFilter();
-    const shouldSwitchCategory = String(state.currentLibraryId) !== String(targetCategoryId);
+    const shouldSwitchCategory = reload || String(state.currentLibraryId) !== String(targetCategoryId);
     if (shouldSwitchCategory && typeof window.selectCategory === 'function') {
         // The quick-filter history entry is created by leaveDetailForQuickFilter.
         // Do not add a second category entry or Back would stop there instead of
@@ -239,7 +267,11 @@ async function applySingleFilter(type, value, options = {}) {
         tags: options.replace ? [] : Array.from(selectedTags),
     };
     filters[type === 'genre' ? 'genres' : 'tags'].push(normalizedValue);
-    const categoryLoaded = await prepareTargetCategoryForQuickFilter(filters);
+    // 상세검색이 켜져 있으면 목록·합계는 상세검색 조건으로만 요청된다(filterBooks). 빠른 검색은 그 장르·태그 하나로
+    // 찾는 것이므로 상세검색을 끝내고 목록을 다시 연다(카테고리를 옮길 때와 같은 길). 상세검색 결과로는 뒤로 가기로 돌아간다.
+    // 전에는 상세검색이 'all'에서 열려 카테고리를 옮기지 않았고, 고른 장르가 필터 바에만 보이고 요청에는 실리지 않았다.
+    const leaveAdvancedSearch = Boolean(options.replace && state.advancedSearch);
+    const categoryLoaded = await prepareTargetCategoryForQuickFilter(filters, { reload: leaveAdvancedSearch });
     setMetadataFilterState(filters);
 
     // 현재 탭을 맞춰 두면 사용자가 필터 모달을 열 때 선택 상태를 직관적으로 확인 가능
@@ -301,10 +333,15 @@ async function leaveDetailForQuickFilter() {
 }
 
 // Close the surface only; retain the existing filter/navigation state policy.
+// 창 안에 키보드 초점이 있으면(적용·닫기·Esc) 창을 연 단추로 돌려준다. 숨기기만 하면 초점이 문서(body)로 빠져 다음 Tab이
+// 처음부터 시작했다. 초점이 창 밖이면(카테고리 이동·바깥 클릭) 그대로 둔다. 연 단추가 숨어 있으면(다른 보기로 바뀌며 닫힘) 브라우저가 초점을 주지 않는다.
 export function closeFilterModal() {
     const modal = document.getElementById('floating-filter-modal');
+    const focusInside = !!modal && modal.style.display !== 'none' && modal.contains(document.activeElement);
     if (modal) modal.style.display = 'none';
     activeDrag = false;
+    if (!focusInside) return;
+    document.getElementById('btn-open-filter')?.focus();
 }
 
 // 모달 토글
@@ -315,12 +352,48 @@ export function toggleFilterModal() {
     if (modal.style.display === 'none') {
         modal.style.display = 'flex';
         syncReadFilterUI();
+        syncSelectionFromAdvancedSearch();
         positionFilterModal();
         // 카테고리/스코프 변경 시 stale 데이터가 남지 않도록 모달 오픈마다 재조회
         loadGenresAndTagsData();
     } else {
         closeFilterModal();
     }
+}
+
+// 상세검색이 켜져 있으면 장르·태그의 포함 조건은 상세검색(state.advancedSearch)에 있다. 상세검색을 적용하면 이동하면서
+// 필터 창의 선택이 비워지므로, 열 때 그 값으로 선택과 연결 방식을 맞춘다. 전에는 빈 선택으로 '필터 적용'을 누르면
+// 상세검색에서 포함한 장르·태그가 사라졌다.
+function syncSelectionFromAdvancedSearch() {
+    const advanced = state.advancedSearch;
+    if (!advanced) return;
+    const values = list => (Array.isArray(list) ? list : []).map(normalizeMetadataToken).filter(Boolean);
+    selectedGenres = new Set(values(advanced.genre));
+    selectedTags = new Set(values(advanced.tags));
+    const mode = document.getElementById('genre-tag-filter-mode');
+    if (mode) mode.value = advanced.genre_mode === 'or' ? 'or' : 'and';
+    renderSelectedChips();
+}
+
+// 필터 창에서 고른 장르·태그는 상세검색의 포함 조건이 된다. 같은 값이 상세검색의 제외 목록에 있으면 뺀다
+// (마지막 선택이 이긴다). 전에는 둘 다 남아 '장르: SF'와 '장르 제외: SF' 칩이 함께 보이고 서버는 제외를 따랐다.
+function mergeIntoAdvancedSearch(advanced) {
+    const genres = Array.from(selectedGenres);
+    const tags = Array.from(selectedTags);
+    const key = value => normalizeMetadataToken(value).toLocaleLowerCase();
+    const without = (list, picked) => {
+        const keys = new Set(picked.map(key));
+        return (Array.isArray(list) ? list : []).filter(value => !keys.has(key(value)));
+    };
+    return {
+        ...advanced,
+        genre: genres,
+        tags,
+        exclude_genre: without(advanced.exclude_genre, genres),
+        exclude_tags: without(advanced.exclude_tags, tags),
+        genre_mode: state.filterMode,
+        tags_mode: state.filterMode,
+    };
 }
 
 let filterDataRequestId = 0;
@@ -410,6 +483,8 @@ function renderChips() {
     const searchVal = document.getElementById('filter-search-input').value.trim().toLowerCase();
     
     if (!wrapper) return;
+    // 다시 그려도 초점은 그 칩에 남는다(Enter·Space로 고른 뒤, 언어를 바꾼 뒤).
+    const focusedValue = wrapper.contains(document.activeElement) ? document.activeElement.dataset.value : undefined;
     wrapper.innerHTML = '';
 
     const list = currentTab === 'genres' ? genresData : tagsData;
@@ -419,22 +494,25 @@ function renderChips() {
     const filteredList = list.filter(item => item.toLowerCase().includes(searchVal));
 
     if (filteredList.length === 0) {
-        const noResultText = (window.i18n && typeof window.i18n.t === 'function')
-            ? window.i18n.t('filter.no_results', '검색 결과가 없습니다.')
-            : '검색 결과가 없습니다.';
-        wrapper.innerHTML = `<span style="font-size: 0.8rem; color: var(--app-text-muted); margin: 1rem auto;">${noResultText}</span>`;
+        const noResultText = tr('filter.no_results', '검색 결과가 없습니다.');
+        wrapper.innerHTML = `<span style="font-size: 0.8rem; color: var(--app-text-muted); margin: 1rem auto;">${escapeHtml(noResultText)}</span>`;
         return;
     }
 
     filteredList.forEach(item => {
-        const chip = document.createElement('div');
+        // 키보드로도 고르도록 단추로 그리고, 골랐는지는 aria-pressed로 알린다.
+        const chip = document.createElement('button');
+        chip.type = 'button';
         chip.className = `filter-chip-item ${selectedSet.has(item) ? 'active' : ''}`;
-        chip.innerText = item;
+        chip.setAttribute('aria-pressed', String(selectedSet.has(item)));
+        chip.dataset.value = item;
+        chip.textContent = item;
         chip.addEventListener('click', () => {
             toggleChipSelection(item);
         });
         wrapper.appendChild(chip);
     });
+    if (focusedValue !== undefined) [...wrapper.children].find(chip => chip.dataset.value === focusedValue)?.focus();
 }
 
 // 칩 선택/해제 토글
@@ -457,10 +535,18 @@ function renderSelectedChips() {
     const container = document.getElementById('selected-chips-container');
     if (!container) return;
 
+    // 뺀 칩에 있던 초점은 그 자리의 다음 칩으로, 남은 칩이 없으면 검색칸으로 간다.
+    const focusedIndex = [...container.children].indexOf(document.activeElement);
+    const restoreFocus = () => {
+        if (focusedIndex < 0) return;
+        const chips = container.children;
+        (chips[Math.min(focusedIndex, chips.length - 1)] || document.getElementById('filter-search-input'))?.focus();
+    };
     container.innerHTML = '';
     
     if (selectedGenres.size === 0 && selectedTags.size === 0) {
         container.style.display = 'none';
+        restoreFocus();
         return;
     }
 
@@ -475,13 +561,18 @@ function renderSelectedChips() {
         const chip = createSelectedChipElement('tags', tag);
         container.appendChild(chip);
     });
+    restoreFocus();
 }
 
 function createSelectedChipElement(type, value) {
-    const chip = document.createElement('div');
+    const isGenre = type === 'genres';
+    const text = isGenre ? tr('filter.selected_genre', '[장르] {value}', { value }) : tr('filter.selected_tag', '[태그] {value}', { value });
+    const chip = document.createElement('button');
+    chip.type = 'button';
     chip.className = 'filter-chip-selected';
-    chip.title = `[${type === 'genres' ? '장르' : '태그'}] ${value}`;
-    chip.innerHTML = `<span>[${type === 'genres' ? '장르' : '태그'}] ${escapeHtml(value)}</span> <i class="fa-solid fa-xmark" style="font-size: 0.7rem;"></i>`;
+    chip.title = text;
+    chip.setAttribute('aria-label', isGenre ? tr('filter.remove_genre', '장르 {value} 빼기', { value }) : tr('filter.remove_tag', '태그 {value} 빼기', { value }));
+    chip.innerHTML = `<span>${escapeHtml(text)}</span> <i aria-hidden="true" class="fa-solid fa-xmark" style="font-size: 0.7rem;"></i>`;
     chip.addEventListener('click', () => {
         if (type === 'genres') {
             selectedGenres.delete(value);
@@ -497,7 +588,7 @@ function createSelectedChipElement(type, value) {
 // 필터 적용
 export async function applyFilters() {
     state.filterMode = document.getElementById('genre-tag-filter-mode')?.value || 'and';
-    if (state.advancedSearch) state.advancedSearch = {...state.advancedSearch, genre:Array.from(selectedGenres), tags:Array.from(selectedTags), genre_mode:state.filterMode, tags_mode:state.filterMode};
+    if (state.advancedSearch) state.advancedSearch = mergeIntoAdvancedSearch(state.advancedSearch);
     // 선택된 필터 값을 state 객체에 보관하여 도서 검색과 결합할 수 있도록 전달
     const filters = { genres: Array.from(selectedGenres), tags: Array.from(selectedTags) };
     const categoryLoaded = await prepareTargetCategoryForQuickFilter(filters);
@@ -520,6 +611,9 @@ export function resetAllFilters() {
     storeReadFilter('');
     syncReadFilterUI();
     clearFilterState();
+    // 필터 창은 상세검색의 포함 장르·태그를 선택으로 보여 준다. 초기화하면 그것도 비운다. 제외 조건은 필터 창에 보이지
+    // 않으므로 그대로 둔다(filterBooks가 기록과 상세검색 칩을 갱신한다).
+    if (state.advancedSearch) state.advancedSearch = {...state.advancedSearch, genre: [], tags: []};
     
     document.getElementById('filter-search-input').value = '';
     renderChips();
@@ -613,42 +707,69 @@ export function updateActiveFilterBar() {
     if (!bar || !badgeContainer) return;
 
     const readFilter = state.currentLibraryType === 'video' ? '' : (state.readFilter || '');
-    const totalFilters = selectedGenres.size + selectedTags.size + (readFilter ? 1 : 0);
+    // 목록이 요청한 값(적용한 값)을 그린다. 필터 창에서 고르고 아직 적용하지 않은 값은 넣지 않는다.
+    const genres = appliedValues(state.filterGenres);
+    const tags = appliedValues(state.filterTags);
+    const totalFilters = genres.length + tags.length + (readFilter ? 1 : 0);
+    // 푼 필터의 '×'에 있던 초점은 그 자리의 다음 '×'로, 남은 필터가 없으면 필터 단추로 간다.
+    const removeButtons = () => [...badgeContainer.querySelectorAll('[data-role="active-filter-remove"]')];
+    const focusedIndex = removeButtons().indexOf(document.activeElement);
     if (totalFilters === 0) {
         bar.style.display = 'none';
         badgeContainer.innerHTML = '';
+        if (focusedIndex >= 0) document.getElementById('btn-open-filter')?.focus();
         return;
     }
 
+    // '×'는 키보드로도 누르는 단추이고, 무엇을 푸는지 이름을 단다.
+    const remove = (type, value, label) => `<button type="button" class="filter-remove-btn" data-role="active-filter-remove" data-filter-type="${type}"${value === null ? '' : ` data-filter-value="${escapeHtml(value)}"`} aria-label="${escapeHtml(tr('filter.remove_filter', '{value} 필터 해제', { value: label }))}"><i aria-hidden="true" class="fa-solid fa-xmark"></i></button>`;
     let html = '';
-    if (readFilter) html += `<span class="active-filter-item"><i class="fa-solid fa-book-open"></i> ${readFilter === 'only_read' ? '읽은 도서만' : '읽은 도서 제외'}<span class="filter-remove-btn" data-role="active-filter-remove" data-filter-type="read"><i class="fa-solid fa-xmark"></i></span></span>`;
-    selectedGenres.forEach(genre => {
+    if (readFilter) {
+        const readLabel = readFilter === 'only_read' ? tr('filter.read_only', '읽은 도서만') : tr('filter.read_exclude', '읽은 도서 제외');
+        html += `<span class="active-filter-item"><i aria-hidden="true" class="fa-solid fa-book-open"></i> ${escapeHtml(readLabel)}${remove('read', null, readLabel)}</span>`;
+    }
+    genres.forEach(genre => {
         html += `<span class="active-filter-item">
-            <i class="fa-solid fa-list-ul"></i> ${escapeHtml(genre)}
-            <span class="filter-remove-btn" data-role="active-filter-remove" data-filter-type="genre" data-filter-value="${escapeHtml(genre)}"><i class="fa-solid fa-xmark"></i></span>
+            <i aria-hidden="true" class="fa-solid fa-list-ul"></i> ${escapeHtml(genre)}
+            ${remove('genre', genre, genre)}
         </span>`;
     });
-    selectedTags.forEach(tag => {
+    tags.forEach(tag => {
         html += `<span class="active-filter-item">
-            <i class="fa-solid fa-tag"></i> ${escapeHtml(tag)}
-            <span class="filter-remove-btn" data-role="active-filter-remove" data-filter-type="tag" data-filter-value="${escapeHtml(tag)}"><i class="fa-solid fa-xmark"></i></span>
+            <i aria-hidden="true" class="fa-solid fa-tag"></i> ${escapeHtml(tag)}
+            ${remove('tag', tag, tag)}
         </span>`;
     });
 
     badgeContainer.innerHTML = html;
     bar.style.display = 'flex';
+    if (focusedIndex >= 0) {
+        const buttons = removeButtons();
+        buttons[Math.min(focusedIndex, buttons.length - 1)]?.focus();
+    }
 }
 
+function appliedValues(list) {
+    return (Array.isArray(list) ? list : []).map(normalizeMetadataToken).filter(Boolean);
+}
+
+// 알림 바의 '×'는 적용한 값에서 그 하나만 빼고 다시 적용한다(연결 방식도 적용한 값).
+// 필터 창에서 고르고 적용하지 않은 값은 버린다. 전에는 그 값이 함께 적용됐다.
 export function removeActiveFilterItem(type, value) {
     if (type === 'read') return setReadFilter('');
+    selectedGenres = new Set(appliedValues(state.filterGenres));
+    selectedTags = new Set(appliedValues(state.filterTags));
+    const key = normalizeMetadataToken(value);
     if (type === 'genre') {
-        selectedGenres.delete(value);
+        selectedGenres.delete(key);
     } else if (type === 'tag') {
-        selectedTags.delete(value);
+        selectedTags.delete(key);
     }
+    const mode = document.getElementById('genre-tag-filter-mode');
+    if (mode) mode.value = state.filterMode === 'or' ? 'or' : 'and';
     renderChips();
     renderSelectedChips();
-    applyFilters();
+    return applyFilters();
 }
 window.removeActiveFilterItem = removeActiveFilterItem;
 

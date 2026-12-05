@@ -40,6 +40,14 @@ CODE_EMBEDDED_METADATA_READ = 'embedded_metadata_read'
 # 관리자가 카드에서 직접 [해결됨]으로 닫을 수 있는 코드 (스캐너 코드는 다음 스캔이 판단하므로 제외)
 ADMIN_RESOLVABLE_CODES = (CODE_USER_REPORT,)
 
+
+class ProblemCardActionRejected(ValueError):
+    def __init__(self, code, status=400):
+        super().__init__(code)
+        self.code = code
+        self.status = status
+
+
 # 코드 → 화면 문구(i18n 키: static/i18n/*.json "problems.code.<code>.title/detail"), 기본 심각도, 조치 목록.
 # 조치 이름은 화면에서 버튼으로 바뀐다("problems.action.<id>"). 실제 동작은 알림센터 단계에서 연결한다.
 CATALOG = {
@@ -179,7 +187,7 @@ class ProblemService:
     @staticmethod
     def report(code, target_type, target_id, *, db_type='general', library_id=None, severity=None,
                source='scanner', target_path=None, series_key=None, title=None, detail=None,
-               message=None, context=None, group_key=None):
+               message=None, context=None, group_key=None, require_storage=False):
         """문제 발생을 기록한다. 같은 대상·코드로 다시 부르면 횟수만 늘어난다. 실패해도 예외를 내지 않는다."""
         try:
             if target_type not in TARGET_TYPES:
@@ -210,6 +218,8 @@ class ProblemService:
             }, now_ms())
             return True
         except Exception as e:
+            if require_storage:
+                raise
             print(f"[ProblemService] report '{code}' {target_type}:{target_id} failed: {e}")
             return False
 
@@ -284,12 +294,14 @@ class ProblemService:
 
     # ---- 카드 ----
     @staticmethod
-    def list_cards(include_muted=False):
+    def list_cards(include_muted=False, *, require_storage=False):
         """열린 문제 카드 목록. 음소거된 카드는 그 뒤로 대상이 늘었을 때만 다시 보인다.
         유예 시간(grace_sec)이 있는 코드는 열린 지 그만큼 지나기 전엔 보이지 않는다(순단 무시)."""
         try:
             groups = ProblemRepository.list_groups()
         except Exception as e:
+            if require_storage:
+                raise
             print(f"[ProblemService] list_cards failed: {e}")
             return []
         try:
@@ -336,19 +348,11 @@ class ProblemService:
 
     @staticmethod
     def list_card_series(group_key, limit=50, offset=0):
-        try:
-            return ProblemRepository.list_group_series(group_key, limit=limit, offset=offset)
-        except Exception as e:
-            print(f"[ProblemService] list_card_series '{group_key}' failed: {e}")
-            return []
+        return ProblemRepository.list_group_series(group_key, limit=limit, offset=offset)
 
     @staticmethod
     def list_card_items(group_key, series_key=None, limit=50, offset=0):
-        try:
-            rows, total = ProblemRepository.list_group_items(group_key, series_key=series_key, limit=limit, offset=offset)
-        except Exception as e:
-            print(f"[ProblemService] list_card_items '{group_key}' failed: {e}")
-            return [], 0
+        rows, total = ProblemRepository.list_group_items(group_key, series_key=series_key, limit=limit, offset=offset)
         for r in rows:
             r['first_seen_at'] = to_iso(r.get('first_seen_ms'))
             r['last_seen_at'] = to_iso(r.get('last_seen_ms'))
@@ -375,7 +379,7 @@ class ProblemService:
         """[해결됨]: 카드의 열린 행을 모두 해결 처리한다 (ADMIN_RESOLVABLE_CODES 카드만). 해결한 행 수."""
         code = str(group_key or '').split('|', 1)[0]
         if code not in ADMIN_RESOLVABLE_CODES:
-            raise ValueError('이 카드는 직접 해결 처리할 수 없습니다 (다음 스캔에서 자동 해제됩니다).')
+            raise ProblemCardActionRejected('manual_resolution_unavailable')
         total = 0
         while True:
             rows, _count = ProblemRepository.list_group_items(group_key, limit=500, offset=0)

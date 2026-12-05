@@ -14,6 +14,8 @@ import { positionMenuAtPoint, hideFloatingMenu } from '../context_menu_manager.j
 import { encodeRange, wrapRangeWithMark } from './annotation_anchor.js';
 import { addAnnotationLocal, removeAnnotationLocal, getAnnotationById } from './annotation_state.js';
 import { rawChunkStartOffset } from './annotation_render.js';
+import { vt, translateViewerChrome, onViewerLanguageChange } from './viewer_i18n.js';
+import { readReaderNoteResponse, showReaderNoteFailure } from './reader_note_feedback.js';
 import {
   configureAnnotationContextMenu,
   showAnnotationContextMenu,
@@ -31,6 +33,8 @@ const HIGHLIGHT_COLORS = [
   ['#65d6d0', '청록'],
   ['#f28b82', '분홍'],
 ];
+// 색 이름 번역 키(viewer.highlight.*). 위 목록의 한국어 이름은 사전이 없을 때 쓴다.
+const HIGHLIGHT_COLOR_KEYS = { '#f4d35e': 'yellow', '#c9d84a': 'lime', '#c77dff': 'purple', '#65d6d0': 'teal', '#f28b82': 'pink' };
 
 let bound = false;
 let getTxtChunksFn = () => [];
@@ -52,7 +56,7 @@ function ensureToggleButton() {
   btn = document.createElement('button');
   btn.id = TOGGLE_ID;
   btn.type = 'button';
-  btn.title = '형광펜 모드 켜기/끄기';
+  btn.title = vt('viewer.highlight.toggle_title', '형광펜 모드 켜기/끄기');
   btn.textContent = '🖍️';
   btn.style.cssText = [
     // 우측 중앙에 크게 떠 있으면 태블릿 해상도에서 본문을 가려 읽기 방해가 크므로 작은
@@ -105,7 +109,9 @@ export function setHighlightMode(active) {
   }
   if (typeof window.showToast === 'function') {
     window.showToast(
-      highlightModeActive ? '형광펜 모드 켜짐 — 텍스트를 드래그해 선택하세요' : '형광펜 모드 꺼짐',
+      highlightModeActive
+        ? vt('viewer.highlight.mode_on', '형광펜 모드 켜짐 — 텍스트를 드래그해 선택하세요')
+        : vt('viewer.highlight.mode_off', '형광펜 모드 꺼짐'),
       'info'
     );
   }
@@ -138,6 +144,22 @@ export function setAnnotationUiEnabled(enabled) {
   if (btn) btn.style.display = enabled ? 'flex' : 'none';
 }
 
+// 선택 메뉴의 이름은 화면 언어를 따른다. 메뉴를 만들 때와 언어를 바꿀 때 다시 붙인다.
+function labelSelectionMenu(menu) {
+  if (!menu) return;
+  menu.setAttribute('aria-label', vt('viewer.highlight.selection_menu', '선택한 텍스트 메뉴'));
+  menu.querySelectorAll('[data-selection-color]').forEach((button) => {
+    const color = button.dataset.selectionColor;
+    const fallback = (HIGHLIGHT_COLORS.find(([value]) => value === color) || [])[1] || '';
+    const name = vt(`viewer.highlight.${HIGHLIGHT_COLOR_KEYS[color]}`, fallback);
+    const label = vt('viewer.highlight.color_name', '{color} 형광펜', { color: name });
+    button.setAttribute('aria-label', label);
+    button.title = label;
+  });
+  translateViewerChrome(menu);
+}
+onViewerLanguageChange(() => labelSelectionMenu(document.getElementById(BUTTON_ID)));
+
 function ensureButton() {
   let btn = document.getElementById(BUTTON_ID);
   if (btn) return btn;
@@ -147,12 +169,13 @@ function ensureButton() {
   btn.setAttribute('role', 'toolbar');
   btn.setAttribute('aria-label', '선택한 텍스트 메뉴');
   btn.innerHTML = `
-    <div class="viewer-selection-colors" aria-label="형광펜 색상">
+    <div class="viewer-selection-colors" data-i18n-aria-label="viewer.highlight.colors" aria-label="형광펜 색상">
       ${HIGHLIGHT_COLORS.map(([color, label]) => `<button type="button" data-selection-color="${color}" aria-label="${label} 형광펜" title="${label} 형광펜" style="--selection-color:${color}"></button>`).join('')}
     </div>
-    <button type="button" class="viewer-selection-action" data-selection-action="memo"><i class="fa-regular fa-note-sticky"></i><span>메모 추가</span></button>
-    <button type="button" class="viewer-selection-action" data-selection-action="search"><i class="fa-solid fa-magnifying-glass"></i><span>본문 검색</span></button>`;
+    <button type="button" class="viewer-selection-action" data-selection-action="memo"><i aria-hidden="true" class="fa-regular fa-note-sticky"></i><span data-i18n="viewer.highlight.add_memo">메모 추가</span></button>
+    <button type="button" class="viewer-selection-action" data-selection-action="search"><i aria-hidden="true" class="fa-solid fa-magnifying-glass"></i><span data-i18n="viewer.highlight.search_text">본문 검색</span></button>`;
   getModalRoot().appendChild(btn);
+  labelSelectionMenu(btn);
   // 메뉴 버튼을 누르는 순간 브라우저 선택이 해제되지 않게 한다.
   btn.addEventListener('mousedown', (event) => event.preventDefault());
   btn.addEventListener('click', (event) => {
@@ -291,22 +314,23 @@ async function createPendingAnnotation({ color = '#f4d35e', note = null } = {}) 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
-    if (data && data.success) {
-      const created = { id: data.annotation_id, book_id: bookId, user_id: null, plugin_marker: null, ...payload };
+    const result = await readReaderNoteResponse(res);
+    if (result.ok) {
+      const created = { id: result.data.annotation_id, book_id: bookId, user_id: null, plugin_marker: null, ...payload };
       addAnnotationLocal(created);
       wrapRangeWithMark(range, { id: created.id, color: created.color });
-    } else if (typeof window.showToast === 'function') {
-      window.showToast(data && data.error ? data.error : '형광펜 추가에 실패했습니다.', 'error');
+    } else {
+      showReaderNoteFailure(result.failure, 'viewer.highlight.add_failed', '형광펜 추가에 실패했습니다.');
     }
   } catch (e) {
     console.error('[Annotation] create failed', e);
+    showReaderNoteFailure({}, 'viewer.highlight.add_failed', '형광펜 추가에 실패했습니다.');
   }
 }
 
 function addMemoToPendingSelection() {
   if (!pending) return;
-  const note = window.prompt('선택한 문장에 남길 메모를 입력하세요.');
+  const note = window.prompt(vt('viewer.highlight.memo_prompt', '선택한 문장에 남길 메모를 입력하세요.'));
   if (note === null) return;
   createPendingAnnotation({ color: '#f4d35e', note: note.trim() || null });
 }
@@ -316,7 +340,7 @@ async function searchPendingSelection() {
   if (!query) return;
   hideButton();
   window.getSelection()?.removeAllRanges();
-  const { openViewerSearchPanel } = await import('./ridi_panels.js?rev=20260922-reader-session-v45');
+  const { openViewerSearchPanel } = await import('./ridi_panels.js');
   openViewerSearchPanel(query);
 }
 
@@ -324,8 +348,8 @@ async function deleteAnnotationById(annotationId) {
   if (!annotationId) return;
   const annotation = getAnnotationById(annotationId);
   const confirmMsg = annotation && annotation.note
-    ? `이 하이라이트를 삭제할까요?\n메모: ${annotation.note}`
-    : '이 하이라이트를 삭제할까요?';
+    ? vt('viewer.highlight.delete_confirm_note', '이 하이라이트를 삭제할까요?\n메모: {note}', { note: annotation.note })
+    : vt('viewer.highlight.delete_confirm', '이 하이라이트를 삭제할까요?');
   if (!window.confirm(confirmMsg)) return;
 
   const dbType = state.currentLibraryType;

@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { loadBooksList, normalizeMetadataToken } from './book_list.js?rev=20260920-mobile-request-cancel-v4';
+import { loadBooksList, normalizeMetadataToken } from './book_list.js';
 import * as api from './api.js';
 
 // 초성/알파벳 분류 로직은 서버(services/series_service.py의 _get_initial)에서 동일하게 수행하여
@@ -17,6 +17,12 @@ export function mountIndexScrollbar() {
   const sortDir = state.currentSortDirection || 'asc';
   // 추가일 정렬(최신/과거)에서는 우측 초성 바로가기를 숨깁니다.
   if (sortDir === 'date_desc' || sortDir === 'date_asc') {
+    return;
+  }
+
+  // 빈 목록에는 건너뛸 곳이 없다. 붙이지 않고, 앞 목록에서 붙어 있던 것은 뗀다.
+  if (!(state.currentBooksData || []).length) {
+    unmountIndexScrollbar();
     return;
   }
 

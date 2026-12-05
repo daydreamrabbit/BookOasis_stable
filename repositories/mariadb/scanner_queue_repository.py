@@ -4,7 +4,9 @@ scanner_queue_repository.py – MariaDB 전용 백그라운드 스캐너 작업 
 """
 import datetime
 import json
+import time
 import database
+from repositories.scan_queue_status import read_queue_status, read_recent_scans
 
 class ScannerQueueRepository:
     @staticmethod
@@ -29,11 +31,13 @@ class ScannerQueueRepository:
                     """
                     UPDATE scanner_tasks
                     SET status = 'pending', stage = '워커 재기동 후 자동 이어서 수행', worker_pid = NULL
-                    WHERE id = %s AND status IN ('running', 'exit_pending')
+                    WHERE id = %s AND status IN ('running', 'exit_pending') AND worker_pid <=> %s
                     """,
-                    (row['id'],)
+                    (row['id'], pid)
                 )
-                restored_count += cursor.rowcount
+                if not cursor.rowcount:
+                    continue
+                restored_count += 1
 
                 if row['task_type'] == 'library_scan' and row['kwargs']:
                     try:
@@ -90,9 +94,9 @@ class ScannerQueueRepository:
                         """
                         UPDATE scanner_tasks 
                         SET status = 'pending', stage = 'Worker restarted (Auto-Resumed)', worker_pid = NULL
-                        WHERE id = %s
+                        WHERE id = %s AND status IN ('running', 'exit_pending') AND worker_pid <=> %s
                         """,
-                        (row['id'],)
+                        (row['id'], pid)
                     )
                     cleaned_count += cursor.rowcount
 
@@ -169,8 +173,9 @@ class ScannerQueueRepository:
             conn.close()
 
     @staticmethod
-    def insert_task(task_type, task_key, kwargs_json, now_str):
-        conn = database.get_connection('general')
+    def insert_task(task_type, task_key, kwargs_json, now_str, *, connection=None):
+        owns_connection = connection is None
+        conn = database.get_connection('general') if owns_connection else connection
         cursor = conn.cursor()
         try:
             cursor.execute(
@@ -180,17 +185,21 @@ class ScannerQueueRepository:
                 """,
                 (task_type, task_key, kwargs_json, now_str)
             )
-            conn.commit()
+            if owns_connection:
+                conn.commit()
             return cursor.rowcount > 0
-        except Exception as e:
-            conn.rollback()
-            raise e
+        except Exception:
+            if owns_connection:
+                conn.rollback()
+            raise
         finally:
-            conn.close()
+            if owns_connection:
+                conn.close()
 
     @staticmethod
-    def update_task_to_pending(task_id, task_type, kwargs_json, now_str, force_requeue=False):
-        conn = database.get_connection('general')
+    def update_task_to_pending(task_id, task_type, kwargs_json, now_str, force_requeue=False, *, connection=None):
+        owns_connection = connection is None
+        conn = database.get_connection('general') if owns_connection else connection
         cursor = conn.cursor()
         try:
             # Force may restart a finished job, never overwrite a live worker.
@@ -206,18 +215,109 @@ class ScannerQueueRepository:
                     enqueue_at = %s,
                     started_at = NULL,
                     finished_at = NULL,
+                    worker_pid = NULL,
+                    cancel_requested = 0,
                     error_message = NULL
                 {where_clause}
                 """,
                 (task_type, kwargs_json, now_str, task_id)
             )
-            conn.commit()
+            if owns_connection:
+                conn.commit()
             return cursor.rowcount > 0
-        except Exception as e:
-            conn.rollback()
-            raise e
+        except Exception:
+            if owns_connection:
+                conn.rollback()
+            raise
         finally:
-            conn.close()
+            if owns_connection:
+                conn.close()
+
+    @staticmethod
+    def _run_schedule_transaction(write):
+        for attempt in range(3):
+            try:
+                with database.connection('general') as conn:
+                    cursor = conn.cursor()
+                    try:
+                        cursor.execute('START TRANSACTION')
+                        result = write(conn, cursor)
+                        conn.commit()
+                        return result
+                    except Exception:
+                        conn.rollback()
+                        raise
+            except Exception as exc:
+                if attempt == 2 or not exc.args or exc.args[0] not in (1205, 1213):
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+
+    @classmethod
+    def get_or_create_schedule_baseline(cls, now_epoch):
+        """Keep the first scheduler start time in the reserved empty-key row."""
+        if type(now_epoch) is not int or now_epoch < 0:
+            raise ValueError('now_epoch must be a nonnegative UTC epoch integer')
+        select = "SELECT last_accepted_epoch FROM schedule_watermark WHERE task_key = ''"
+        with database.connection('general') as conn:
+            cursor = conn.cursor()
+            cursor.execute(select)
+            row = cursor.fetchone()
+        if row is not None:
+            return row['last_accepted_epoch']
+
+        def create(_conn, cursor):
+            cursor.execute(
+                "INSERT INTO schedule_watermark (task_key, last_accepted_epoch) VALUES ('', %s) "
+                'ON DUPLICATE KEY UPDATE last_accepted_epoch = last_accepted_epoch',
+                (now_epoch,),
+            )
+            cursor.execute(select + ' FOR UPDATE')
+            return cursor.fetchone()['last_accepted_epoch']
+
+        return cls._run_schedule_transaction(create)
+
+    @classmethod
+    def enqueue_scheduled_task(cls, task_type, task_key, kwargs_json, now_str, scheduled_at_epoch):
+        """Atomically accept a fresh occurrence and enqueue or merge it."""
+        if not isinstance(task_key, str) or not task_key.strip():
+            raise ValueError('a scheduled task must have a nonempty task_key')
+        if type(scheduled_at_epoch) is not int or scheduled_at_epoch < 0:
+            raise ValueError('scheduled_at_epoch must be a nonnegative UTC epoch integer')
+
+        def enqueue(conn, cursor):
+            # Materialize a lockable row even when no occurrence has been accepted.
+            cursor.execute(
+                'INSERT INTO schedule_watermark (task_key, last_accepted_epoch) VALUES (%s, -1) '
+                'ON DUPLICATE KEY UPDATE last_accepted_epoch = last_accepted_epoch',
+                (task_key,),
+            )
+            cursor.execute(
+                'SELECT last_accepted_epoch FROM schedule_watermark WHERE task_key = %s FOR UPDATE',
+                (task_key,),
+            )
+            if cursor.fetchone()['last_accepted_epoch'] >= scheduled_at_epoch:
+                return 'duplicate_or_stale'
+
+            cursor.execute(
+                'SELECT id, status FROM scanner_tasks WHERE task_key = %s ORDER BY id DESC LIMIT 1 FOR UPDATE',
+                (task_key,),
+            )
+            task = cursor.fetchone()
+            result = 'queued'
+            if task is None:
+                cls.insert_task(task_type, task_key, kwargs_json, now_str, connection=conn)
+            elif task['status'] in ('pending', 'running', 'exit_pending'):
+                result = 'coalesced'
+            else:
+                cls.update_task_to_pending(task['id'], task_type, kwargs_json, now_str, connection=conn)
+
+            cursor.execute(
+                'UPDATE schedule_watermark SET last_accepted_epoch = %s WHERE task_key = %s',
+                (scheduled_at_epoch, task_key),
+            )
+            return result
+
+        return cls._run_schedule_transaction(enqueue)
 
     @staticmethod
     def update_task_status(task_id, status, stage=None, error_message=None):
@@ -256,106 +356,16 @@ class ScannerQueueRepository:
 
     @staticmethod
     def fetch_queue_status():
-        conn = database.get_connection('general')
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                """
-                SELECT id, task_type, task_key, kwargs, enqueue_at, started_at, stage, status 
-                FROM scanner_tasks 
-                WHERE status IN ('running', 'exit_pending') 
-                ORDER BY CASE WHEN status = 'running' THEN 1 ELSE 2 END, started_at ASC 
-                LIMIT 1
-                """
-            )
-            row_run = cursor.fetchone()
-            running_task = dict(row_run) if row_run else None
-            running_id = running_task['id'] if running_task else None
-
-            if running_id:
-                cursor.execute(
-                    """
-                    SELECT id, task_type, task_key, kwargs, enqueue_at, stage 
-                    FROM scanner_tasks 
-                    WHERE status = 'pending' AND id != %s
-                    ORDER BY CASE WHEN task_type = 'lazy_scan' THEN 2 ELSE 1 END, id ASC
-                    """,
-                    (running_id,)
-                )
-            else:
-                cursor.execute(
-                    """
-                    SELECT id, task_type, task_key, kwargs, enqueue_at, stage 
-                    FROM scanner_tasks 
-                    WHERE status = 'pending' 
-                    ORDER BY CASE WHEN task_type = 'lazy_scan' THEN 2 ELSE 1 END, id ASC
-                    """
-                )
-            rows_pending = cursor.fetchall()
-            pending_tasks = [dict(row) for row in rows_pending]
-            
-            conn.close()
-            return running_task, pending_tasks
-        except Exception as e:
-            print(f"[QueueRepo WARNING] fetch_queue_status failed: {e}")
-            return None, []
-
+        with database.connection('general') as conn:
+            return read_queue_status(conn, '%s')
 
     @staticmethod
     def fetch_recent_batch_book_scans(limit=5):
-        """최근 종료된 도서 부분 스캔을 조회한다 (빠른 작업 활동 표시용)."""
-        conn = database.get_connection('general')
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                """
-                SELECT id, task_type, task_key, kwargs, enqueue_at, started_at,
-                       finished_at, status, error_message
-                FROM scan_history
-                WHERE task_type = %s
-                  AND status IN ('completed', 'failed', 'cancelled')
-                  AND finished_at IS NOT NULL
-                ORDER BY finished_at DESC, id DESC
-                LIMIT %s
-                """,
-                ('batch_book_scan', max(1, int(limit))),
-            )
-            return [dict(row) for row in cursor.fetchall()]
-        except Exception as e:
-            print(f"[QueueRepo WARNING] fetch_recent_batch_book_scans failed: {e}")
-            return []
-        finally:
-            conn.close()
+        return read_recent_scans(('batch_book_scan',), limit, '%s')
 
     @staticmethod
     def fetch_recent_library_scans(limit=5):
-        """최근 종료된 카테고리 스캔을 조회한다.
-
-        짧은 스캔은 상태 폴링이 running 상태를 보기 전에 끝날 수 있으므로,
-        목록 자동 갱신에서 사용할 최근 완료 이력을 별도로 제공한다.
-        """
-        conn = database.get_connection('general')
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                """
-                SELECT id, task_type, task_key, kwargs, enqueue_at, started_at,
-                       finished_at, status, error_message
-                FROM scan_history
-                WHERE task_type IN (%s, %s, %s)
-                  AND status IN ('completed', 'failed', 'cancelled')
-                  AND finished_at IS NOT NULL
-                ORDER BY finished_at DESC, id DESC
-                LIMIT %s
-                """,
-                ('library_scan', 'cover_scan', 'folder_watch', max(1, int(limit))),
-            )
-            return [dict(row) for row in cursor.fetchall()]
-        except Exception as e:
-            print(f"[QueueRepo WARNING] fetch_recent_library_scans failed: {e}")
-            return []
-        finally:
-            conn.close()
+        return read_recent_scans(('library_scan', 'cover_scan', 'folder_watch'), limit, '%s')
 
     @staticmethod
     def clear_pending_tasks(now_str):
@@ -409,12 +419,13 @@ class ScannerQueueRepository:
                 return False
 
             try:
-                ScannerQueueRepository.record_scan_history(
+                archived = ScannerQueueRepository.record_scan_history(
                     row['task_type'], task_key, 'cancelled', row['kwargs'],
                     row['enqueue_at'], row['started_at'], now_str, "User cancelled pending scan from queue UI"
                 )
-                cursor.execute("DELETE FROM scanner_tasks WHERE id = %s", (task_id,))
-                conn.commit()
+                if archived:
+                    ScannerQueueRepository._delete_terminal_task(cursor, task_id, 'cancelled', now_str, row['kwargs'])
+                    conn.commit()
             except Exception as history_error:
                 print(f"[Queue-Cancel Warning] Failed to archive cancelled task: {history_error}")
 
@@ -472,12 +483,13 @@ class ScannerQueueRepository:
             conn.commit()
 
             if row:
-                ScannerQueueRepository.record_scan_history(
+                archived = ScannerQueueRepository.record_scan_history(
                     row['task_type'], row['task_key'], 'cancelled', row['kwargs'],
                     row['enqueue_at'], row['started_at'], finished_str, message
                 )
+                if archived:
+                    ScannerQueueRepository._delete_terminal_task(cursor, task_id, 'cancelled', finished_str, row['kwargs'])
 
-            cursor.execute("DELETE FROM scanner_tasks WHERE id = %s", (task_id,))
             conn.commit()
             return True
         except Exception as e:
@@ -492,7 +504,7 @@ class ScannerQueueRepository:
             cursor = conn.cursor()
             cursor.execute(
                 """
-                SELECT id, task_type, task_key, kwargs
+                SELECT id, task_type, task_key, kwargs, enqueue_at
                 FROM scanner_tasks
                 WHERE task_key = %s AND status IN ('pending', 'exit_pending')
                 ORDER BY id DESC LIMIT 1
@@ -508,7 +520,7 @@ class ScannerQueueRepository:
             cursor = conn.cursor()
             cursor.execute(
                 """
-                SELECT id, task_type, task_key, kwargs
+                SELECT id, task_type, task_key, kwargs, enqueue_at
                 FROM scanner_tasks
                 WHERE status IN ('pending', 'exit_pending')
                 ORDER BY CASE WHEN status = 'exit_pending' THEN 1 ELSE 2 END,
@@ -535,16 +547,17 @@ class ScannerQueueRepository:
         return row is not None
 
     @staticmethod
-    def requeue_yielded_task(task_id):
-        """Keep the same task/checkpoint; cancellation wins over resumption."""
+    def requeue_yielded_task(task_id, *, kwargs=None, stage='우선순위 작업 양보 · 자동 이어서 처리 대기'):
+        """Save progress and release the same task atomically unless cancellation won."""
         conn = database.get_connection('general')
         try:
             cursor = conn.cursor()
+            saved = json.dumps(kwargs, ensure_ascii=False) if kwargs is not None else None
             cursor.execute(
                 """UPDATE scanner_tasks SET status='pending', worker_pid=NULL,
-                   stage='우선순위 작업 양보 · 자동 이어서 처리 대기'
+                   kwargs=COALESCE(%s,kwargs), stage=%s
                    WHERE id=%s AND status IN ('running','exit_pending')
-                   AND COALESCE(cancel_requested,0)=0""", (task_id,))
+                   AND COALESCE(cancel_requested,0)=0""", (saved, stage, task_id))
             conn.commit()
             return cursor.rowcount > 0
         except Exception:
@@ -559,18 +572,31 @@ class ScannerQueueRepository:
         conn = database.get_connection('general')
         cursor = conn.cursor()
         try:
-            cursor.execute("SELECT id, worker_pid FROM scanner_tasks WHERE status = 'running' AND id != %s", (task_id,))
-            already_running = cursor.fetchone()
-            if already_running:
-                pid = already_running['worker_pid']
-                from utils.process_helper import is_scanner_worker_pid_alive
-                is_alive = is_scanner_worker_pid_alive(pid)
-                if is_alive:
-                    return False
-                else:
-                    cursor.execute("UPDATE scanner_tasks SET status = 'pending', worker_pid = NULL WHERE id = %s", (already_running['id'],))
-
+            # Contenders for different tasks must acquire the same queue row first.
+            cursor.execute("SELECT id FROM scanner_tasks ORDER BY id LIMIT 1 FOR UPDATE")
+            if cursor.fetchone() is None:
+                conn.rollback()
+                return False
+            from utils.process_helper import is_scanner_worker_pid_alive
             worker_pid = os.getpid()
+            cursor.execute("SELECT id, status, worker_pid FROM scanner_tasks WHERE status IN ('running','exit_pending') FOR UPDATE")
+            stale_peers = []
+            for row in cursor.fetchall():
+                same_task = row['id'] == task_id
+                if same_task and row['status'] == 'running':
+                    conn.rollback()
+                    return False
+                # A lazy sub-batch can continue under its existing owner after a memory restart.
+                if same_task and row['worker_pid'] == worker_pid:
+                    continue
+                if is_scanner_worker_pid_alive(row['worker_pid']):
+                    conn.rollback()
+                    return False
+                if not same_task:
+                    stale_peers.append((row['id'],))
+            if stale_peers:
+                cursor.executemany("UPDATE scanner_tasks SET status='pending', worker_pid=NULL WHERE id=%s", stale_peers)
+
             cursor.execute(
                 "UPDATE scanner_tasks SET status = 'running', started_at = %s, worker_pid = %s WHERE id = %s AND status IN ('pending', 'exit_pending')",
                 (now_str, worker_pid, task_id)
@@ -597,9 +623,11 @@ class ScannerQueueRepository:
                 (task_type, task_key, status, kwargs_str, enqueue_at, started_at, finished_at, error_message)
             )
             conn.commit()
-        except Exception as e:
+            return True
+        except Exception as error:
             conn.rollback()
-            print(f"[Queue-History Warning] Failed to record scan_history: {e}")
+            print(f"[Queue-History Warning] Failed to record scan_history: {type(error).__name__}")
+            return False
         finally:
             conn.close()
 
@@ -625,12 +653,13 @@ class ScannerQueueRepository:
             conn.commit()
 
             if row:
-                ScannerQueueRepository.record_scan_history(
+                archived = ScannerQueueRepository.record_scan_history(
                     row['task_type'], row['task_key'], status, row['kwargs'],
                     row['enqueue_at'], row['started_at'], finished_str, error_message
                 )
+                if archived:
+                    ScannerQueueRepository._delete_terminal_task(cursor, task_id, status, finished_str, row['kwargs'])
 
-            cursor.execute("DELETE FROM scanner_tasks WHERE id = %s", (task_id,))
             conn.commit()
 
             return True
@@ -641,85 +670,15 @@ class ScannerQueueRepository:
             conn.close()
 
     @staticmethod
+    def _delete_terminal_task(cursor, task_id, status, finished_at, kwargs_str):
+        # An enqueue can reuse the row after the terminal state is committed.
+        cursor.execute(
+            "DELETE FROM scanner_tasks WHERE id = %s AND status = %s AND finished_at = %s AND kwargs <=> %s",
+            (task_id, status, finished_at, kwargs_str),
+        )
+
+    @staticmethod
     def get_scan_history(limit=20):
-        import json
-        conn_gen = database.get_connection('general')
-        cursor_gen = conn_gen.cursor()
+        from repositories.scan_history import read_scan_history
 
-        lib_names = {}
-        try:
-            cursor_gen.execute("SELECT id, name FROM libraries")
-            for r in cursor_gen.fetchall():
-                lib_names[f"general_{r['id']}"] = r['name']
-        except Exception:
-            pass
-
-        try:
-            conn_adult = database.get_connection('adult')
-            cursor_adult = conn_adult.cursor()
-            cursor_adult.execute("SELECT id, name FROM libraries")
-            for r in cursor_adult.fetchall():
-                lib_names[f"adult_{r['id']}"] = r['name']
-            conn_adult.close()
-        except Exception:
-            pass
-
-        try:
-            cursor_gen.execute(
-                """
-                SELECT id, task_type, task_key, status, kwargs, enqueue_at, started_at, finished_at, error_message
-                FROM scan_history
-                WHERE task_type != 'lazy_scan'
-                ORDER BY id DESC
-                LIMIT %s
-                """,
-                (int(limit),)
-            )
-            rows = cursor_gen.fetchall()
-
-            history = []
-            for r in rows:
-                item = dict(r)
-                kwargs = {}
-                if item.get('kwargs'):
-                    try:
-                        kwargs = json.loads(item['kwargs'])
-                    except Exception:
-                        pass
-
-                db_type = kwargs.get('db_type', 'general')
-                library_id = kwargs.get('library_id')
-                is_cron_val = kwargs.get('is_cron')
-                trigger_val = kwargs.get('trigger_type') or kwargs.get('trigger')
-
-                if trigger_val == 'cron' or is_cron_val is True:
-                    trigger_type = 'cron'
-                elif trigger_val == 'manual' or is_cron_val is False:
-                    trigger_type = 'manual'
-                elif 'cron' in str(item.get('task_key', '')).lower():
-                    trigger_type = 'cron'
-                else:
-                    trigger_type = 'manual'
-
-                lib_key = f"{db_type}_{library_id}"
-                library_name = lib_names.get(lib_key)
-                if not library_name:
-                    if item['task_type'] == 'cover_scan':
-                        library_name = f"표지 스캔 (DB: {db_type})"
-                    elif library_id:
-                        library_name = f"카테고리 #{library_id}"
-                    else:
-                        library_name = f"전체 스캔 ({db_type})"
-
-                item['db_type'] = db_type
-                item['library_id'] = library_id
-                item['library_name'] = library_name
-                item['trigger_type'] = trigger_type
-                history.append(item)
-
-            return history
-        except Exception as e:
-            print(f"[ScannerQueueRepository ERROR] get_scan_history failed: {e}")
-            return []
-        finally:
-            conn_gen.close()
+        return read_scan_history(limit, '%s')

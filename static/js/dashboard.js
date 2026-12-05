@@ -3,10 +3,14 @@ import './dashboard_welcome.js';
 import { withPluginGlobals } from './utils/script_loader.js';
 import { state } from './state.js';
 import * as api from './api.js';
-import { renderDashboardHistory, renderDashboardRecentlyAdded } from './ui.js?v=20260922-series-progress-v1';
-import { updateLibraryTotalCount } from './book_list.js?rev=20260920-mobile-request-cancel-v4';
+import { renderDashboardHistory, renderDashboardRecentlyAdded } from './ui.js';
+import { updateLibraryTotalCount } from './book_list.js';
 import { loadPluginHealthPanel } from './plugin_health_panel.js';
 import { isDashboardDataReusable, shouldLoadDashboardLayout } from './dashboard_cache.js';
+import { escapeHtml, renderState } from './app_state.js';
+import { noVisibleLibrariesState, NO_LIBRARIES_CHANGED_EVENT } from './list_empty_state.js';
+import { keepInHistory } from './history_completion.js';
+import { bindImageFallback, safeImageUrl, safeLinkUrl, sanitizeHtml } from './utils/safe_html.js';
 
 let dashboardLoadToken = 0;
 let pluginsLoadToken = 0;
@@ -14,6 +18,17 @@ let dashboardRowLastType = null;
 const dashboardDataCacheByType = new Map();
 const dashboardInFlightByType = new Map();
 const homeLayoutModeByType = new Map();
+
+// 화면 언어 문구. 사전이 아직 없으면(첫 렌더가 i18n 준비보다 빠를 때) 한국어 기본 문구를 쓴다.
+function tr(key, vars, fallback) {
+  const value = window.i18n?.t?.(key, vars || {}, fallback);
+  return value && value !== key ? value : fallback;
+}
+
+// innerHTML로 그리는 고정 문구에는 data-i18n을 붙인다. 사전이 늦게 오거나 언어를 바꾸면 translateDOM이 다시 번역한다.
+function i18nSpan(key, fallback) {
+  return `<span data-i18n="${key}">${escapeHtml(tr(key, null, fallback))}</span>`;
+}
 
 function hasDashboardContent(row) {
   return !!row && ((row.__dashboardReady === true && row.childElementCount > 0) || !!row.querySelector('.book-card'));
@@ -28,11 +43,33 @@ function renderDashboardRowIfChanged(row, targetType, books, render) {
   row.__dashboardReady = true;
 }
 
-function showDashboardErrorIfEmpty(row, message) {
+function showDashboardErrorIfEmpty(row, key, fallback) {
   if (!row || hasDashboardContent(row)) return;
-  row.innerHTML = `<div class="loading-spinner">${message}</div>`;
+  row.innerHTML = `<div class="loading-spinner">${i18nSpan(key, fallback)}</div>`;
   row.__dashboardSignature = '';
 }
+
+// 신규 추가 도서 줄. 볼 수 있는 서재가 하나도 없으면 '최근에 추가된 도서가 없습니다' 대신
+// 목록과 같은 '볼 수 있는 서재가 아직 없습니다'(관리자는 '아직 서재가 없습니다'와 서재 설정 단추)를 보인다.
+// (위 두 함수는 test_dashboard_return.mjs가 따로 잘라 실행하므로 이 코드는 그 사이에 두지 않는다.)
+function renderRecentlyAddedRow(books) {
+  const row = document.getElementById('dashboard-new-row');
+  const notice = books.length ? null : noVisibleLibrariesState({ compact: true });
+  if (!row || !notice) {
+    renderDashboardRecentlyAdded(books);
+    return;
+  }
+  renderState(row, notice);
+}
+
+// 홈이 서재 목록보다 먼저 그려졌다면, 서재가 하나도 없는지 알게 됐을 때 비어 있는 신규 추가 도서 줄만 다시 그린다.
+// (서재가 없음 ↔ 있음이 바뀔 때만 오므로, 새로 그린 줄에는 이전 안내의 단추가 없다.)
+window.addEventListener(NO_LIBRARIES_CHANGED_EVENT, (event) => {
+  const row = document.getElementById('dashboard-new-row');
+  const type = String(state.currentLibraryType || 'general');
+  if (!row || event.detail?.type !== type || row.__dashboardSignature !== `${type}:[]`) return;
+  renderRecentlyAddedRow([]);
+});
 
 export function invalidateDashboardData(libraryType = null) {
   if (libraryType) dashboardDataCacheByType.delete(libraryType);
@@ -61,9 +98,12 @@ function updateDashboardSectionLabels(targetType) {
     ? 'dashboard.recent_title_suffix_video'
     : 'dashboard.recent_title_suffix';
 
-  if (recentTitleEl) recentTitleEl.textContent = i18n.t(recentKey);
-  if (newTitleEl) newTitleEl.textContent = i18n.t(newKey);
-  if (recentSuffixEl) recentSuffixEl.textContent = i18n.t(suffixKey);
+  // 키도 함께 바꿔 둔다. 언어를 바꾸면 translateDOM이 오디오북·강좌 제목을 일반 도서 제목으로 되돌리지 않는다.
+  for (const [el, key] of [[recentTitleEl, recentKey], [newTitleEl, newKey], [recentSuffixEl, suffixKey]]) {
+    if (!el) continue;
+    el.dataset.i18n = key;
+    el.textContent = i18n.t(key);
+  }
 }
 
 export function loadDashboardData(options = {}) {
@@ -135,14 +175,14 @@ async function refreshDashboardData(targetType, context) {
       historyRow.__dashboardReady = false;
       historyRow.__dashboardSignature = '';
     }
-    if (historyRow) historyRow.innerHTML = '<div class="loading-spinner"><i class="fa-solid fa-circle-notch fa-spin"></i> 최근 항목을 불러오는 중...</div>';
+    if (historyRow) historyRow.innerHTML = `<div class="loading-spinner"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> ${i18nSpan('dashboard.loading_recent', '최근 항목을 불러오는 중...')}</div>`;
   }
   if (isTypeSwitched || !hasDashboardContent(newRow)) {
     if (newRow) {
       newRow.__dashboardReady = false;
       newRow.__dashboardSignature = '';
     }
-    if (newRow) newRow.innerHTML = '<div class="loading-spinner"><i class="fa-solid fa-circle-notch fa-spin"></i> 신규 항목을 불러오는 중...</div>';
+    if (newRow) newRow.innerHTML = `<div class="loading-spinner"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> ${i18nSpan('dashboard.loading_new', '신규 항목을 불러오는 중...')}</div>`;
   }
 
   let allCoreDataLoaded = true;
@@ -201,28 +241,21 @@ async function refreshDashboardData(targetType, context) {
         if (!data || !data.success) {
           allCoreDataLoaded = false;
           if (data && data.error) console.error('[Dashboard] 히스토리 로드 실패:', data.error);
-          showDashboardErrorIfEmpty(historyRow, i18n.t('dashboard.history_load_fail') || '히스토리를 불러오지 못했습니다.');
+          showDashboardErrorIfEmpty(historyRow, 'dashboard.history_load_fail', '히스토리를 불러오지 못했습니다.');
           return;
         }
         if (!isCurrentDashboard()) return;
 
         let books = data.books || [];
-        if (state.hideCompletedInHistory) {
-          books = books.filter(b => {
-            const fmt = String(b.file_format || '').toLowerCase();
-            const isAudiobook = fmt === 'audiobook' || fmt === 'audio';
-            return isAudiobook
-              ? (b.is_completed !== 1)
-              : !(b.is_completed === 1 || (b.total_pages > 0 && b.pages_read >= b.total_pages));
-          });
-        }
+        // 서재의 이력 목록과 같은 규칙이다(history_completion.js: 오디오북·영상은 완료 상태만, 덜 읽은 권이 남은 시리즈는 남긴다).
+        if (state.hideCompletedInHistory) books = books.filter(keepInHistory);
         renderDashboardRowIfChanged(historyRow, targetType, books, renderDashboardHistory);
       })
       .catch((err) => {
         allCoreDataLoaded = false;
         if (!isCurrentDashboard()) return;
         console.error('[Dashboard] 히스토리 로드 실패:', err);
-        showDashboardErrorIfEmpty(historyRow, i18n.t('dashboard.history_load_fail') || '히스토리를 불러오지 못했습니다.');
+        showDashboardErrorIfEmpty(historyRow, 'dashboard.history_load_fail', '히스토리를 불러오지 못했습니다.');
       });
 
     const recentlyAddedPromise = fetch(`/api/media/recently-added?type=${targetType}&_=${Date.now()}`, {cache: 'no-store'})
@@ -230,18 +263,18 @@ async function refreshDashboardData(targetType, context) {
       .then((data) => {
         if (!isCurrentDashboard()) return;
         if (data && data.success) {
-          renderDashboardRowIfChanged(newRow, targetType, data.books || [], renderDashboardRecentlyAdded);
+          renderDashboardRowIfChanged(newRow, targetType, data.books || [], renderRecentlyAddedRow);
         } else {
           allCoreDataLoaded = false;
           if (data && data.error) console.error('[Dashboard] 신규 도서 로드 실패:', data.error);
-          showDashboardErrorIfEmpty(newRow, i18n.t('dashboard.new_books_load_fail') || '신규 도서를 불러오지 못했습니다.');
+          showDashboardErrorIfEmpty(newRow, 'dashboard.new_books_load_fail', '신규 도서를 불러오지 못했습니다.');
         }
       })
       .catch((err) => {
         allCoreDataLoaded = false;
         if (!isCurrentDashboard()) return;
         console.error('[Dashboard] 신규 도서 로드 실패:', err);
-        showDashboardErrorIfEmpty(newRow, i18n.t('dashboard.new_books_load_fail') || '신규 도서를 불러오지 못했습니다.');
+        showDashboardErrorIfEmpty(newRow, 'dashboard.new_books_load_fail', '신규 도서를 불러오지 못했습니다.');
       });
 
     await Promise.all([totalsPromise, historyPromise, recentlyAddedPromise]);
@@ -252,8 +285,8 @@ async function refreshDashboardData(targetType, context) {
   } catch (e) {
     if (requestToken !== dashboardLoadToken) return;
     console.error('대시보드 데이터 로드 오류:', e);
-    showDashboardErrorIfEmpty(historyRow, '서버 연결 오류');
-    showDashboardErrorIfEmpty(newRow, '서버 연결 오류');
+    showDashboardErrorIfEmpty(historyRow, 'dashboard.server_error', '서버 연결 오류');
+    showDashboardErrorIfEmpty(newRow, 'dashboard.server_error', '서버 연결 오류');
   }
 }
 // 스캔 완료(scan_activity_status.js)와 홈에서의 즐겨찾기 토글(ui.js)이 window.loadDashboardData()로
@@ -332,8 +365,8 @@ function applyHomeWidgetLockUi(locked) {
     btn.setAttribute('data-locked', locked ? '1' : '0');
     btn.classList.toggle('home-widget-lock-toggle--unlocked', !locked);
     btn.innerHTML = locked
-      ? '<i class="fa-solid fa-lock"></i> <span>배치 잠금</span>'
-      : '<i class="fa-solid fa-lock-open"></i> <span>배치 편집 중</span>';
+      ? `<i class="fa-solid fa-lock" aria-hidden="true"></i> ${i18nSpan('settings.plugin_desk_lock', '배치 잠금')}`
+      : `<i class="fa-solid fa-lock-open" aria-hidden="true"></i> ${i18nSpan('settings.plugin_desk_unlocked', '배치 편집 중')}`;
   }
 
   // 잠금은 정렬만 막는 상태가 아니라 레이아웃 편집 전체를 막는 상태다.
@@ -530,15 +563,15 @@ export async function loadHomeDashboardLayout(targetType, { allowSsr = false } =
     }
 
     const cardHtml = `
-      <div class="plugin-card home-widget-slot${layoutClass}" id="home-widget-${widgetId}" data-widget-id="${widgetId}" data-widget-kind="plugin" data-plugin-id="${widget.plugin_id}" data-limit="${Number(widget.limit) || 10}"${widget.hidden ? ' style="display:none;"' : ''}>
+      <div class="plugin-card home-widget-slot${layoutClass}" id="home-widget-${escapeHtml(widgetId)}" data-widget-id="${escapeHtml(widgetId)}" data-widget-kind="plugin" data-plugin-id="${escapeHtml(widget.plugin_id)}" data-limit="${Number(widget.limit) || 10}"${widget.hidden ? ' style="display:none;"' : ''}>
           <h4 class="plugin-card-header">
-              <span class="plugin-card-header-title"><i class="${iconClass}"></i><span class="plugin-card-header-title-text">${title}</span></span>
-              <span class="plugin-card-provider">제공: ${provider}</span>
-              <button type="button" class="home-widget-remove-btn" data-remove-widget-id="${widgetId}" title="홈 화면에서 위젯 제거"><i class="fa-solid fa-xmark"></i></button>
+              <span class="plugin-card-header-title"><i class="${escapeHtml(iconClass)}" aria-hidden="true"></i><span class="plugin-card-header-title-text">${title}</span></span>
+              <span class="plugin-card-provider">${i18nSpan('dashboard.widget_provider_label', '제공:')} ${provider}</span>
+              <button type="button" class="home-widget-remove-btn" data-remove-widget-id="${escapeHtml(widgetId)}" title="${escapeHtml(tr('dashboard.widget_remove', null, '홈 화면에서 위젯 제거'))}" data-i18n-title="dashboard.widget_remove"><i class="fa-solid fa-xmark" aria-hidden="true"></i><span class="sr-only" data-i18n="dashboard.widget_remove">${escapeHtml(tr('dashboard.widget_remove', null, '홈 화면에서 위젯 제거'))}</span></button>
           </h4>
           ${subtitle}
-          <div id="${contentId}" class="plugin-widget-body">
-              <div class="loading-spinner loading-spinner--widget"><i class="fa-solid fa-circle-notch fa-spin"></i> 위젯 데이터를 불러오는 중...</div>
+          <div id="${escapeHtml(contentId)}" class="plugin-widget-body">
+              <div class="loading-spinner loading-spinner--widget"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> ${i18nSpan('dashboard.widget_loading', '위젯 데이터를 불러오는 중...')}</div>
           </div>
       </div>
     `;
@@ -594,10 +627,10 @@ function renderHomeWidgetCatalog(catalog) {
 
   el.style.display = 'flex';
   el.innerHTML = `
-    <span class="home-widget-catalog-label"><i class="fa-solid fa-plus"></i> 위젯 추가:</span>
+    <span class="home-widget-catalog-label"><i class="fa-solid fa-plus" aria-hidden="true"></i> ${i18nSpan('dashboard.widget_add_label', '위젯 추가:')}</span>
     ${catalog.map((w) => `
       <button type="button" class="home-widget-catalog-btn" data-add-widget-id="${escapeHtml(w.id)}">
-        <i class="${w.icon || 'fa-solid fa-puzzle-piece'}"></i> ${escapeHtml(w.title || w.plugin_id || w.id)}
+        <i class="${escapeHtml(w.icon || 'fa-solid fa-puzzle-piece')}" aria-hidden="true"></i> ${escapeHtml(w.title || w.plugin_id || w.id)}
       </button>
     `).join('')}
   `;
@@ -715,14 +748,14 @@ export async function loadDashboardPlugins(requestToken = null) {
         const subtitle = widget.subtitle ? `<div class="plugin-widget-subtitle">${escapeHtml(widget.subtitle)}</div>` : '';
 
         const cardHtml = `
-          <div class="plugin-card" id="plugin-${widgetId}">
+          <div class="plugin-card" id="plugin-${escapeHtml(widgetId)}">
               <h4 class="plugin-card-header">
-                  <span class="plugin-card-header-title"><i class="${iconClass}"></i><span class="plugin-card-header-title-text">${title}</span></span>
-                  <span class="plugin-card-provider">제공: ${provider}</span>
+                  <span class="plugin-card-header-title"><i class="${escapeHtml(iconClass)}" aria-hidden="true"></i><span class="plugin-card-header-title-text">${title}</span></span>
+                  <span class="plugin-card-provider">${i18nSpan('dashboard.widget_provider_label', '제공:')} ${provider}</span>
               </h4>
               ${subtitle}
-              <div id="${contentId}" class="plugin-widget-body">
-                  <div class="loading-spinner loading-spinner--widget"><i class="fa-solid fa-circle-notch fa-spin"></i> 위젯 데이터를 불러오는 중...</div>
+              <div id="${escapeHtml(contentId)}" class="plugin-widget-body">
+                  <div class="loading-spinner loading-spinner--widget"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> ${i18nSpan('dashboard.widget_loading', '위젯 데이터를 불러오는 중...')}</div>
               </div>
           </div>
         `;
@@ -746,8 +779,8 @@ export async function loadDashboardPlugins(requestToken = null) {
         // 탭 버튼 생성
         if (tabsContainer) {
           const tabBtnHtml = `
-            <button class="settings-tab-btn plugin-dynamic-tab-btn" id="tab-btn-${widgetId}" data-role="plugins-view-tab" data-plugin-tab="${widgetId}">
-              <i class="${iconClass}"></i> <span>${title}</span>
+            <button class="settings-tab-btn plugin-dynamic-tab-btn" id="tab-btn-${escapeHtml(widgetId)}" data-role="plugins-view-tab" data-plugin-tab="${escapeHtml(widgetId)}">
+              <i class="${escapeHtml(iconClass)}" aria-hidden="true"></i> <span>${title}</span>
             </button>
           `;
           const lockButton = tabsContainer.querySelector('[data-role="plugin-desk-lock-toggle"]');
@@ -758,17 +791,17 @@ export async function loadDashboardPlugins(requestToken = null) {
         // 탭 본문 생성
         if (dynamicWrapper) {
           const tabContentHtml = `
-            <div class="plugins-tab-content plugin-dynamic-tab-content" id="plugins-content-${widgetId}">
+            <div class="plugins-tab-content plugin-dynamic-tab-content" id="plugins-content-${escapeHtml(widgetId)}">
               <div class="dashboard-section">
                 <div class="section-header">
                   <h3 class="section-title">
-                    <i class="${iconClass}"></i> <span>${title}</span>
+                    <i class="${escapeHtml(iconClass)}" aria-hidden="true"></i> <span>${title}</span>
                   </h3>
-                  <span class="plugin-tab-provider">제공: ${provider}</span>
+                  <span class="plugin-tab-provider">${i18nSpan('dashboard.widget_provider_label', '제공:')} ${provider}</span>
                 </div>
                 ${subtitle}
-                <div id="${contentId}" class="plugin-tab-widget-body">
-                  <div class="loading-spinner loading-spinner--widget-grid"><i class="fa-solid fa-circle-notch fa-spin"></i> 데이터를 불러오는 중...</div>
+                <div id="${escapeHtml(contentId)}" class="plugin-tab-widget-body">
+                  <div class="loading-spinner loading-spinner--widget-grid"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> ${i18nSpan('dashboard.widget_tab_loading', '데이터를 불러오는 중...')}</div>
                 </div>
               </div>
             </div>
@@ -803,7 +836,7 @@ export async function loadDashboardPlugins(requestToken = null) {
               .catch((error) => {
                 console.error('[Dashboard] 플러그인 데스크 순서 서버 저장 실패:', error);
                 if (typeof window.showToast === 'function') {
-                  window.showToast('플러그인 배치를 서버에 저장하지 못했습니다.', 'error');
+                  window.showToast(tr('dashboard.plugin_desk_save_fail', null, '플러그인 배치를 서버에 저장하지 못했습니다.'), 'error');
                 }
               });
           }
@@ -903,10 +936,13 @@ function applyPluginDeskLockUi(locked) {
   document.querySelectorAll('[data-role="plugin-desk-lock-toggle"]').forEach((btn) => {
     btn.dataset.locked = locked ? '1' : '0';
     btn.classList.toggle('plugin-desk-lock-toggle--unlocked', !locked);
-    btn.setAttribute('title', locked ? '플러그인 카드 배치 잠금' : '플러그인 카드 배치 편집 중');
+    // 키를 함께 두어 언어를 바꾸면 translateDOM이 이름과 도움말을 다시 번역한다.
+    const titleKey = locked ? 'settings.plugin_desk_lock_title' : 'settings.plugin_desk_unlocked_title';
+    btn.dataset.i18nTitle = titleKey;
+    btn.setAttribute('title', tr(titleKey, null, locked ? '플러그인 카드 배치 잠금' : '플러그인 카드 배치 편집 중'));
     btn.innerHTML = locked
-      ? '<i class="fa-solid fa-lock" aria-hidden="true"></i><span>배치 잠금</span>'
-      : '<i class="fa-solid fa-lock-open" aria-hidden="true"></i><span>배치 편집 중</span>';
+      ? `<i class="fa-solid fa-lock" aria-hidden="true"></i>${i18nSpan('settings.plugin_desk_lock', '배치 잠금')}`
+      : `<i class="fa-solid fa-lock-open" aria-hidden="true"></i>${i18nSpan('settings.plugin_desk_unlocked', '배치 편집 중')}`;
   });
   const container = document.getElementById('dashboard-plugins-container');
   if (container) container.classList.toggle('plugin-desk-layout-unlocked', !locked);
@@ -973,7 +1009,7 @@ async function setPluginDeskLocked(locked) {
     try { localStorage.setItem(PLUGIN_DESK_LOCK_STORAGE_KEY, previousLocked ? '1' : '0'); } catch (e) {}
     applyPluginDeskLockUi(previousLocked);
     if (typeof window.showToast === 'function') {
-      window.showToast('플러그인 배치 잠금 상태를 서버에 저장하지 못했습니다.', 'error');
+      window.showToast(tr('dashboard.plugin_desk_lock_save_fail', null, '플러그인 배치 잠금 상태를 서버에 저장하지 못했습니다.'), 'error');
     }
   }
 }
@@ -1118,7 +1154,7 @@ async function loadDashboardWidgetData(pluginId, limit, contentId, requestToken)
     }
 
     if (!data?.success) {
-      container.innerHTML = `<div class="plugin-widget-error">${escapeHtml(data?.error || '위젯 데이터를 불러오지 못했습니다.')}</div>`;
+      container.innerHTML = `<div class="plugin-widget-error">${data?.error ? escapeHtml(data.error) : i18nSpan('dashboard.widget_load_fail', '위젯 데이터를 불러오지 못했습니다.')}</div>`;
       return;
     }
 
@@ -1126,7 +1162,7 @@ async function loadDashboardWidgetData(pluginId, limit, contentId, requestToken)
       container.innerHTML = '';
       data.items.forEach(item => {
         if (item && (item.item_type === 'metric' || item.metric)) {
-          const metric = formatDashboardMetricText(item.metric || item.title || '통계');
+          const metric = formatDashboardMetricText(item.metric || item.title || tr('dashboard.widget_metric', null, '통계'));
           const value = formatDashboardMetricText(item.value || '-');
           const desc = formatDashboardMetricText(item.description || '');
           const metricHtml = `
@@ -1140,13 +1176,16 @@ async function loadDashboardWidgetData(pluginId, limit, contentId, requestToken)
           return;
         }
 
-        const cover = item.cover || 'https://images.unsplash.com/photo-1543002588-bfa74002ed7e?w=100&auto=format&fit=crop&q=60';
-        const title = escapeHtml(item.title || '제목 없음');
-        const author = escapeHtml(item.author || '저자 미상');
-        const publisher = escapeHtml(item.publisher || '출판사 미상');
+        if (!item || typeof item !== 'object') return;
+        // 표지가 없거나 이미지 주소로 쓸 수 없는 값이면 외부 호스트가 아니라 앱에 들어 있는 기본 표지를 쓴다.
+        const cover = safeImageUrl(item.cover) || '/static/images/default_cover.jpg';
+        const title = escapeHtml(item.title || tr('dashboard.widget_item_untitled', null, '제목 없음'));
+        const author = escapeHtml(item.author || tr('dashboard.widget_item_no_author', null, '저자 미상'));
+        const publisher = escapeHtml(item.publisher || tr('dashboard.widget_item_no_publisher', null, '출판사 미상'));
         const pubDate = escapeHtml(item.pubDate || '');
-        const link = item.link || '#';
-        const isExternal = link && link !== '#';
+        // http(s)·같은 사이트 주소만 링크로 쓴다. javascript:/data:/vbscript: 등은 링크가 없는 것으로 본다.
+        const link = safeLinkUrl(item.link);
+        const isExternal = !!link;
         const rawSeriesName = String(item.series_name || item.series || '');
         const rawLibraryId = String(item.library_id || item.libraryId || '');
         const rawBookId = item.book_id || item.bookId || null;
@@ -1159,7 +1198,7 @@ async function loadDashboardWidgetData(pluginId, limit, contentId, requestToken)
         let isClickable = false;
         if (!isExternal) {
             if (rawBookId && rawFileFormat) {
-            clickAttr = `data-role="dashboard-widget-item" data-item-action="open-reader" data-book-id="${rawBookId}" data-file-format="${escapeHtml(rawFileFormat)}" data-book-title="${escapeHtml(rawTitle)}" data-pages-read="${rawPagesRead}" data-total-pages="${rawTotalPages}"`;
+            clickAttr = `data-role="dashboard-widget-item" data-item-action="open-reader" data-book-id="${escapeHtml(rawBookId)}" data-file-format="${escapeHtml(rawFileFormat)}" data-book-title="${escapeHtml(rawTitle)}" data-pages-read="${escapeHtml(rawPagesRead)}" data-total-pages="${escapeHtml(rawTotalPages)}"`;
                 isClickable = true;
             } else if (rawSeriesName) {
             clickAttr = `data-role="dashboard-widget-item" data-item-action="open-detail" data-series-name="${escapeHtml(rawSeriesName)}" data-library-id="${escapeHtml(rawLibraryId)}"`;
@@ -1167,13 +1206,15 @@ async function loadDashboardWidgetData(pluginId, limit, contentId, requestToken)
             }
         }
 
+        // 표지 주소와 링크도 플러그인이 준 문자열이다. 검사한 주소만 속성 밖으로 새지 않게 이스케이프해서 넣는다.
+        // 표지는 바로 옆에 제목이 있으므로 화면 낭독기가 따로 읽지 않는다(alt="").
         const itemHtml = `
-          <div class="plugin-item-card${isClickable ? ' plugin-item-card--clickable' : ''}" data-series-name="${escapeHtml(rawSeriesName)}" data-library-id="${escapeHtml(rawLibraryId)}" data-book-id="${rawBookId || ''}" data-file-format="${escapeHtml(rawFileFormat)}" ${clickAttr}>
+          <div class="plugin-item-card${isClickable ? ' plugin-item-card--clickable' : ''}" data-series-name="${escapeHtml(rawSeriesName)}" data-library-id="${escapeHtml(rawLibraryId)}" data-book-id="${escapeHtml(rawBookId || '')}" data-file-format="${escapeHtml(rawFileFormat)}" ${clickAttr}>
             <div class="plugin-item-cover">
-              <img src="${cover}" alt="cover">
+              <img src="${escapeHtml(cover)}" alt="">
             </div>
             <div class="plugin-item-info">
-              <a class="plugin-item-title" href="${isExternal ? link : '#'}" ${isExternal ? 'target="_blank" rel="noopener noreferrer"' : ''} title="${title}">${title}</a>
+              <a class="plugin-item-title" href="${isExternal ? escapeHtml(link) : '#'}" ${isExternal ? 'target="_blank" rel="noopener noreferrer"' : ''} title="${title}">${title}</a>
               <span class="plugin-item-meta">${author}</span>
               <div class="plugin-item-footer">
                 <span class="plugin-item-publisher">${publisher}</span>
@@ -1183,91 +1224,28 @@ async function loadDashboardWidgetData(pluginId, limit, contentId, requestToken)
           </div>
         `;
         container.insertAdjacentHTML('beforeend', itemHtml);
+        // 표지를 받지 못하면(404, 끊긴 외부 주소) 앱 기본 표지로 바꾼다.
+        bindImageFallback(container.lastElementChild?.querySelector('.plugin-item-cover img'), '/static/images/default_cover.jpg');
       });
       return;
     }
 
-    container.innerHTML = '<div class="plugin-widget-empty">표시할 데이터가 없습니다.</div>';
+    container.innerHTML = `<div class="plugin-widget-empty">${i18nSpan('dashboard.widget_empty', '표시할 데이터가 없습니다.')}</div>`;
   } catch (e) {
     console.error(`대시보드 위젯 로드 오류(${pluginId}):`, e);
-    if (isCurrent()) container.innerHTML = '<div class="plugin-widget-error">서버 연결 오류 · 홈 재진입 시 다시 시도합니다.</div>';
+    if (isCurrent()) container.innerHTML = `<div class="plugin-widget-error">${i18nSpan('dashboard.widget_server_error', '서버 연결 오류 · 홈 재진입 시 다시 시도합니다.')}</div>`;
   } finally {
     container.__widgetLoading = false;
   }
 }
 
 function formatDashboardMetricText(value) {
-  // metric/value/description 필드: 안전한 HTML 태그 허용
-  return sanitizePluginHtml(value)
+  // metric/value/description 필드: 플러그인이 넣은 '\n' 글자와 줄바꿈을 실제 줄바꿈으로 바꾼 뒤,
+  // 허용한 서식(굵게·기울임·줄바꿈·문단·목록·링크 등)만 남긴다(utils/safe_html.js).
+  // title/author/publisher 같은 고유명사 필드에는 쓰지 말 것 (escapeHtml 유지).
+  const text = String(value ?? '')
     .replace(/\\r\\n/g, '\n')
     .replace(/\\n/g, '\n')
     .replace(/\r\n/g, '\n');
-}
-
-function escapeHtml(value) {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-/**
- * sanitizePluginHtml – 플러그인 콘텐츠용 제한적 HTML 허용 함수
- *
- * 허용 태그: b, i, em, strong, br, span, a(href만), ul, ol, li, p, small, mark, code
- * 차단 대상: <script>, <iframe>, <object>, <embed>, on* 이벤트 속성, javascript: href
- *
- * title/author/publisher 같은 고유명사 필드에는 사용하지 말 것 (escapeHtml 유지).
- * metric/value/description/subtitle 같은 플러그인 콘텐츠 필드에만 사용할 것.
- */
-function sanitizePluginHtml(value) {
-  const raw = String(value || '');
-
-  // 1단계: 위험 태그 완전 제거 (script, iframe, object, embed, form, input, style)
-  const DANGEROUS_TAGS = /(<\s*\/?(script|iframe|object|embed|form|input|button|select|textarea|style|link|meta|base|svg|math)[^>]*>)/gi;
-  let sanitized = raw.replace(DANGEROUS_TAGS, '');
-
-  // 2단계: on* 이벤트 속성 제거 (onclick, onerror, onload 등)
-  sanitized = sanitized.replace(/\s+on\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '');
-
-  // 3단계: href/src의 javascript: 프로토콜 제거
-  sanitized = sanitized.replace(/(href|src)\s*=\s*["']?\s*javascript:[^"'>]*/gi, '$1="#"');
-
-  // 4단계: 허용 태그 화이트리스트 외 모든 태그 이스케이프
-  const ALLOWED_TAGS = new Set(['b', 'i', 'em', 'strong', 'br', 'span', 'a', 'ul', 'ol', 'li', 'p', 'small', 'mark', 'code']);
-  sanitized = sanitized.replace(/<(\/?)(\w+)([^>]*)>/g, (match, slash, tag, attrs) => {
-    const lowerTag = tag.toLowerCase();
-    if (!ALLOWED_TAGS.has(lowerTag)) {
-      // 허용 목록에 없는 태그는 텍스트로 이스케이프
-      return match.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    }
-    if (lowerTag === 'a') {
-      // <a> 태그: href, title, target만 허용 (rel="noopener" 강제)
-      const hrefMatch = attrs.match(/href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*))/i);
-      const titleMatch = attrs.match(/title\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
-      const href = hrefMatch ? (hrefMatch[1] || hrefMatch[2] || hrefMatch[3] || '#') : '#';
-      const title = titleMatch ? ` title="${escapeHtml(titleMatch[1] || titleMatch[2] || '')}"` : '';
-      const safeHref = /^(https?:\/\/|\/)/.test(href) ? href : '#';
-      return `<a href="${escapeHtml(safeHref)}"${title} target="_blank" rel="noopener noreferrer">`;
-    }
-    if (lowerTag === 'span') {
-      // <span>: class, style만 허용 (style은 color/font-weight/font-style만)
-      const styleMatch = attrs.match(/style\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
-      if (styleMatch) {
-        const styleVal = styleMatch[1] || styleMatch[2] || '';
-        // color, font-weight, font-style, font-size, text-decoration만 허용
-        const safeStyle = styleVal.split(';')
-          .filter(rule => /^\s*(color|font-weight|font-style|font-size|text-decoration)\s*:/i.test(rule))
-          .join(';');
-        return safeStyle ? `<span style="${escapeHtml(safeStyle)}">` : '<span>';
-      }
-      return '<span>';
-    }
-    // 그 외 허용 태그: 속성 전체 제거 (태그 이름만 유지)
-    return `<${slash}${lowerTag}>`;
-  });
-
-  return sanitized;
+  return sanitizeHtml(text);
 }

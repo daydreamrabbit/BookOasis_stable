@@ -92,8 +92,15 @@ def hard_delete_books_transaction(db_type, book_ids, target_covers, placeholder)
     try:
         placeholders = ','.join([placeholder] * len(book_ids))
 
-        # 실제로 휴지통(is_deleted=1) 상태인 id만 1회 조회로 확정 -> 이후 서브쿼리 없이 바로 삭제
-        cursor.execute(f"SELECT id FROM books WHERE id IN ({placeholders}) AND COALESCE(is_deleted, 0) = 1", book_ids)
+        # Keep a simultaneous restore from changing a confirmed row before
+        # its progress and metadata are deleted in this transaction.
+        if placeholder == '?':
+            cursor.execute('BEGIN IMMEDIATE')
+        lock_rows = ' FOR UPDATE' if placeholder == '%s' else ''
+        cursor.execute(
+            f'SELECT id FROM books WHERE id IN ({placeholders}) AND COALESCE(is_deleted, 0) = 1{lock_rows}',
+            book_ids,
+        )
         confirmed_ids = [row['id'] for row in cursor.fetchall()]
         if not confirmed_ids:
             conn.commit()

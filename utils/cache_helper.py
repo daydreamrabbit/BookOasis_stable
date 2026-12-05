@@ -2,7 +2,7 @@
 import os
 import zipfile
 import threading
-from api.cache import zip_cache, disk_cache_manager
+from utils.stream_cache import zip_cache, disk_cache_manager
 
 # 동일 파일에 대한 중복 로딩 방지 락
 _file_load_locks = {}

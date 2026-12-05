@@ -79,6 +79,7 @@ plugins/metadata/reading_review/reading_reviews.sqlite3*
 
 # Runtime state and local-only voice samples (not distribution assets).
 db/*.lock
+db/.signing-keys/
 plugins/metadata/*.sqlite3*
 example/ttsvoice/
 

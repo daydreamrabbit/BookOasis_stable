@@ -3,26 +3,70 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 
 import database
-from services.batch_book_scan_targets import resolve_batch_book_scan_targets
+from services.batch_book_scan_targets import (
+    BatchScanTargetsNotFound, resolve_batch_book_scan_targets, resolve_permitted_book_menu_targets,
+)
+from services.content_rating_service import ContentRatingService
+from utils.i18n import _t
 
 FIELDS = ('genre', 'tags', 'author', 'translator', 'publisher', 'summary', 'isbn')
+_SOURCE_COLUMNS = ('library_id', 'series_name', 'file_path', 'file_format')
+
+
+class RefreshValidationError(ValueError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(_t(f'api.epub_refresh.{code}'))
+
+
+class EpubSourceError(ValueError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def _item_error(code):
+    return {'error_code': code, 'error': _t(f'api.epub_refresh.{code}')}
+
+
+def _source_guard(identity):
+    """Compare the verified source row atomically with the metadata write."""
+    conditions, values = [], []
+    mariadb = database.is_mariadb_mode()
+    for column, value in zip(_SOURCE_COLUMNS, identity):
+        if value is None:
+            conditions.append(f'{column} IS NULL')
+        elif column == 'library_id':
+            conditions.append(f'{column}=?')
+            values.append(value)
+        else:
+            if mariadb:
+                conditions.append(
+                    f'CAST(CONVERT({column} USING utf8mb4) AS BINARY)=CAST(CONVERT(? USING utf8mb4) AS BINARY)'
+                )
+            else:
+                conditions.append(f'CAST({column} AS BLOB)=CAST(? AS BLOB)')
+            values.append(value)
+    return ' AND '.join(conditions), tuple(values)
 
 
 def validate_request(payload):
     if not isinstance(payload, dict):
-        raise ValueError('요청 형식이 올바르지 않습니다.')
+        raise RefreshValidationError('invalid_request')
     kind = payload.get('type', 'general')
     ids, fields = payload.get('book_ids'), payload.get('fields', ['genre'])
     if kind not in ('general', 'adult'):
-        raise ValueError('일반·성인 도서만 지원합니다.')
+        raise RefreshValidationError('invalid_type')
     if not isinstance(ids, list) or not 1 <= len(ids) <= 50 or any(type(i) is not int or i <= 0 for i in ids):
-        raise ValueError('도서 ID는 1~50개여야 합니다.')
+        raise RefreshValidationError('invalid_book_ids')
     if not isinstance(fields, list) or not fields or any(f not in FIELDS for f in fields):
-        raise ValueError('갱신할 항목을 선택해 주세요.')
+        raise RefreshValidationError('invalid_fields')
+    if payload.get('scope', 'book') not in ('book', 'series'):
+        raise RefreshValidationError('invalid_scope')
     if payload.get('mode', 'replace') not in ('replace', 'merge'):
-        raise ValueError('지원하지 않는 갱신 방식입니다.')
+        raise RefreshValidationError('invalid_mode')
     if payload.get('mode') == 'merge' and any(f not in ('genre', 'tags') for f in fields):
-        raise ValueError('누락 추가는 장르·태그만 지원합니다.')
+        raise RefreshValidationError('invalid_merge_fields')
     return kind, list(dict.fromkeys(ids)), list(dict.fromkeys(fields))
 
 
@@ -33,11 +77,11 @@ def read_source(book):
     if is_gdrive_url(path):
         path = resolve_gdrive_local_path(path)
     if not os.path.isfile(path):
-        raise ValueError('등록된 원본 EPUB 파일을 읽을 수 없습니다. 원격 마운트와 경로를 확인해 주세요.')
+        raise EpubSourceError('unreadable')
     status = {}
     source = parse_embedded_metadata(path, 'epub', is_remote=is_remote_path(path), status_out=status)
     if not status.get('parsed'):
-        raise ValueError('EPUB 메타데이터 읽기 실패 또는 시간 초과')
+        raise EpubSourceError('parse_failed')
     return source
 
 
@@ -48,23 +92,41 @@ def proposed_value(before, source, mode):
     return normalize_metadata_list_field(', '.join(filter(None, (before, source))))
 
 
-def preview(payload):
+def preview(payload, *, account=None, include_source_identity=False):
     kind, ids, fields = validate_request(payload)
+    keywords = ContentRatingService.get_adult_keywords() if account is not None else []
     with database.connection(kind) as conn:
         cursor = conn.cursor()
-        targets = resolve_batch_book_scan_targets(cursor, ids, payload.get('scope', 'book'))
+        try:
+            scope = payload.get('scope', 'book')
+            if account is None:
+                targets = resolve_batch_book_scan_targets(cursor, ids, scope)
+            else:
+                user_id, rating = account
+                targets = resolve_permitted_book_menu_targets(conn, kind, ids, scope, user_id, rating, keywords)
+        except BatchScanTargetsNotFound as error:
+            raise RefreshValidationError('books_not_found') from error
         if len(targets) > 50:
-            raise ValueError('한 번에 50권까지 갱신할 수 있습니다. 권 단위로 나눠 선택해 주세요.')
+            raise RefreshValidationError('too_many_targets')
         selected = ','.join('?' for _ in targets)
-        cursor.execute(f"SELECT id,title,file_path,file_format,metadata_locked,{','.join(FIELDS)} FROM books WHERE id IN ({selected}) AND COALESCE(is_deleted,0)=0", tuple(row['id'] for row in targets))
+        cursor.execute(f"SELECT id,title,metadata_locked,{','.join(_SOURCE_COLUMNS)},{','.join(FIELDS)} FROM books WHERE id IN ({selected}) AND COALESCE(is_deleted,0)=0", tuple(row['id'] for row in targets))
         books = [dict(row) for row in cursor.fetchall()]
 
+    authorized = {row['id']: row for row in targets} if account is not None else {}
+
     def inspect(book):
-        result = {'id': book['id'], 'title': book['title'], 'changes': {}}
+        book_id = book['id']
+        result = {'id': book_id, 'title': book['title'], 'changes': {}}
+        identity = tuple(book[column] for column in _SOURCE_COLUMNS)
+        original = authorized.get(book_id)
+        if original is not None and identity != tuple(original[column] for column in _SOURCE_COLUMNS):
+            return {**result, 'title': original['title'], 'error_code': 'stale'}
+        if include_source_identity:
+            result['_source_identity'] = identity
         if book['metadata_locked']:
-            return {**result, 'error': '메타데이터 잠금: 변경하지 않습니다.'}
+            return {**result, 'error_code': 'locked'}
         if str(book['file_format']).lower() != 'epub':
-            return {**result, 'error': 'EPUB만 지원합니다.'}
+            return {**result, 'error_code': 'not_epub'}
         try:
             source = read_source(book)
             for field in fields:
@@ -75,40 +137,47 @@ def preview(payload):
                 after = proposed_value(before, value, payload.get('mode', 'replace'))
                 if before != after:
                     result['changes'][field] = {'before': before, 'after': after, 'source': value}
-        except Exception as error:
-            result['error'] = str(error)
+        except EpubSourceError as error:
+            result['error_code'] = error.code
+        except OSError:
+            result['error_code'] = 'unreadable'
+        except Exception:
+            result['error_code'] = 'parse_failed'
         return result
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         entries = list(pool.map(inspect, books))
+    for entry in entries:
+        if 'error_code' in entry:
+            entry.update(_item_error(entry['error_code']))
     return {'success': True, 'entries': entries}
 
 
-def apply(payload):
+def apply(payload, *, account=None):
     kind, ids, fields = validate_request(payload)
     approved = payload.get('approved')
     if not isinstance(approved, list) or not approved or len(approved) > 50:
-        raise ValueError('미리보기 결과를 먼저 확인해 주세요.')
+        raise RefreshValidationError('preview_required')
     approval = {}
     for entry in approved:
         if not isinstance(entry, dict) or type(entry.get('id')) is not int or not isinstance(entry.get('changes'), dict):
-            raise ValueError('미리보기 확인 값이 올바르지 않습니다.')
+            raise RefreshValidationError('invalid_approval')
         if entry['id'] in approval:
-            raise ValueError('중복 도서입니다.')
+            raise RefreshValidationError('duplicate_approval')
         approval[entry['id']] = entry['changes']
     # Re-read the actual EPUB; never trust client-supplied replacement values.
-    fresh = preview(payload)['entries']
+    fresh = preview(payload, account=account, include_source_identity=True)['entries']
     allowed = {entry['id'] for entry in fresh}
     if not set(approval).issubset(allowed):
-        raise ValueError('선택 범위를 벗어난 도서입니다.')
+        raise RefreshValidationError('approval_out_of_scope')
     results = []
     for entry in fresh:
         book_id = entry['id']
         if book_id not in approval:
             continue
         changes = entry['changes']
-        if entry.get('error') or changes != approval[book_id]:
-            results.append({'id': book_id, 'status': 'skipped', 'error': entry.get('error') or 'DB 또는 원본이 변경됐습니다. 다시 미리보기 해 주세요.'})
+        if entry.get('error_code') or changes != approval[book_id]:
+            results.append({'id': book_id, 'status': 'skipped', **_item_error(entry.get('error_code') or 'stale')})
             continue
         if not changes:
             results.append({'id': book_id, 'status': 'unchanged'})
@@ -116,12 +185,22 @@ def apply(payload):
         columns = [field for field in fields if field in changes]
         assignments = ','.join(f'{field}=?' for field in columns)
         guards = ' AND '.join(f"COALESCE({field},'')=?" for field in columns)
+        source_guard, source_values = _source_guard(entry['_source_identity'])
+        params = (*(changes[f]['after'] for f in columns), book_id,
+                  *(changes[f]['before'] for f in columns), *source_values)
         with database.connection(kind) as conn:
             cursor = conn.cursor()
-            cursor.execute(f"UPDATE books SET {assignments} WHERE id=? AND COALESCE(metadata_locked,0)=0 AND COALESCE(is_deleted,0)=0 AND {guards}", tuple(changes[f]['after'] for f in columns)+(book_id,)+tuple(changes[f]['before'] for f in columns))
+            cursor.execute(
+                f"UPDATE books SET {assignments} WHERE id=? AND COALESCE(metadata_locked,0)=0 "
+                f"AND COALESCE(is_deleted,0)=0 AND {guards} AND {source_guard}",
+                params,
+            )
             updated = cursor.rowcount > 0
             conn.commit()
-        results.append({'id': book_id, 'status': 'updated' if updated else 'skipped', 'fields': columns})
+        result = {'id': book_id, 'status': 'updated' if updated else 'skipped', 'fields': columns}
+        if not updated:
+            result.update(_item_error('stale'))
+        results.append(result)
     if any(entry['status'] == 'updated' for entry in results):
         from services.series_service import SeriesService
         SeriesService.invalidate_all_books_cache(kind)

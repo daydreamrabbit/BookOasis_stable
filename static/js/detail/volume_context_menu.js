@@ -7,6 +7,32 @@ import { state } from '../state.js';
 import { updateBookCoverAlign } from '../api.js';
 import { coverAlignToObjectPosition } from '../cover_fallback.js';
 
+// 언어 팩 문구. 사전을 아직 못 읽었으면(키가 그대로 오면) 한국어 기본 문구를 쓴다.
+function feedbackText(key, fallback, vars = {}) {
+  const text = window.i18n?.t?.(key, vars);
+  if (text && text !== key) return text;
+  return String(fallback).replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
+}
+
+// 알림 창(alert)에 문의 번호를 한 줄 덧붙인다. 번호 모양이 아니면 붙이지 않는다.
+const REFERENCE_PATTERN = /^[A-Za-z0-9-]{6,64}$/;
+function referenceOf(failure) {
+  const reference = String(failure?.error_id ?? '').trim();
+  return REFERENCE_PATTERN.test(reference) ? reference : '';
+}
+function withReference(message, failure) {
+  const reference = referenceOf(failure);
+  if (!reference) return message;
+  return `${message}\n${feedbackText('common.error_reference_label', '문의 번호')}: ${reference}`;
+}
+// 서버가 준 까닭. 서버 500·503의 까닭은 끝에 같은 "[번호]"를 달고 오므로, 번호를 따로 한 줄로 붙일 때는 그것을 뗀다.
+function failureReason(failure) {
+  const text = String(failure?.error ?? '').trim();
+  const reference = referenceOf(failure);
+  const suffix = `[${reference}]`;
+  return reference && text.endsWith(suffix) ? text.slice(0, -suffix.length).trimEnd() : text;
+}
+
 let volumeCoverAlignMenuBound = false;
 let currentBookId = null;
 
@@ -48,12 +74,13 @@ function bindVolumeCoverAlignMenuOnce() {
     try {
       const res = await updateBookCoverAlign(bookId, state.currentLibraryType || 'general', align);
       console.log('[CoverAlign-API] 저장 응답:', res);
-      if (!res || !res.success) throw new Error((res && res.error) || '저장 실패');
+      if (!res || !res.success) throw Object.assign(new Error(String((res && res.error) || 'save failed')), { failure: res || {} });
     } catch (e) {
       console.error('[CoverAlign-API] 저장 실패:', e);
       if (card) card.setAttribute('data-cover-align', previousAlign);
       if (img) img.style.objectPosition = `${coverAlignToObjectPosition(previousAlign)} center`;
-      alert('커버 정렬 변경에 실패했습니다.');
+      const reason = e?.failure ? failureReason(e.failure) : '';
+      alert(withReference([feedbackText('detail.cover_align_failed', '표지 정렬을 바꾸지 못했습니다.'), reason].filter(Boolean).join(' '), e?.failure));
     }
   });
 

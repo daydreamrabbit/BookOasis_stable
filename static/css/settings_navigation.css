@@ -1,0 +1,169 @@
+#library-settings-view {
+    min-width: 0;
+}
+
+.settings-navigation [hidden] {
+    display: none !important;
+}
+
+.settings-navigation,
+.settings-group-links,
+.settings-section-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .4rem;
+}
+
+.settings-navigation {
+    flex-direction: column;
+    gap: .8rem;
+    margin-bottom: .5rem;
+}
+
+.settings-group-links {
+    padding-bottom: .75rem;
+    border-bottom: 1px solid var(--app-border);
+}
+
+.settings-group-links button,
+.settings-section-links button {
+    display: inline-flex;
+    align-items: center;
+    gap: .45rem;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--app-text-secondary);
+    padding: .55rem .85rem;
+    border-radius: .45rem;
+    min-height: 44px;
+    font: inherit;
+    font-size: .92rem;
+    cursor: pointer;
+    transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+
+/* 아이콘은 장식이고 메뉴 이름은 옆의 글자가 맡는다(aria-hidden). */
+.settings-nav-icon {
+    flex: none;
+    width: 1.15em;
+    text-align: center;
+}
+
+.settings-group-links button {
+    font-weight: 650;
+}
+
+.settings-group-links button[aria-selected="true"] {
+    background: color-mix(in srgb, var(--app-accent) 18%, transparent);
+    border-color: var(--app-accent);
+    color: var(--app-text-primary);
+}
+
+/* 고른 하위 탭은 패널 바탕(--app-bg-card)으로 칠한다. 전에는 정의 없는 --app-panel-bg라 바탕이 비어(투명)
+   보라·어두운·파랑·아이언맨 테마에서 고른 탭이 테두리로만 구별됐다. */
+.settings-section-links button[aria-selected="true"] {
+    border-color: var(--app-accent);
+    color: var(--app-text-primary);
+    background: var(--app-bg-card);
+}
+
+.settings-navigation button:hover:not([aria-selected="true"]) {
+    color: var(--app-text-primary);
+    border-color: var(--app-border);
+}
+
+/* 밝은 테마와 전자잉크 테마의 옛 탭 규칙(!important)에는 호버 표시가 없어 하위 탭에만 따로 둔다. */
+[data-app-theme="light"] .settings-section-links button:hover:not([aria-selected="true"]) {
+    color: var(--app-text-primary) !important;
+    border-color: var(--app-accent) !important;
+}
+
+[data-app-theme="epaper"] .settings-section-links button:hover:not([aria-selected="true"]) {
+    background: #e0e0e0 !important;
+}
+
+/* 줄의 첫 탭은 스크롤 영역의 왼쪽 끝에 붙어 있어 바깥쪽 테두리의 왼쪽이 잘린다. 버튼 안쪽에 그린다. */
+.settings-navigation button:focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: -2px;
+}
+
+[data-app-theme="epaper"] .settings-navigation button[role="tab"]:focus-visible {
+    outline-offset: -3px;
+}
+
+/* 고른 탭을 강조색으로 칠하는 테마(style.css의 .settings-tab-btn.active)에서는 안쪽에 그리는 포커스 테두리가 탭 바탕과
+   같은 색이라 보이지 않았다(1:1). 그 탭의 글자색, 곧 강조색 위에 쓰는 잉크로 그린다(강조색과 4.5:1 이상). */
+:is([data-app-theme="light"], [data-app-theme="sepia"], [data-app-theme="aquamarine"], [data-app-theme="ironman"]) .settings-tab-btn.active:focus-visible {
+    outline-color: var(--app-accent-contrast);
+}
+
+/* 방향키나 Shift+Tab으로 옮겨 간 탭이 위에 붙어 있는 머리말 밑에 가려지지 않게, 머리말 높이만큼 띄워서 스크롤한다. */
+.settings-navigation button,
+.settings-tab-content[tabindex="0"] {
+    scroll-margin-top: calc(var(--library-header-h, 0px) + .5rem);
+}
+
+/* 컨트롤이 없어 탭 내용 자체가 포커스를 받는 경우(settings_tab.js). 테두리는 잘리지 않게 안쪽에 그린다. */
+.settings-tab-content[tabindex="0"]:focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: -2px;
+}
+
+.settings-add-library {
+    align-self: flex-start;
+}
+
+@media (max-width: 640px) {
+    .settings-group-links button,
+    .settings-section-links button {
+        padding: .45rem .65rem;
+    }
+}
+
+/* 휴대폰: 하위 탭을 두 칸으로 나눠 메뉴가 화면을 덜 차지하게 한다. 긴 이름은 낱말 사이에서만 줄을 바꾼다. */
+@media (max-width: 480px) {
+    .settings-navigation {
+        gap: .6rem;
+    }
+
+    .settings-group-links,
+    .settings-section-links {
+        gap: .3rem;
+    }
+
+    .settings-group-links button {
+        padding: .4rem .55rem;
+        gap: .35rem;
+        font-size: .86rem;
+        white-space: nowrap;
+    }
+
+    /* 두 칸: 탭 둘이 한 줄을 반씩 나눠 쓰고, 혼자 남은 마지막 탭도 한 칸만 쓴다.
+       한 칸보다 긴 낱말이 있는 탭은 낱말을 쪼개지 않고 필요한 만큼 넓어지며, 옆 탭이 들어가지 않으면 다음 줄로 넘긴다. */
+    .settings-section-links button {
+        flex: 1 1 calc(50% - .3rem);
+        min-width: min-content;
+        max-width: calc(50% - .15rem);
+        padding: .4rem .5rem;
+        gap: .4rem;
+        font-size: .86rem;
+        line-height: 1.25;
+        text-align: start;
+        white-space: normal;
+        word-break: keep-all;
+        overflow-wrap: break-word;
+    }
+}
+
+/* 아주 좁은 휴대폰(350px 이하): 아이콘과 이름을 나란히 두면 'Management' 같은 긴 낱말이 한 칸보다 넓어져
+   그 탭이 한 줄을 혼자 쓴다. 아이콘을 이름 위에 올려 낱말이 쓸 폭을 넓히고 두 칸 배치를 지킨다. */
+@media (max-width: 350px) {
+    .settings-section-links button {
+        flex-direction: column;
+        justify-content: center;
+        gap: .2rem;
+        padding: .3rem .4rem;
+        text-align: center;
+    }
+}

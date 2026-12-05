@@ -5,15 +5,19 @@ permission checks remain in the existing list repository.
 """
 import hashlib
 import json
+
+from flask import has_request_context, session
+
 import database
+from services.metadata_factory import MetadataFactory
 from utils.isbn import normalize_isbn, mariadb_valid_isbn_expression
 
 SORTS = ('rating_desc', 'rating_asc')
 
 
 def ratings(db_type):
-    from api.routes.plugin_routes import _find_active_rating_provider
-    provider = _find_active_rating_provider(db_type)
+    role = session.get('role') if has_request_context() else None
+    provider = MetadataFactory.get_active_rating_provider(db_type, role=role)
     if provider is None:
         return {'identity': 'book_key', 'ratings': {}}
     export = getattr(provider, 'get_sort_ratings', None)
@@ -74,8 +78,8 @@ def sort_entries(entries, sort, db_type):
     conn = database.get_connection(db_type)
     try:
         expression = prepare(conn, db_type)
-        from repositories.rated_series_page import _rating_expressions
-        _, directory, _ = _rating_expressions(conn)
+        from repositories.rated_series_page import _directory_expression
+        directory = _directory_expression(conn)
         sibling_directory = directory.replace('b.', 'rb.')
         values = {}
         ids = [int(e['representative_book_id']) for e in entries]

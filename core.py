@@ -8,8 +8,10 @@ import time
 import hashlib
 import subprocess
 from functools import lru_cache
+from threading import Lock
 from urllib.parse import urlencode
 from dotenv import load_dotenv
+schema_boot_receipt = os.environ.get("BOOKOASIS_SCHEMA_BOOT_RECEIPT")
 load_dotenv()
 import plugin_framework  # Keep plugin contract identity stable across mounted old plugins.
 
@@ -19,13 +21,15 @@ from utils.encoding_helper import force_utf8_stdio
 force_utf8_stdio()
 
 from utils.engine_signature import ENGINE_NAME, ENGINE_SIGNATURE, ENGINE_LICENSE
-from utils.process_helper import should_enable_embedded_scanner_worker
+from utils.process_helper import (is_scanner_worker_running_os, should_enable_embedded_scanner_worker,
+                                  stop_owned_scanners)
 
 # 자식 워커 프로세스 여부 감지
 IS_WORKER = os.environ.get('BOOKOASIS_IS_WORKER') == 'true'
 
 # 글로벌 자식 프로세스 레퍼런스
 _worker_process = None
+_worker_start_lock = Lock()
 
 
 @lru_cache(maxsize=512)
@@ -56,33 +60,16 @@ def start_scanner_worker_process():
     print(f"[Scanner-Process] Started daemon worker process (PID: {_worker_process.pid})")
 
 
-def is_scanner_worker_running_os():
-    """OS 수준에서 scanner_worker.py 프로세스가 실제로 동작 중인지 검사합니다."""
-    try:
-        import psutil
-        current_pid = os.getpid()
-        for proc in psutil.process_iter(['pid', 'cmdline']):
-            try:
-                cmd = proc.info.get('cmdline')
-                if cmd and proc.info['pid'] != current_pid and any('scanner_worker.py' in str(arg) for arg in cmd):
-                    return True
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                pass
-    except Exception:
-        pass
-    return False
-
-
 def ensure_scanner_worker_running():
     """독립 스캐너 워커 프로세스가 실행 중인지 확인하고 필요 시 출발시킵니다."""
     if not should_enable_embedded_scanner_worker():
         return
-    global _worker_process
-    if _worker_process is not None and _worker_process.poll() is None:
-        return
-    if is_scanner_worker_running_os():
-        return
-    start_scanner_worker_process()
+    with _worker_start_lock:
+        if _worker_process is not None and _worker_process.poll() is None:
+            return
+        if is_scanner_worker_running_os():
+            return
+        start_scanner_worker_process()
 
 
 
@@ -118,11 +105,8 @@ if not IS_WORKER:
 
     app.config['MAX_CONTENT_LENGTH'] = _get_max_content_length_bytes()
 
-    # Flask 세션 관리용 암호화 키 설정 (환경변수 부재 시 보안 난수 자동 주입)
-    app.secret_key = os.environ.get('SECRET_KEY')
-    if not app.secret_key:
-        import secrets
-        app.secret_key = secrets.token_hex(32)
+    from utils.signing_keys import session_signing_key
+    app.secret_key = session_signing_key(os.path.join(BASE_DIR, 'db'))
 
     def _load_release_version():
         """VERSION 파일의 dashboard 값을 읽어 릴리스 식별자로 사용."""
@@ -290,40 +274,23 @@ if not IS_WORKER:
     @app.route('/api/security/csp-report', methods=['POST'])
     def csp_report_receiver():
         """CSP 위반 리포트를 수집합니다. (Report-Only 단계 관측용)"""
-        payload = request.get_json(silent=True)
-        if payload is None:
-            raw = (request.get_data(cache=False, as_text=True) or '').strip()
-            if raw:
-                try:
-                    payload = json.loads(raw)
-                except Exception:
-                    payload = {'raw': raw[:2000]}
+        from utils.csp_report import MAX_REPORT_BYTES, reports_for_log
+        if (request.content_length or 0) > MAX_REPORT_BYTES:
+            return jsonify(success=False, error='CSP report too large'), 413
+        raw = request.stream.read(MAX_REPORT_BYTES + 1)
+        if len(raw) > MAX_REPORT_BYTES:
+            return jsonify(success=False, error='CSP report too large'), 413
+        try:
+            payload = json.loads(raw)
+        except (ValueError, UnicodeError, RecursionError):
+            return '', 204
+        for report in reports_for_log(payload, request.headers):
+            _record_csp_report(report)
+        return '', 204
 
-        report = {}
-        if isinstance(payload, dict):
-            if isinstance(payload.get('csp-report'), dict):
-                report = payload.get('csp-report') or {}
-            elif isinstance(payload.get('body'), dict):
-                report = payload.get('body') or {}
-            else:
-                report = payload
-
-        if not isinstance(report, dict):
-            report = {'raw': str(report)[:1000]}
-
+    def _record_csp_report(report):
         now_ts = int(time.time())
-        log_line = {
-            'ts': now_ts,
-            'effective_directive': report.get('effective-directive') or report.get('violated-directive'),
-            'violated_directive': report.get('violated-directive'),
-            'blocked_uri': report.get('blocked-uri'),
-            'source_file': report.get('source-file'),
-            'line_number': report.get('line-number'),
-            'column_number': report.get('column-number'),
-            'document_uri': report.get('document-uri'),
-            'user_agent': request.headers.get('User-Agent', ''),
-            'referer': request.headers.get('Referer', ''),
-        }
+        log_line = {'ts': now_ts, **report}
 
         # 동일 리포트 반복 스팸을 줄이기 위해 핵심 필드 기반 지문 + dedup window 적용
         fp_source = '|'.join([
@@ -361,13 +328,13 @@ if not IS_WORKER:
         if dedup_window > 0 and now_ts - last_seen_ts < dedup_window:
             state['suppressed_in_bucket'] = int(state.get('suppressed_in_bucket', 0) or 0) + 1
             app.config['SECURITY_CSP_REPORT_STATE'] = state
-            return ('', 204)
+            return
 
         per_min_limit = int(app.config.get('SECURITY_CSP_REPORT_RATE_LIMIT_PER_MIN', 120) or 120)
         if int(state.get('count_in_bucket', 0) or 0) >= per_min_limit:
             state['suppressed_in_bucket'] = int(state.get('suppressed_in_bucket', 0) or 0) + 1
             app.config['SECURITY_CSP_REPORT_STATE'] = state
-            return ('', 204)
+            return
 
         last_seen[fingerprint] = now_ts
         if len(last_seen) > 2000:
@@ -384,12 +351,14 @@ if not IS_WORKER:
             except Exception:
                 print(f"[CSP-REPORT] {str(log_line)}")
 
-        return ('', 204)
+        return
 
     from utils.request_failure_log import log_failed_write_request
     app.after_request(log_failed_write_request)
     from utils.request_debug_log import init_app as init_request_debug_log
     init_request_debug_log(app)
+    from utils.request_reference import add_request_reference
+    app.after_request(add_request_reference)
     from services.user_activity_service import init_app as init_user_activity
     init_user_activity(app)
 
@@ -402,13 +371,13 @@ if not IS_WORKER:
         response.headers['X-BookOasis-Signature'] = ENGINE_SIGNATURE
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['X-Frame-Options'] = 'SAMEORIGIN'
-        response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+        response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
 
         csp_enabled = app.config.get('SECURITY_CSP_ENABLED', True)
         csp_policy = app.config.get('SECURITY_CSP_POLICY', '')
         if csp_enabled and csp_policy:
             if app.config.get('SECURITY_CSP_ENFORCE', False):
-                response.headers['Content-Security-Policy'] = csp_policy
+                response.headers.add('Content-Security-Policy', csp_policy)
             elif app.config.get('SECURITY_CSP_REPORT_ONLY', True):
                 response.headers['Content-Security-Policy-Report-Only'] = csp_policy
 
@@ -454,7 +423,7 @@ if not IS_WORKER:
     print(f"[Scanner-Trigger] {engine_banner_line()}")
 
     # 앱 기동 시 DB 초기화 수행
-    init_databases()
+    init_databases(boot_receipt=schema_boot_receipt)
 
     # 백그라운드 스케줄러 기동
     from services.scheduler_service import SchedulerService
@@ -464,13 +433,13 @@ if not IS_WORKER:
     from services.metadata_factory import MetadataFactory
     MetadataFactory.start_all_plugin_background_services()
 
-    # ── 선택적 내장 스캐너 워커 기동 ──
-    # 우선순위:
-    # 1) BOOKOASIS_ENABLE_EMBEDDED_WORKER 명시값(true/false)
-    # 2) 미지정 시: 도커 컨테이너 내부는 OFF, 그 외(리눅스 직접 실행 포함)는 ON
+    # The web process owns the optional embedded worker. A queue producer
+    # without a running web app leaves child-process ownership to its runtime.
+    from services.scanner_queue import scanner_queue
     is_reloader_parent = os.environ.get('FLASK_DEBUG') in ('1', 'true', 'yes', 'on') and os.environ.get('WERKZEUG_RUN_MAIN') != 'true'
     if should_enable_embedded_scanner_worker() and not is_reloader_parent:
-        start_scanner_worker_process()
+        scanner_queue.set_embedded_worker_wakeup(ensure_scanner_worker_running)
+        ensure_scanner_worker_running()
 
     # ── Graceful Shutdown 핸들러 등록 ──
     import atexit
@@ -482,6 +451,11 @@ if not IS_WORKER:
         sig_name = signal.Signals(signum).name if signum else 'atexit'
         print(f"\n[Graceful-Shutdown] {sig_name} 수신, 서버 종료 프로세스 시작...")
         
+        try:
+            SchedulerService.stop_scheduler()
+        except Exception as error:
+            print(f"[Graceful-Shutdown] 스케줄러 중지 중 오류 (무시): {error}")
+
         # ── [Redis 캐시 강제 Flush 동기화] ──
         try:
             from services.reading_progress_service import ReadingProgressService
@@ -489,38 +463,12 @@ if not IS_WORKER:
         except Exception as fe:
             print(f"[Graceful-Shutdown] Redis cache flush failed (ignored): {fe}")
         
-        # 자식 스캐너 프로세스 및 독립 레이지 스캐너 정리
-        global _worker_process
-        if _worker_process is not None and _worker_process.poll() is None:
-            try:
-                print("[Graceful-Shutdown] 스캐너 워커 자식 프로세스 종료 중...")
-                _worker_process.terminate()
-                _worker_process.wait(timeout=5)
-            except Exception as pe:
-                print(f"[Graceful-Shutdown] 워커 프로세스 종료 오류: {pe}")
-
-        # 실행 중인 독립 lazy_scanner 프로세스 감지 시 SIGTERM 및 안전 마감 대기
+        scanner_queue.set_embedded_worker_wakeup(None)
         try:
-            import psutil
-            current_pid = os.getpid()
-            for proc in psutil.process_iter(['pid', 'cmdline']):
-                try:
-                    cmd = proc.info.get('cmdline')
-                    if cmd and proc.info['pid'] != current_pid and any('lazy_scanner.py' in arg for arg in cmd):
-                        print(f"[Graceful-Shutdown] 🛑 백그라운드 레이지 스캐너 감지 (PID: {proc.info['pid']}). SIGTERM 송신 후 대기...")
-                        proc.terminate()
-                        proc.wait(timeout=5)
-                except Exception:
-                    pass
-        except Exception:
-            pass
+            stop_owned_scanners(_worker_process)
+        except Exception as error:
+            print(f"[Graceful-Shutdown] 스캐너 종료 오류: {error}")
 
-        try:
-            if hasattr(SchedulerService, 'stop_scheduler'):
-                SchedulerService.stop_scheduler()
-        except Exception as e:
-            print(f"[Graceful-Shutdown] 스케줄러 중지 중 오류 (무시): {e}")
-            
         shutdown_all_pools()
         print("[Graceful-Shutdown] 종료 완료.")
         if signum is not None:
@@ -529,14 +477,15 @@ if not IS_WORKER:
     # atexit: 정상 종료 시 DB 풀 정리
     atexit.register(_graceful_shutdown)
 
-    # SIGTERM/SIGINT 핸들러 등록
-    try:
-        signal.signal(signal.SIGTERM, _graceful_shutdown)
-        signal.signal(signal.SIGINT, _graceful_shutdown)
-    except (OSError, ValueError):
-        pass
-
     if __name__ == '__main__':
+        # The standalone server owns its signals. Gunicorn drains requests
+        # with its own handlers, then runs the registered cleanup in worker_exit.
+        try:
+            signal.signal(signal.SIGTERM, _graceful_shutdown)
+            signal.signal(signal.SIGINT, _graceful_shutdown)
+        except (OSError, ValueError):
+            pass
+
         import argparse
         parser = argparse.ArgumentParser(description='BookOasis Media Server')
         parser.add_argument('-p', '--port', type=int, default=int(os.environ.get('PORT', 5930)), help='Port to run the server on (default: 5930 or $PORT)')

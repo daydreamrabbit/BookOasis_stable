@@ -53,32 +53,14 @@ if [ -f "$APP_DIR/.env" ]; then
     set +a
 fi
 
+source "$APP_DIR/tools/local_web_health.sh" || exit 1
+
 wait_for_app_ready() {
-    local health_url="http://127.0.0.1:5930/health"
-    local attempt=0
-
     echo "[*] 미디어 서버 준비 상태 확인 중..."
-    while [ "$attempt" -lt 60 ]; do
-        if command -v curl >/dev/null 2>&1; then
-            if curl -fsS "$health_url" >/dev/null 2>&1; then
-                echo "[+] 미디어 서버 health 확인 완료."
-                return 0
-            fi
-        else
-            if python3 - <<'PY' >/dev/null 2>&1
-import urllib.request
-urllib.request.urlopen('http://127.0.0.1:5930/health', timeout=1)
-PY
-            then
-                echo "[+] 미디어 서버 health 확인 완료."
-                return 0
-            fi
-        fi
-
-        attempt=$((attempt + 1))
-        sleep 1
-    done
-
+    if wait_for_local_web_health 60; then
+        echo "[+] 미디어 서버 health 확인 완료."
+        return 0
+    fi
     echo "[!] 미디어 서버 health 확인 시간 초과. 워커는 계속 기동합니다."
     return 1
 }
@@ -96,46 +78,28 @@ start() {
     fi
 
     # ── [기동 전 DB 무결성 및 스키마 검사 가드] ──
-    local db_engine="${DB_ENGINE:-sqlite}"
-    db_engine=$(echo "$db_engine" | tr '[:upper:]' '[:lower:]')
+    # Match the Python app: DBMS is read only when DB_ENGINE is unset.
+    local db_engine
+    db_engine=$(printf '%s' "${DB_ENGINE-${DBMS-sqlite}}" | tr '[:upper:]' '[:lower:]')
 
     if [ "$db_engine" = "mariadb" ] || [ "$db_engine" = "mysql" ]; then
         echo "[+] MariaDB 엔터프라이즈 데이터베이스 엔진 모드로 가동합니다."
     else
         echo "[*] 기동 전 SQLite 데이터베이스 무결성(PRAGMA integrity_check) 검사 중..."
-        local db_ok=true
-        for db_name in "media_general.db" "media_adult.db"; do
-            local db_file="$APP_DIR/db/$db_name"
-            if [ -f "$db_file" ]; then
-                if command -v sqlite3 >/dev/null 2>&1; then
-                    local res
-                    res=$(sqlite3 "$db_file" "PRAGMA integrity_check;" 2>&1)
-                    if [ "$res" != "ok" ]; then
-                        echo "[!] 경고: 데이터베이스 파일이 손상되었습니다: $db_name (오류: $res)"
-                        db_ok=false
-                    fi
-                fi
-            fi
-        done
-
-        if [ "$db_ok" = false ]; then
-            echo "[!] 손상된 DB가 발견되어 자동 복구(db_recovery.py)를 가동합니다..."
-            if python3 tools/db_recovery.py --yes; then
-                echo "[+] 데이터베이스 자동 복구가 성공적으로 완료되었습니다."
-            else
-                echo "[❌ 치명적 오류] 데이터베이스 자동 복구에 실패했습니다. 안전을 위해 서비스를 구동하지 않습니다."
-                return 1
-            fi
-        else
-            echo "[+] 데이터베이스 무결성 정상 확인."
+        if ! python3 "$APP_DIR/tools/sqlite_preflight.py" "$APP_DIR/db"; then
+            echo "[!] SQLite 기동 전 검사를 마치지 못했습니다."
+            return 1
         fi
     fi
 
     # ── [최신 스키마 강제 동기화 의무화] ──
     echo "[*] 데이터베이스 최신 스키마 자동 동기화(db_schema_updater.py) 실행 중..."
-    if python3 tools/db_schema_updater.py; then
+    local schema_boot_receipt
+    unset BOOKOASIS_SCHEMA_BOOT_RECEIPT
+    if schema_boot_receipt=$(python3 tools/db_schema_updater.py --startup-receipt); then
         echo "[+] 최신 스키마 동기화 완료."
     else
+        schema_boot_receipt=""
         echo "[경고] 스키마 동기화 진행 중 오류가 발생했으나 기동을 계속합니다."
     fi
 
@@ -147,7 +111,7 @@ start() {
     
     # Gunicorn을 통해 5930 포트로 백그라운드 기동 (Docker CMD와 동일하게 스레드 12개 — 스레드 4개일 때
     # 한 요청이 파일 락 대기로 오래 묶이면 다른 사용자 요청 전부가 막히는 사고가 있었다)
-    nohup env PYTHONUNBUFFERED=1 BOOKOASIS_ENABLE_EMBEDDED_WORKER=false python3 -m gunicorn -w 1 --threads 12 --max-requests 1000 --max-requests-jitter 100 --timeout 300 -b 0.0.0.0:5930 core:app > "$LOG_FILE" 2>&1 &
+    nohup env PYTHONUNBUFFERED=1 BOOKOASIS_ENABLE_EMBEDDED_WORKER=false BOOKOASIS_SCHEMA_BOOT_RECEIPT="$schema_boot_receipt" python3 -m gunicorn -w 1 --threads 12 --max-requests 1000 --max-requests-jitter 100 --timeout 300 -b 0.0.0.0:5930 core:app > "$LOG_FILE" 2>&1 &
 
 
     
@@ -431,7 +395,7 @@ status() {
 }
 
 restart() {
-    stop "$@"
+    stop "$@" || return $?
     sleep 1
     start
 }
@@ -454,5 +418,3 @@ case "$1" in
         exit 1
         ;;
 esac
-
-exit 0

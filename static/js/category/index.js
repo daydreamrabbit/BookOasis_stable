@@ -2,12 +2,14 @@
 import { state } from '../state.js';
 import { trashBadgeHtml } from './trash_badge.js';
 import * as api from '../api.js';
-import { selectCategory } from '../category_navigation.js?rev=20260920-library-content-kind-v2';
+import { selectCategory } from '../category_navigation.js';
 import { updateCurrentCategoryIndicator } from '../category_indicator.js';
-import { bindSidebarContextMenu } from './context_menu.js?rev=20260922-library-kinds-v5';
-import { triggerAddLibrary, triggerAddLibraryGroup } from './crud_controller.js?rev=20260922-library-kinds-v5';
+import { hideFloatingMenu } from '../context_menu_manager.js';
+import { bindSidebarContextMenu } from './context_menu.js';
+import { triggerAddLibrary, triggerAddLibraryGroup } from './crud_controller.js';
 import { runAfterMobileSidebarClose } from '../sidebar_manager.js';
 import { normalizeCoverAspectRatio, resolveCoverAspectRatio } from '../utils/cover_ratio.js';
+import { renderState, errorReference, stripErrorReference } from '../app_state.js';
 
 // 고정 포함 전체 15개 이상부터 "더 보기" 버튼 노출
 const SIDEBAR_MORE_THRESHOLD = 15;
@@ -175,8 +177,10 @@ function renderLibraryItem(lib, isPinned) {
   const countBadgeHtml = bookCount > 0
     ? `<span class="category-count-badge" title="${bookCount.toLocaleString()}">${formatCompactCount(bookCount)}</span>`
     : '';
+  // 스캔 표시는 이름 있는 그림으로 두고 안의 아이콘은 숨긴다(아이콘 글자가 사이드바 항목 이름에 섞이지 않는다).
+  const scanningTitle = escapeHtml(i18n.t('notify.scan.running.library_scan', '서재 스캔 진행 중'));
   const trashHtml = trashBadgeHtml(lib.id,Number(lib.trash_count || 0),state.currentLibraryType,lib.name);
-  return `<li class="menu-item ${isActive}" data-type="custom" data-role="sidebar-category-dynamic" data-id="${lib.id}" data-category-id="${lib.id}" data-name="${safeName}" data-path="${safePath}" data-remote="${lib.is_remote || 0}" data-rclone-url="${safeRclone}" data-icon="${safeIcon}" data-color="${safeColor}" data-hide-cover="${hideCover}" data-hide-title="${hideTitle}" data-use-folder-cover="${useFolderCover}" data-content-kind="${contentKind}" data-cover-aspect-ratio="${coverAspectRatio}" data-group-id="${groupId}" data-gdrive-copy-remote="${safeGdriveCopyRemote}" data-gdrive-view-local-mirror-path="${safeGdriveViewMirrorPath}" ${draggableAttr} style="display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;"><span style="display: inline-flex; align-items: center; gap: 0.6rem; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;"><i class="fa-solid ${safeIcon}" style="color: ${safeColor}; flex-shrink: 0;"></i><span class="sidebar-bare-label" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${safeName}</span></span><div style="display: inline-flex; align-items: center; gap: 0.4rem; flex-shrink: 0;">${countBadgeHtml}${trashHtml}<i class="fa-solid fa-circle-notch fa-spin category-scan-spinner" style="display:none; color:var(--app-accent-hover); font-size:0.75rem;" title="스캔 진행 중"></i></div></li>`;
+  return `<li class="menu-item ${isActive}" data-type="custom" data-role="sidebar-category-dynamic" data-id="${lib.id}" data-category-id="${lib.id}" data-name="${safeName}" data-path="${safePath}" data-remote="${lib.is_remote || 0}" data-rclone-url="${safeRclone}" data-icon="${safeIcon}" data-color="${safeColor}" data-hide-cover="${hideCover}" data-hide-title="${hideTitle}" data-use-folder-cover="${useFolderCover}" data-content-kind="${contentKind}" data-cover-aspect-ratio="${coverAspectRatio}" data-group-id="${groupId}" data-gdrive-copy-remote="${safeGdriveCopyRemote}" data-gdrive-view-local-mirror-path="${safeGdriveViewMirrorPath}" ${draggableAttr} style="display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;"><span style="display: inline-flex; align-items: center; gap: 0.6rem; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;"><i aria-hidden="true" class="fa-solid ${safeIcon}" style="color: ${safeColor}; flex-shrink: 0;"></i><span class="sidebar-bare-label" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${safeName}</span></span><div style="display: inline-flex; align-items: center; gap: 0.4rem; flex-shrink: 0;">${countBadgeHtml}${trashHtml}<span class="category-scan-spinner" role="img" style="display:none; color:var(--app-accent-text); font-size:0.75rem;" title="${scanningTitle}"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i></span></div></li>`;
 }
 
 function renderPluginItem(cp) {
@@ -184,7 +188,7 @@ function renderPluginItem(cp) {
   const isActive = String(state.currentLibraryId) === String(catId) ? 'active' : '';
   const safeTitle = escapeHtml(cp.title || cp.name);
   const safeIcon = escapeHtml(cp.icon || 'fa-puzzle-piece');
-  return `<li class="menu-item ${isActive}" data-type="plugin" data-role="sidebar-category-dynamic" id="category-${catId}" data-id="${catId}" data-category-id="${catId}" data-plugin-id="${cp.id}"><i class="${safeIcon}" style="color: #38bdf8;"></i> ${safeTitle}</li>`;
+  return `<li class="menu-item ${isActive}" data-type="plugin" data-role="sidebar-category-dynamic" id="category-${catId}" data-id="${catId}" data-category-id="${catId}" data-plugin-id="${cp.id}"><i aria-hidden="true" class="${safeIcon}" style="color: #38bdf8;"></i> ${safeTitle}</li>`;
 }
 
 // Keep the user's preference separate from temporary expansion for an active page.
@@ -291,10 +295,10 @@ export function applySidebarShowMore(sidebar, currentLibraryId) {
   moreBtn.dataset.type = 'system';  // Sortable filter 제외 등록
   const hiddenCount = total - visibleCount;
   if (expanded) {
-    moreBtn.innerHTML = `<i class="fa-solid fa-chevron-up"></i> <span>접기</span>`;
+    moreBtn.innerHTML = `<i aria-hidden="true" class="fa-solid fa-chevron-up"></i> <span>접기</span>`;
     sidebar.appendChild(moreBtn);
   } else {
-    moreBtn.innerHTML = `<span>더 보기 (${hiddenCount})</span> <i class="fa-solid fa-chevron-right"></i>`;
+    moreBtn.innerHTML = `<span>더 보기 (${hiddenCount})</span> <i aria-hidden="true" class="fa-solid fa-chevron-right"></i>`;
     // visibleCount - 1번째 항목 바로 뒤에 삽입
     const insertAfter = items[visibleCount - 1];
     if (insertAfter && insertAfter.parentNode) {
@@ -525,15 +529,7 @@ function initDynamicSidebarDelegation() {
       const libraryName = trashButton.closest('[data-category-id]')?.dataset.name || '';
       runAfterMobileSidebarClose(() => {
         window.setTrashLibraryFilter?.(trashButton.dataset.dbType,trashButton.dataset.libraryId,libraryName);
-        sessionStorage.setItem('bookoasis:settings:activeTab','trash');
-        if (state.currentLibraryId === 'settings') {
-          const trashTabButton = document.querySelector('.settings-tab-btn[data-settings-tab="trash"]');
-          if (trashTabButton) {
-            trashTabButton.click();
-            return;
-          }
-        }
-        selectCategory('settings');
+        selectCategory('settings', false, {settingsTab: 'trash'});
       });
       return;
     }
@@ -555,6 +551,93 @@ function initDynamicSidebarDelegation() {
   window.__dynamicSidebarDelegationBound = true;
 }
 
+// 서재 목록을 일부만 받았을 때(서버가 200과 degraded: true로 알림) 사이드바 위에 띄우는 안내.
+// 받은 서재·그룹은 그대로 보여 주고, 정말 서재가 없는 경우와 구분되게 이유·문의 번호·'다시 시도'를 준다.
+// 문의 번호는 이 안내에만 둔다. 설정의 서재 탭은 이 안내가 보이면 번호를 다시 쓰지 않는다(settings/libraries.js).
+const LIBRARIES_NOTICE_ID = 'sidebar-libraries-degraded';
+
+function renderLibrariesNotice(sidebar, data, hasLibraries) {
+  const existing = document.getElementById(LIBRARIES_NOTICE_ID);
+  const focusWasInside = !!existing?.contains(document.activeElement);
+  if (data?.degraded !== true) {
+    existing?.remove();
+    // '다시 시도'로 되살렸다면 사라진 버튼 대신 지금 보고 있는 메뉴 항목에 초점을 둔다.
+    // 메뉴 항목에 초점을 줄 수 없으면(아직 tabindex가 없으면) 사이드바의 다른 버튼으로 옮긴다.
+    if (focusWasInside) {
+      [sidebar.querySelector('.menu-item.active'), ...sidebar.querySelectorAll('.menu-item, button')]
+        .find(element => element && element.tabIndex >= 0 && element.getClientRects().length > 0)
+        ?.focus({ preventScroll: true });
+    }
+    return;
+  }
+  const host = existing || document.createElement('div');
+  if (!existing) {
+    host.id = LIBRARIES_NOTICE_ID;
+    host.className = 'sidebar-libraries-notice';
+    sidebar.before(host);
+  }
+  const reference = errorReference(data);
+  const block = renderState(host, {
+    kind: 'warning',
+    compact: true,
+    titleKey: hasLibraries ? 'category.libraries_degraded' : 'category.libraries_unavailable',
+    // 서버가 사용자 언어로 보낸 안내. 끝의 " [번호]"는 떼고 번호는 아래 한 줄로만 보여 준다.
+    detailText: stripErrorReference(data.warning, reference),
+    reference,
+    actions: [{ id: 'retry', labelKey: 'common.retry', icon: 'fa-rotate-right', onClick: () => loadLibraries() }],
+  });
+  if (focusWasInside) block?.querySelector('.app-state__action')?.focus({ preventScroll: true });
+  // 설정의 서재 탭이 먼저 번호를 적어 두었으면 지운다. 한 화면에 같은 안내의 번호는 한 번만 나온다.
+  if (reference) {
+    document.querySelectorAll('#settings-tab-libraries .settings-library-status .app-state__ref').forEach(line => line.remove());
+  }
+}
+
+// 사이드바를 다시 그리면 포커스가 있던 버튼(고정 토글, 추가 버튼, 메뉴 항목)이 새 요소로 바뀐다.
+// 다시 그리기 전에 그 조작을 찾을 선택자를 적어 두었다가, 다시 그린 뒤 같은 조작으로 포커스를 옮긴다.
+function describeSidebarFocus(sidebar) {
+  const active = document.activeElement;
+  if (!active || active === sidebar || !sidebar.contains(active)) return null;
+  const escape = value => (window.CSS?.escape ? window.CSS.escape(value) : String(value).replace(/["\\]/g, '\\$&'));
+  if (active.id) return `#${escape(active.id)}`;
+  const marks = ['data-role', 'data-id', 'data-category-id']
+    .filter(name => active.hasAttribute(name))
+    .map(name => `[${name}="${escape(active.getAttribute(name))}"]`);
+  return marks.length ? active.localName + marks.join('') : null;
+}
+
+// 언어를 바꾸면 홈 줄 버튼(고정·그룹 추가·새 카테고리·하위 메뉴)의 이름만 다시 붙인다. 사이드바는 다시 그리지 않는다.
+function relabelSidebarHomeControls() {
+  const sidebar = document.getElementById('sidebar-categories');
+  if (!sidebar || !window.i18n?.t) return;
+  const pin = sidebar.querySelector('[data-role="sidebar-pin-categories"]');
+  if (pin) pin.title = i18n.t(localStorage.getItem('category_order_pinned') !== 'false' ? 'category.pin_pinned' : 'category.pin_unpinned');
+  const add = sidebar.querySelector('[data-role="sidebar-add-library"]');
+  if (add) add.title = i18n.t('category.add_new_tooltip');
+  const addGroup = sidebar.querySelector('[data-role="sidebar-add-library-group"]');
+  if (addGroup) addGroup.title = i18n.t('category.add_group_tooltip', '그룹 추가');
+  const sub = sidebar.querySelector('[data-role="sidebar-home-sub-toggle"]');
+  if (sub) {
+    const label = i18n.t('category.home_sub_toggle', '하위 메뉴 펼치기/접기');
+    sub.title = label;
+    sub.setAttribute('aria-label', label);
+  }
+  const copy = sidebar.querySelector('[data-role="sidebar-add-gdrive-copy"]');
+  if (copy) {
+    const label = i18n.t('modal.gdrive_copy_title', 'Drive에서 복사해오기 (실험적)');
+    copy.title = label;
+    copy.setAttribute('aria-label', label);
+  }
+}
+if (typeof window !== 'undefined') window.addEventListener('bookoasis_language_changed', relabelSidebarHomeControls);
+
+function restoreSidebarFocus(sidebar, selector) {
+  if (!selector) return;
+  const active = document.activeElement;
+  if (active && active !== document.body && active.isConnected) return;
+  sidebar.querySelector(selector)?.focus({ preventScroll: true });
+}
+
 export async function loadLibraries() {
   initDynamicSidebarDelegation();
   window.loadLibraries = loadLibraries;
@@ -562,6 +645,19 @@ export async function loadLibraries() {
   if (!sidebar) return;
   const requestToken = ++sidebarLoadToken;
   const requestType = state.currentLibraryType;
+  if (sidebar.dataset.libraryType && sidebar.dataset.libraryType !== requestType) {
+    // Numeric IDs and group/kind choices belong to the collection that supplied them.
+    closeSidebarGroupFlyout();
+    hideFloatingMenu('library-context-menu');
+    sidebar.querySelectorAll('[data-type="custom"], [data-type="plugin"], .sidebar-library-group, [data-role="sidebar-show-more"]')
+      .forEach(item => item.remove());
+    const add = sidebar.querySelector('[data-role="sidebar-add-library"]');
+    if (add) add.disabled = true;
+    state.libraryGroups = [];
+    state.libraryKinds = [];
+    document.getElementById(LIBRARIES_NOTICE_ID)?.remove();
+  }
+  sidebar.dataset.libraryType = requestType;
   try {
     // 두 요청 모두 이 시점 기준으로 즉시 병렬 발사한다 - category-plugins는 원래 라이브러리
     // 목록을 다 받은 "뒤에" 순차로 조회했는데, 세션(일반/성인/오디오북 등) 전환마다 이
@@ -578,7 +674,21 @@ export async function loadLibraries() {
     const [data, catPluginData] = await Promise.all([librariesPromise, categoryPluginsPromise]);
     if (requestToken !== sidebarLoadToken || requestType !== state.currentLibraryType) return;
     if (data.success) {
-      state.libraryGroups = Array.isArray(data.groups) ? data.groups : [];
+      const degraded = data.degraded === true;
+      const receivedLibraries = Array.isArray(data.libraries) ? data.libraries : [];
+      // DB가 바빠 서재를 하나도 못 받았는데 이 종류의 서재를 이미 보여 주고 있다면 지우지 않고 그대로 둔다.
+      // (종류를 바꾸면 위에서 먼저 비우므로, 남아 있는 서재는 언제나 지금 종류의 것이다.)
+      if (degraded && receivedLibraries.length === 0 && sidebar.querySelector('[data-type="custom"]')) {
+        renderLibrariesNotice(sidebar, data, true);
+        return;
+      }
+      // 빈 목록 안내(list_empty_state.js)가 '볼 수 있는 서재가 없음'을 가릴 수 있게 서재 수를 알린다.
+      // 일부만 받은 응답에서 하나도 못 받았다면 정말 없는지 모르므로 수를 주지 않는다.
+      window.dispatchEvent(new CustomEvent('bookoasis_libraries_loaded', {
+        detail: { type: requestType, count: (!degraded || receivedLibraries.length) ? receivedLibraries.length : null },
+      }));
+      // 일부만 받은 응답에 그룹이 빠져 있으면 알던 그룹을 지우지 않는다. 유형은 api.js가 알던 목록으로 채워 준다.
+      if (Array.isArray(data.groups) || !degraded) state.libraryGroups = Array.isArray(data.groups) ? data.groups : [];
       state.libraryKinds = Array.isArray(data.kinds) ? data.kinds : [];
       const isPinned = localStorage.getItem('category_order_pinned') !== 'false';
       const pinBtnStyle = isPinned
@@ -589,17 +699,17 @@ export async function loadLibraries() {
       const isAdmin = isCurrentUserAdmin();
       const addBtnHtml = isAdmin
         ? `<button data-role="sidebar-add-library" style="background: none; border: none; color: var(--app-accent); cursor: pointer; padding: 0.2rem 0.4rem; font-size: 0.9rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;" title="${i18n.t('category.add_new_tooltip')}">
-            <i class="fa-solid fa-plus"></i>
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>
           </button>`
         : '';
       const addGroupBtnHtml = isAdmin
-        ? `<button data-role="sidebar-add-library-group" style="background: none; border: none; color: var(--app-accent); cursor: pointer; padding: 0.2rem 0.4rem; font-size: 0.9rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;" title="그룹 추가">
-            <i class="fa-solid fa-folder-plus"></i>
+        ? `<button data-role="sidebar-add-library-group" style="background: none; border: none; color: var(--app-accent); cursor: pointer; padding: 0.2rem 0.4rem; font-size: 0.9rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;" title="${escapeHtml(i18n.t('category.add_group_tooltip', '그룹 추가'))}">
+            <i class="fa-solid fa-folder-plus" aria-hidden="true"></i>
           </button>`
         : '';
       const addGdriveCopyBtnHtml = (isAdmin && window.DEVELOP_MODE)
-        ? `<button data-role="sidebar-add-gdrive-copy" style="background: none; border: none; color: #60a5fa; cursor: pointer; padding: 0.2rem 0.4rem; font-size: 0.9rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;" title="Drive에서 복사해오기 (실험적)">
-            <i class="fa-brands fa-google-drive"></i>
+        ? `<button data-role="sidebar-add-gdrive-copy" style="background: none; border: none; color: #60a5fa; cursor: pointer; padding: 0.2rem 0.4rem; font-size: 0.9rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;" title="${escapeHtml(i18n.t('modal.gdrive_copy_title', 'Drive에서 복사해오기 (실험적)'))}" aria-label="${escapeHtml(i18n.t('modal.gdrive_copy_title', 'Drive에서 복사해오기 (실험적)'))}">
+            <i class="fa-brands fa-google-drive" aria-hidden="true"></i>
           </button>`
         : '';
       
@@ -613,10 +723,10 @@ export async function loadLibraries() {
       const tHomeSubToggle = (window.i18n && typeof window.i18n.t === 'function') ? window.i18n.t('category.home_sub_toggle', '하위 메뉴 펼치기/접기') : '하위 메뉴 펼치기/접기';
 
       let html = `<li class="menu-item ${state.currentLibraryId === 'home' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-home" data-id="home" data-category-id="home" style="display: flex; justify-content: space-between; align-items: center; box-sizing: border-box;">
-        <span style="display: inline-flex; align-items: center; gap: 0.6rem;"><i class="fa-solid fa-house"></i> ${tHome}</span>
+        <span style="display: inline-flex; align-items: center; gap: 0.6rem;"><i aria-hidden="true" class="fa-solid fa-house"></i> ${tHome}</span>
         <div style="display: inline-flex; align-items: center; gap: 0.4rem;">
           <button id="btn-pin-categories" data-role="sidebar-pin-categories" style="background: none; border: none; cursor: pointer; padding: 0.2rem 0.4rem; font-size: 0.9rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; ${pinBtnStyle}" title="${pinTitle}">
-            <i class="fa-solid fa-thumbtack"></i>
+            <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
           </button>
           ${addGroupBtnHtml}
           ${addBtnHtml}
@@ -625,15 +735,15 @@ export async function loadLibraries() {
         </div>
       </li>`;
 
-      html += `<li class="menu-item ${state.currentLibraryId === 'history' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-history" data-id="history" data-category-id="history"><i class="fa-solid fa-clock-rotate-left"></i> ${tHistory}</li>`;
-      html += `<li class="menu-item ${state.currentLibraryId === 'favorite' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-favorite" data-id="favorite" data-category-id="favorite"><i class="fa-solid fa-star" style="color: #eab308;"></i> ${tFavorite}</li>`;
-      html += `<li class="menu-item ${state.currentLibraryId === 'collection' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-collection" data-id="collection" data-category-id="collection"><i class="fa-solid fa-bookmark" style="color: var(--app-accent);"></i> ${tCollection}</li>`;
+      html += `<li class="menu-item ${state.currentLibraryId === 'history' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-history" data-id="history" data-category-id="history"><i aria-hidden="true" class="fa-solid fa-clock-rotate-left"></i> ${tHistory}</li>`;
+      html += `<li class="menu-item ${state.currentLibraryId === 'favorite' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-favorite" data-id="favorite" data-category-id="favorite"><i aria-hidden="true" class="fa-solid fa-star" style="color: #eab308;"></i> ${tFavorite}</li>`;
+      html += `<li class="menu-item ${state.currentLibraryId === 'collection' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-collection" data-id="collection" data-category-id="collection"><i aria-hidden="true" class="fa-solid fa-bookmark" style="color: var(--app-accent);"></i> ${tCollection}</li>`;
       if (state.smartRecommendEnabled !== false) {
-        html += `<li class="menu-item ${state.currentLibraryId === 'smart_rec' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-smart-rec" data-id="smart_rec" data-category-id="smart_rec"><i class="fa-solid fa-wand-magic-sparkles" style="color: #34d399;"></i> ${tSmartRec}</li>`;
+        html += `<li class="menu-item ${state.currentLibraryId === 'smart_rec' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-smart-rec" data-id="smart_rec" data-category-id="smart_rec"><i aria-hidden="true" class="fa-solid fa-wand-magic-sparkles" style="color: #34d399;"></i> ${tSmartRec}</li>`;
       }
-      html += `<li class="menu-item ${state.currentLibraryId === 'plugins' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-plugins" data-id="plugins" data-category-id="plugins"><i class="fa-solid fa-puzzle-piece" style="color: #38bdf8;"></i> ${tPlugins}</li>`;
+      html += `<li class="menu-item ${state.currentLibraryId === 'plugins' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-plugins" data-id="plugins" data-category-id="plugins"><i aria-hidden="true" class="fa-solid fa-puzzle-piece" style="color: #38bdf8;"></i> ${tPlugins}</li>`;
       if (state.showSidebarCategoryAll !== false) {
-        html += `<li class="menu-item ${state.currentLibraryId === 'all' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-all" data-id="all" data-category-id="all"><i class="fa-solid fa-layer-group"></i> ${tAll}</li>`;
+        html += `<li class="menu-item ${state.currentLibraryId === 'all' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-all" data-id="all" data-category-id="all"><i aria-hidden="true" class="fa-solid fa-layer-group"></i> ${tAll}</li>`;
       }
       
       if (data.libraries && data.libraries.length > 0) {
@@ -695,7 +805,7 @@ export async function loadLibraries() {
         const safeGroupColor = escapeHtml(group.color || 'var(--app-accent)');
         html += `<li class="sidebar-library-group${isCollapsed ? ' collapsed' : ''}" data-type="group-container" data-library-group-id="${groupId}">
           <button type="button" class="menu-item sidebar-group-header" data-type="group" data-role="sidebar-group-toggle" data-id="${groupId}" data-name="${safeGroupName}" aria-expanded="${isCollapsed ? 'false' : 'true'}">
-            <span><i class="fa-solid fa-chevron-down sidebar-group-chevron"></i><i class="fa-solid ${safeGroupIcon}" style="color:${safeGroupColor};"></i>${safeGroupName}</span>
+            <span><i aria-hidden="true" class="fa-solid fa-chevron-down sidebar-group-chevron"></i><i aria-hidden="true" class="fa-solid ${safeGroupIcon}" style="color:${safeGroupColor};"></i>${safeGroupName}</span>
             <small>${groupLibraries.length + groupPlugins.length}</small>
           </button>
           <ul class="sidebar-library-group-items" data-group-id="${groupId}">${groupLibraries.map((lib) => renderLibraryItem(lib, isPinned)).join('')}${groupPlugins.map((cp) => renderPluginItem(cp)).join('')}</ul>
@@ -716,6 +826,7 @@ export async function loadLibraries() {
       // html은 이미 낡은 부문 것이므로 사이드바에 반영하지 않고 조용히 버린다.
       if (requestToken !== sidebarLoadToken || requestType !== state.currentLibraryType) return;
 
+      const focusedControl = describeSidebarFocus(sidebar);
       sidebar.innerHTML = html;
       sidebar.querySelectorAll('li[data-type="system"][data-category-id]:not(#category-home)').forEach(item => item.classList.add('sidebar-home-sub'));
       applyHomeSubCollapsed(sidebar);
@@ -734,6 +845,9 @@ export async function loadLibraries() {
       bindDragAndDropEvents(!isPinned);
       // Sortable.js 초기화 이후에 "더 보기" 버튼 삽입해야 Sortable의 내부 상태와 충돌 없이 정상 동작함
       applySidebarShowMore(sidebar, state.currentLibraryId);
+      renderLibrariesNotice(sidebar, data, receivedLibraries.length > 0);
+      // 이벤트를 보내기 전에, 서랍의 포커스 감시(MutationObserver)보다 먼저 옮긴다.
+      restoreSidebarFocus(sidebar, focusedControl);
 
       window.dispatchEvent(new CustomEvent('library:categories-rendered', {
         detail: {
@@ -818,6 +932,22 @@ export function bindDragAndDropEvents(isEnabled) {
   }
 }
 
+// 언어 팩 문구. 사전을 아직 못 읽었으면(키가 그대로 오면) 한국어 기본 문구를 쓴다.
+function feedbackText(key, fallback, vars = {}) {
+  const text = window.i18n?.t?.(key, vars);
+  if (text && text !== key) return text;
+  return String(fallback).replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
+}
+
+// 서재·그룹·플러그인 위치를 저장하지 못했을 때의 알림 글: 무엇을 못 했는지, 서버가 준 까닭, 문의 번호.
+function positionFailureText(error, key, fallback) {
+  const failure = error?.failure;
+  const reference = errorReference(failure);
+  const reason = failure ? stripErrorReference(failure.error || '', reference) : (error?.error_code ? String(error.message || '') : '');
+  const message = [feedbackText(key, fallback), reason.trim()].filter(Boolean).join(' ');
+  return reference ? `${message}\n${feedbackText('common.error_reference_label', '문의 번호')}: ${reference}` : message;
+}
+
 async function persistLibraryPositions(sidebar) {
   const items = Array.from(sidebar.querySelectorAll('li[data-type="custom"]')).map((element) => {
     const groupContainer = element.closest('[data-library-group-id]');
@@ -828,10 +958,10 @@ async function persistLibraryPositions(sidebar) {
 
   try {
     const result = await api.moveLibraries(items, state.currentLibraryType);
-    if (!result.success) throw new Error(result.error || '카테고리 위치를 저장하지 못했습니다.');
+    if (!result.success) throw Object.assign(new Error('library positions not saved'), { failure: result });
     await loadLibraries();
   } catch (error) {
-    alert(error.message || '카테고리 위치를 저장하지 못했습니다.');
+    alert(positionFailureText(error, 'category.library_position_failed', '서재 위치를 저장하지 못했습니다.'));
     await loadLibraries();
   }
 }
@@ -843,10 +973,10 @@ async function persistGroupPositions(sidebar) {
 
   try {
     const result = await api.moveLibraryGroups(items, state.currentLibraryType);
-    if (!result.success) throw new Error(result.error || '그룹 순서를 저장하지 못했습니다.');
+    if (!result.success) throw Object.assign(new Error('group order not saved'), { failure: result });
     await loadLibraries();
   } catch (error) {
-    alert(error.message || '그룹 순서를 저장하지 못했습니다.');
+    alert(positionFailureText(error, 'category.group_order_failed', '그룹 순서를 저장하지 못했습니다.'));
     await loadLibraries();
   }
 }
@@ -860,10 +990,10 @@ async function persistPluginGroupPositions(sidebar) {
 
   try {
     const result = await api.assignPluginGroups(items, state.currentLibraryType);
-    if (!result.success) throw new Error(result.error || '플러그인 그룹 위치를 저장하지 못했습니다.');
+    if (!result.success) throw Object.assign(new Error('plugin positions not saved'), { failure: result });
     await loadLibraries();
   } catch (error) {
-    alert(error.message || '플러그인 그룹 위치를 저장하지 못했습니다.');
+    alert(positionFailureText(error, 'category.plugin_group_position_failed', '플러그인 위치를 저장하지 못했습니다.'));
     await loadLibraries();
   }
 }

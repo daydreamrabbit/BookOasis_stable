@@ -63,7 +63,7 @@ class SchedulerRepository:
         """크론 스케줄이 설정된 라이브러리 목록 조회"""
         with database.connection(db_type) as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT id, name, physical_path, cron_schedule FROM libraries WHERE cron_schedule IS NOT NULL AND cron_schedule != '' AND schedule_enabled = 1")
+            cursor.execute("SELECT id, name, physical_path, cron_schedule, schedule_changed_epoch FROM libraries WHERE cron_schedule IS NOT NULL AND cron_schedule != '' AND schedule_enabled = 1")
             rows = cursor.fetchall()
             conn.close()
             return [dict(row) for row in rows]
@@ -92,7 +92,7 @@ class SchedulerRepository:
             return row['physical_path'] if row else None
 
     @staticmethod
-    def update_library_scan_success(db_type, library_id, end_str):
+    def update_library_scan_success(db_type, library_id, end_str, *, end_iso=None):
         """라이브러리 스캔 성공 상태 및 마지막 완료 시간 기록"""
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
@@ -100,9 +100,10 @@ class SchedulerRepository:
             cursor.execute("""
                 UPDATE libraries 
                 SET scan_status = 'ready', 
-                    last_scanned_at = ? 
+                    last_scanned_at = ?,
+                    last_scanned_at_iso = ?
                 WHERE id = ?
-            """, (end_str, library_id))
+            """, (end_str, end_iso, library_id))
             conn.commit()
             return True
         except Exception as e:

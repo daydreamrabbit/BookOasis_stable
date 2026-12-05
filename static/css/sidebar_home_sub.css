@@ -43,3 +43,45 @@
         margin-left: 0;
     }
 }
+
+/* Home row actions (pin order, add group, add library, submenu toggle).
+   The buttons touch each other so a click between two icons never falls through
+   to the Home row itself; each is at least 30x24px with a mouse and 44x44px where
+   the sidebar is the touch drawer. The inline gap comes from category/index.js. */
+#category-home > div {
+    gap: 0 !important;
+}
+
+#category-home > div > button {
+    box-sizing: border-box;
+    min-width: 30px;
+    min-height: 24px;
+}
+
+/* Unpinned, category/index.js rotates the whole pin button (inline transform), which turns its
+   hit area into a diamond whose corners fall through to the Home row. Keep the button square
+   and rotate only the icon. */
+#category-home [data-role="sidebar-pin-categories"] {
+    transform: none !important;
+}
+
+#category-home [data-role="sidebar-pin-categories"][style*="rotate(45deg)"] > i {
+    transform: rotate(45deg);
+}
+
+@media (max-width: 1200px), (pointer: coarse) {
+    /* On a narrow drawer the actions move under the Home label instead of overflowing. */
+    #category-home {
+        flex-wrap: wrap;
+        row-gap: 2px;
+    }
+
+    #category-home > div {
+        margin-left: auto;
+    }
+
+    #category-home > div > button {
+        min-width: 44px;
+        min-height: 44px;
+    }
+}

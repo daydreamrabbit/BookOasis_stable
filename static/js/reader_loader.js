@@ -1,7 +1,7 @@
 // Preserve the public viewer API without loading the reader engines on the home screen.
 import { lazyModule } from './utils/lazy_module.js';
 export const loadViewer = lazyModule(async () => {
-  const [viewer] = await Promise.all([import('./viewer.js?rev=20260927-tts-session-v8'), import('./viewer/viewer_padding.js')]);
+  const [viewer] = await Promise.all([import('./viewer.js'), import('./viewer/viewer_padding.js')]);
   viewer.initKeyboardListener();
   return viewer;
 });
@@ -38,5 +38,5 @@ export const closeMediaViewer = (...args) => {
 };
 export function flushProgress(...args) {
   if (!loadViewer.peek()) return Promise.resolve(null);
-  return import('./viewer_progress.js?rev=20260927-tts-session-v8').then(module => module.flushProgress(...args));
+  return import('./viewer_progress.js').then(module => module.flushProgress(...args));
 }

@@ -32,11 +32,12 @@ function ensureModal() {
     <div data-role="plugin-prompt-message" style="font-size:0.82rem; color: var(--app-text-muted); display:none;"></div>
     <textarea data-role="plugin-prompt-input" style="width:100%; box-sizing:border-box; background:var(--app-input-bg); color: var(--app-text-primary); border:1px solid rgba(var(--app-panel-border-rgb), 0.15); border-radius:6px; padding:0.55rem; font:inherit; resize:vertical;"></textarea>
     <div style="display:flex; justify-content:flex-end; gap:0.5rem; margin-top:0.2rem;">
-      <button type="button" data-role="plugin-prompt-cancel" style="cursor:pointer; padding:0.45rem 1rem; border-radius:6px; border:1px solid rgba(255,255,255,0.15); background:transparent; color: var(--app-text-muted); font:inherit;">취소</button>
+      <button type="button" data-role="plugin-prompt-cancel" style="cursor:pointer; padding:0.45rem 1rem; border-radius:6px; border:1px solid rgba(255,255,255,0.15); background:transparent; color: var(--app-text-muted); font:inherit;" data-i18n="common.cancel">취소</button>
       <button type="button" data-role="plugin-prompt-submit" style="cursor:pointer; padding:0.45rem 1rem; border-radius:6px; border:none; background:#fbbf24; color:#1e293b; font-weight:600; font:inherit;"></button>
     </div>
   `;
   modalEl.appendChild(box);
+  window.i18n?.translateDOM?.(box);
   document.body.appendChild(modalEl);
   return modalEl;
 }
@@ -50,7 +51,7 @@ export function showPluginPromptModal(spec = {}) {
     const submitBtn = modal.querySelector('[data-role="plugin-prompt-submit"]');
     const cancelBtn = modal.querySelector('[data-role="plugin-prompt-cancel"]');
 
-    titleEl.textContent = spec.title || '입력';
+    titleEl.textContent = spec.title || window.i18n?.t?.('viewer.chrome.prompt_title', '입력') || '입력';
     if (spec.message) {
       msgEl.textContent = spec.message;
       msgEl.style.display = 'block';
@@ -63,7 +64,7 @@ export function showPluginPromptModal(spec = {}) {
     input.value = spec.default_value ?? spec.defaultValue ?? '';
     input.placeholder = spec.placeholder || '';
     input.rows = spec.multiline === false ? 1 : 4;
-    submitBtn.textContent = spec.submit_label ?? spec.submitLabel ?? '확인';
+    submitBtn.textContent = spec.submit_label ?? spec.submitLabel ?? (window.i18n?.t?.('common.confirm', '확인') || '확인');
 
     modal.style.display = 'flex';
     input.focus();

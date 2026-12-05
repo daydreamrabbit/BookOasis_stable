@@ -4,6 +4,7 @@ import threading
 import time
 
 CHANNEL = 'bookoasis:library-changed'
+LIBRARY_EVENT_RETRY_SECONDS = 30
 # Gunicorn currently has 12 threads: reserve capacity for ordinary requests.
 STREAM_SLOTS = threading.BoundedSemaphore(4)
 
@@ -31,7 +32,7 @@ def library_event_stream(client, include_health=False):
         # Wait for subscribe acknowledgement BEFORE reading snapshot; avoid a lost event.
         subscription.get_message(timeout=5)
         revisions = {kind: str(_read_shared_books_cache_epoch(kind) or '') for kind in kinds}
-        yield 'retry: 30000\nevent: snapshot\ndata: ' + json.dumps(revisions) + '\n\n'
+        yield f'retry: {LIBRARY_EVENT_RETRY_SECONDS * 1000}\nevent: snapshot\ndata: ' + json.dumps(revisions) + '\n\n'
         started = time.monotonic()
         while time.monotonic() - started < 600:
             message = subscription.get_message(ignore_subscribe_messages=True, timeout=15)

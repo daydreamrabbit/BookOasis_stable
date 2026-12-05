@@ -1,0 +1,284 @@
+<div class="rabbit-plugin-settings">
+  <div class="rabbit-settings-intro">
+    <strong><i class="fa-solid fa-wand-magic-sparkles"></i> Rabbit Plugins 설정</strong>
+    <span>상세 화면과 자동 메타데이터 수집을 한 곳에서 관리합니다.</span>
+  </div>
+
+  <section class="rabbit-setting-group">
+    <div class="rabbit-setting-group-heading">
+      <i class="fa-solid fa-sliders"></i>
+      <div><h3>기본 표시</h3><p>상세 화면에서 사용할 로컬 데이터와 표시 제외 규칙입니다.</p></div>
+    </div>
+    <div class="rabbit-settings-grid">
+    <section class="rabbit-setting">
+    <label class="rabbit-setting-toggle">
+      <input type="checkbox" name="support_summary_html" checked>
+      <span>ComicInfo 소개에 포함된 이미지 표시</span>
+    </label>
+    <p>켜면 CBZ/ZIP의 ComicInfo.xml Summary에서 이미지 태그를 읽어 소개에 표시합니다. 끄면 이미지와 태그 문구를 표시하지 않습니다.</p>
+    </section>
+
+    <section class="rabbit-setting">
+    <label class="rabbit-setting-toggle">
+      <input type="checkbox" name="relation_graph_enabled" checked>
+      <span>관계도 표시</span>
+    </label>
+    <p>상세 화면의 관계도를 켜거나 끕니다. 관련작품 목록은 계속 표시합니다.</p>
+    <label class="rabbit-setting-toggle">
+      <input type="checkbox" name="recommendation_graph_enabled" checked>
+      <span>추천 관계도 표시</span>
+    </label>
+    <p>관련작품이 없으면 추천작을 무작위로 최대 10개 표시합니다. 관계도 표시와 별도로 켜고 끌 수 있습니다.</p>
+    <label class="rabbit-setting-toggle">
+      <input type="checkbox" name="relation_graph_mobile_enabled" checked>
+      <span>모바일에서 관계도 표시</span>
+    </label>
+    <p>관계도 표시를 켠 상태에서 이 옵션을 끄면 모바일 화면에서만 관계도를 숨깁니다. 설정을 저장하면 적용됩니다.</p>
+    </section>
+
+    <section class="rabbit-setting">
+    <label class="rabbit-setting-label" for="rabbit-series-db-path">Series.db 경로</label>
+    <input id="rabbit-series-db-path" class="rabbit-setting-input" type="text" name="series_db_path" placeholder="/app/db/series.full.sqlite">
+    <p>BookOasis 컨테이너 안에서 접근할 경로를 입력하세요. 비워두면 <code>/app/db/series.full.sqlite</code>를 사용합니다.</p>
+    <label class="rabbit-setting-toggle">
+      <input type="checkbox" name="series_auto_update_enabled" checked>
+      <span>Series DB 매일 자동 갱신</span>
+    </label>
+    <p>설정을 저장하면 적용됩니다. 기본값은 켜짐입니다. 처음에는 바로 확인하고, 이후 매일 12:30(한국 시간)에 새 덤프를 확인합니다. 서버가 꺼져 있으면 다음 실행 때 확인합니다.</p>
+    <p>새 덤프를 받으면 자동 최적화·검증 후 같은 폴더의 <code>series.연도.월.일.sqlite</code>로 교체하고 경로를 자동 변경합니다. 이전 자동 생성 날짜 파일은 백업하지 않습니다. 대용량 다운로드와 최적화용 여유 공간이 필요합니다.</p>
+    <p data-series-refresh-status role="status" aria-live="polite">자동 갱신 상태를 확인하고 있습니다.</p>
+    </section>
+
+    <section class="rabbit-setting">
+    <label class="rabbit-setting-label" for="rabbit-exclude-tags">제외할 태그</label>
+    <input id="rabbit-exclude-tags" class="rabbit-setting-input" type="text" name="exclude_tags" placeholder="성장, 요괴">
+    <p>쉼표(,)로 구분해 입력한 태그는 상세정보에서 숨깁니다.</p>
+    </section>
+
+    <section class="rabbit-setting">
+    <label class="rabbit-setting-label" for="rabbit-exclude-genres">제외할 장르</label>
+    <input id="rabbit-exclude-genres" class="rabbit-setting-input" type="text" name="exclude_genres" placeholder="판타지, 액션">
+    <p>쉼표(,)로 구분해 입력한 장르는 상세정보에서 숨깁니다.</p>
+    </section>
+    </div>
+  </section>
+
+  <section class="rabbit-setting rabbit-metadata-collector-setting">
+    <div class="rabbit-setting-group-heading">
+      <i class="fa-solid fa-database"></i>
+      <div><h3>자동 메타데이터 수집</h3><p>스캔 후 작품을 찾고, 선택한 제공처의 값을 DB에 저장합니다.</p></div>
+    </div>
+
+    <div class="rabbit-setting-panel rabbit-metadata-auto-toggle-panel">
+      <label class="rabbit-setting-toggle">
+        <input type="checkbox" name="metadata_auto_enabled">
+        <span>스캔 후 메타데이터 자동 수집</span>
+      </label>
+      <p>메타데이터가 비어 있는 신규 도서를 스캔 후 백그라운드에서 검색합니다. 파일명에 <code>연재</code>가 있으면 리디의 만화 연재 탭을 사용합니다.</p>
+    </div>
+
+    <div class="rabbit-setting-panel">
+      <label class="rabbit-setting-label" for="rabbit-metadata-deferred-minutes">자동 재시도 / 동일 작품 처리 대기 시간 (분)</label>
+      <input id="rabbit-metadata-deferred-minutes" class="rabbit-setting-input" type="number" min="0" max="10080" step="1" name="metadata_deferred_minutes" value="0">
+      <p>0은 사용 안 함입니다. 자동 수집을 켜면 조회 실패 작품을 지정 시간 후 재조회하고, 서로 다른 제공처의 단일 후보들로 보류된 작품은 동일 작품으로 자동 적용합니다. 기존 보류 후보는 제공처를 비활성화해도 처리합니다. 같은 제공처에 후보가 여럿이면 계속 보류합니다. 리디 429 제한 중에는 제한 해제까지 기다립니다. 서버가 켜져 있는 동안 약 30초 간격으로 확인합니다.</p>
+    </div>
+
+    <div class="rabbit-setting-panel">
+      <label class="rabbit-setting-label" for="rabbit-yes24-api-key">예스24 Open API 키</label>
+      <input id="rabbit-yes24-api-key" class="rabbit-setting-input" type="password" name="yes24_api_key" autocomplete="new-password" spellcheck="false" placeholder="yk_live_...">
+      <p><a href="https://developers.yes24.com/docs/apikey" target="_blank" rel="noopener noreferrer">예스24 개발자센터에서 API 키 발급</a> 후 입력하세요. 키가 없으면 예스24 검색은 건너뜁니다.</p>
+    </div>
+
+    <div class="rabbit-metadata-source-fields-grid">
+      <div class="rabbit-setting-panel rabbit-metadata-source-panel">
+        <label class="rabbit-setting-label">검색 제공처 및 우선순위</label>
+        <div id="rabbit-metadata-sources" class="rabbit-metadata-sources" aria-label="메타데이터 제공처 순서"></div>
+        <input type="hidden" name="metadata_sources" value="series_db,ridi,naver,naver_webtoon,kyobo,yes24,kakaopage,kakao_webtoon,munpia,novelpia">
+        <p>손잡이를 끌어 순서를 바꾸고, 체크한 제공처만 검색합니다. 체크하지 않은 제공처는 검색하지 않습니다. 카카오페이지는 소설과 웹툰, 문피아·노벨피아는 소설, 네이버웹툰·카카오웹툰은 웹툰 유형에 사용됩니다.</p>
+        <p>네이버시리즈·네이버웹툰과 카카오페이지·카카오웹툰은 각각 한 묶음으로 이동합니다. 각 묶음 안의 순서는 고정되며 제공처 활성화 여부는 각각 선택할 수 있습니다.</p>
+        <p>위에 있을수록 우선순위가 높습니다. 정확히 맞는 후보만 선택하며, 선택된 제공처의 값은 우선순서대로 빈 필드를 보완합니다. 링크는 중복을 제거해 합칩니다.</p>
+      </div>
+
+      <div class="rabbit-setting-subpanel rabbit-setting-fields-panel">
+        <label class="rabbit-setting-label">자동으로 가져올 필드</label>
+        <p>선택한 항목 중 제공처에서 확인된 값만 저장합니다. 연재일은 시작권·완결권을 식별할 수 있을 때 반영하며, 마지막 업데이트 날짜를 종료일로 사용하지 않습니다.</p>
+        <div class="rabbit-metadata-fields">
+          <label><input type="checkbox" data-metadata-field="summary"> 작품 소개</label>
+          <label><input type="checkbox" data-metadata-field="publication_status"> 연재상태</label>
+          <label><input type="checkbox" data-metadata-field="books_lv"> 연령등급</label>
+          <label><input type="checkbox" data-metadata-field="publication_start_date"> 연재시작일</label>
+          <label><input type="checkbox" data-metadata-field="publication_end_date"> 연재종료일</label>
+          <label><input type="checkbox" data-metadata-field="title" checked> 제목</label>
+          <label><input type="checkbox" data-metadata-field="localized_series" checked> 원제</label>
+          <label><input type="checkbox" data-metadata-field="author" checked> 글작가</label>
+          <label><input type="checkbox" data-metadata-field="cover_artist" checked> 그림작가</label>
+          <label><input type="checkbox" data-metadata-field="translator" checked> 번역가</label>
+          <label><input type="checkbox" data-metadata-field="publisher" checked> 출판사</label>
+          <label><input type="checkbox" data-metadata-field="genre" checked> 장르</label>
+          <label><input type="checkbox" data-metadata-field="tags" checked> 태그</label>
+          <label><input type="checkbox" data-metadata-field="release_date" checked> 발매일</label>
+          <label><input type="checkbox" data-metadata-field="isbn" checked> ISBN</label>
+          <label><input type="checkbox" data-metadata-field="link" checked> 관련 링크</label>
+        </div>
+        <input type="hidden" name="metadata_fields" value="title,localized_series,author,cover_artist,translator,publisher,genre,tags,release_date,isbn,link,cover">
+        <input type="hidden" name="metadata_fields_version" value="1">
+        <input type="hidden" name="metadata_kind_defaults_version" value="0">
+      </div>
+    </div>
+
+    <div class="rabbit-setting-panel rabbit-metadata-cover-panel">
+      <div class="rabbit-setting-panel-title"><i class="fa-solid fa-image"></i> 표지 및 덮어쓰기</div>
+      <div class="rabbit-metadata-cover-grid">
+        <div class="rabbit-metadata-cover-options">
+          <label class="rabbit-setting-toggle">
+            <input type="checkbox" name="metadata_collect_cover" checked>
+            <span>메타데이터 표지 수집</span>
+          </label>
+          <p>내부 이미지가 있는 EPUB·압축 만화와 PDF 등은 내부 표지를 유지합니다. 웹툰은 Series.db 표지를 우선하고, 없으면 외부 표지를 한 번 저장해 모든 회차가 공유합니다. 잠긴 자료는 기존 덮어쓰기 설정을 따릅니다.</p>
+          <div class="rabbit-cover-kind-setting">
+            <span class="rabbit-setting-label">표지 수집 대상 라이브러리 유형</span>
+            <div id="rabbit-metadata-cover-kinds" class="rabbit-choice-grid rabbit-metadata-cover-kinds" role="group" aria-label="표지를 수집할 자료 유형">
+              <span class="rabbit-setting-loading">속성 목록을 불러오는 중...</span>
+            </div>
+            <input type="hidden" name="metadata_cover_kinds" value="manga,novel,webnovel,book,unspecified">
+            <p>위 옵션을 켜면 아래에서 선택한 라이브러리 유형에만 검색 결과 표지를 저장합니다. 끄면 모든 유형에서 표지를 수집하지 않습니다. 전체 선택과 Shift 범위 선택을 지원합니다.</p>
+          </div>
+        </div>
+        <div class="rabbit-metadata-overwrite-options">
+          <label class="rabbit-setting-toggle">
+            <input type="checkbox" name="metadata_manual_overwrite">
+            <span>수동 메타데이터 적용 시 기존 값 덮어쓰기</span>
+          </label>
+          <p>메타데이터 검색에서 직접 선택한 결과를 적용할 때만 사용합니다. 자동 수집의 덮어쓰기 설정과는 별개이며, 관련 링크도 선택한 결과로 교체됩니다. 표지는 기존 표지 덮어쓰기 설정을 따릅니다.</p>
+          <label class="rabbit-setting-toggle">
+            <input type="checkbox" name="metadata_overwrite">
+            <span>기존 값 덮어쓰기</span>
+          </label>
+          <div class="rabbit-overwrite-kind-setting">
+            <span class="rabbit-setting-label">기존 메타데이터를 덮어쓸 자료 유형</span>
+            <div id="rabbit-metadata-overwrite-kinds" class="rabbit-choice-grid" role="group" aria-label="기존 메타데이터를 덮어쓸 자료 유형">
+              <span class="rabbit-setting-loading">속성 목록을 불러오는 중...</span>
+            </div>
+            <input type="hidden" name="metadata_overwrite_kinds" value="manga,novel,webnovel,book,unspecified">
+            <p>기존 값 덮어쓰기를 켠 경우에만 적용됩니다. 선택한 유형은 Kavita.yaml·ComicInfo.xml 등 내부 메타데이터로 채워진 값도 외부 검색 결과로 교체합니다. 전체 또는 Shift 범위 선택을 지원합니다.</p>
+          </div>
+          <label class="rabbit-setting-toggle">
+            <input type="checkbox" name="metadata_cover_overwrite">
+            <span>기존 표지 덮어쓰기</span>
+          </label>
+          <div class="rabbit-cover-overwrite-kind-setting">
+            <span class="rabbit-setting-label">기존 표지를 덮어쓸 자료 유형</span>
+            <div id="rabbit-metadata-cover-overwrite-kinds" class="rabbit-choice-grid" role="group" aria-label="기존 표지를 덮어쓸 자료 유형">
+              <span class="rabbit-setting-loading">속성 목록을 불러오는 중...</span>
+            </div>
+            <input type="hidden" name="metadata_cover_overwrite_kinds" value="manga,novel,webnovel,book,unspecified">
+            <p>기존 표지 덮어쓰기를 켠 경우에만 적용됩니다. 원격 Lazy Scanner가 나중에 Kavita.yaml·cover.jpg 표지를 복원해도 선택한 외부 표지를 최종값으로 유지합니다. 전체 선택과 Shift 범위 선택을 지원합니다.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="rabbit-metadata-tools-grid">
+      <div class="rabbit-setting-panel rabbit-metadata-conversion-setting">
+        <div class="rabbit-setting-panel-title"><i class="fa-solid fa-arrow-right-arrow-left"></i> 값 변환</div>
+        <p>들어오는 값을 왼쪽에, 저장할 값을 오른쪽에 입력합니다. 한 줄에 하나의 규칙을 추가하세요.</p>
+        <label class="rabbit-setting-label">장르 변환</label>
+        <div id="rabbit-metadata-genre-rules" class="rabbit-conversion-rules" data-conversion-list="genre"></div>
+        <input type="hidden" name="metadata_genre_map" value="">
+        <button type="button" class="rabbit-add-rule-button" data-add-conversion="genre"><i class="fa-solid fa-plus"></i> 장르 규칙 추가</button>
+
+        <label class="rabbit-setting-label">출판사 변환</label>
+        <div id="rabbit-metadata-publisher-rules" class="rabbit-conversion-rules" data-conversion-list="publisher"></div>
+        <input type="hidden" name="metadata_publisher_map" value="">
+        <button type="button" class="rabbit-add-rule-button" data-add-conversion="publisher"><i class="fa-solid fa-plus"></i> 출판사 규칙 추가</button>
+      </div>
+
+      <div class="rabbit-setting-panel rabbit-metadata-search-setting">
+        <div class="rabbit-setting-panel-title"><i class="fa-solid fa-magnifying-glass"></i> 검색어 정리</div>
+        <label class="rabbit-setting-label" for="rabbit-novelpia-search">노벨피아 작가 보조 검색 URL (선택)</label>
+        <input id="rabbit-novelpia-search" class="rabbit-setting-input" name="novelpia_author_search_url" type="url" placeholder="https://검색서버/search">
+        <p>기본 보조 검색은 설정 없이 Yahoo 일본·네이버의 공개 검색을 사용합니다. 별도의 SearXNG JSON 검색을 추가할 경우에만 입력하세요. 제목·작가는 노벨피아에서 검증하며, 공개 검색에도 없는 작품은 찾지 못할 수 있습니다.</p>
+        <label class="rabbit-setting-label" for="rabbit-metadata-search-remove">검색에서 제거할 키워드</label>
+        <textarea id="rabbit-metadata-search-remove" class="rabbit-setting-input rabbit-setting-textarea" name="metadata_search_remove_keywords" rows="3" placeholder="(리디)&#10;[미즈], 한정판"></textarea>
+        <p>메타데이터 검색어를 만들 때만 제거합니다. 쉼표, 세미콜론 또는 줄바꿈으로 구분하세요.</p>
+
+        <label class="rabbit-setting-label" for="rabbit-metadata-search-keep">검색에서 특별제외할 키워드</label>
+        <textarea id="rabbit-metadata-search-keep" class="rabbit-setting-input rabbit-setting-textarea" name="metadata_search_keep_keywords" rows="3" placeholder="THE POOL&#10;Coda"></textarea>
+        <p>입력한 문자열도 검색어에서 제외합니다. 괄호 안 제목은 자동 제거하지 않습니다. 기존 유지 목록의 값도 이제 제외 대상으로 적용됩니다.</p>
+      </div>
+    </div>
+    <div class="rabbit-save-status" role="status" aria-live="polite"></div>
+  </section>
+
+  <section class="rabbit-setting rabbit-metadata-hold-manager" aria-labelledby="rabbit-metadata-hold-title">
+    <div class="rabbit-setting-group-heading">
+      <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+      <div>
+        <h3 id="rabbit-metadata-hold-title">자동 적용 보류 작품</h3>
+        <p>작가가 다른 동명 후보 때문에 보류된 작품을 확인하고, 같은 작품으로 판단한 항목을 여러 건 적용합니다.</p>
+      </div>
+    </div>
+    <p class="rabbit-metadata-hold-help">후보 확인을 펼쳐 제공처별 제목과 작가를 비교하세요. 선택 항목 적용은 각 작품을 다시 검색해 후보를 검증한 뒤 순서대로 처리합니다.</p>
+    <div class="rabbit-metadata-hold-toolbar">
+      <label class="rabbit-choice-label rabbit-metadata-hold-select-all"><input type="checkbox" data-hold-select-all> 전체 선택</label>
+      <span class="rabbit-metadata-hold-count" data-hold-count>보류 목록을 불러오는 중...</span>
+      <button type="button" class="rabbit-add-library-button" data-hold-refresh><i class="fa-solid fa-rotate"></i> 새로고침</button>
+      <button type="button" class="rabbit-hold-action-button" data-hold-apply-selected disabled>선택 항목에 동일 작품 적용</button>
+    </div>
+    <p class="rabbit-metadata-hold-status" data-hold-status role="status" aria-live="polite"></p>
+    <div class="rabbit-metadata-hold-list" data-hold-list aria-live="polite">
+      <p class="rabbit-setting-loading">보류 목록을 불러오는 중입니다.</p>
+    </div>
+  </section>
+
+  <section class="rabbit-setting rabbit-author-repair-manager" aria-labelledby="rabbit-author-repair-title">
+    <div class="rabbit-setting-group-heading">
+      <i class="fa-solid fa-user-pen" aria-hidden="true"></i>
+      <div>
+        <h3 id="rabbit-author-repair-title">잘못 변경된 글작가 복구</h3>
+        <p>찾기를 실행할 때 내부 메타데이터를 읽어 글작가를 비교합니다. 선택한 작품의 Writer(글작가)만 복구하며 다른 메타데이터는 보존합니다. 파일 재스캔은 하지 않습니다.</p>
+      </div>
+    </div>
+    <div class="rabbit-author-repair-toolbar">
+      <label class="rabbit-author-repair-scope">서재
+        <select class="rabbit-setting-input" data-author-repair-type>
+          <option value="general">일반 도서</option>
+          <option value="adult">성인 도서</option>
+        </select>
+      </label>
+      <button type="button" class="rabbit-add-library-button" data-author-repair-scan><i class="fa-solid fa-magnifying-glass"></i> 잘못 변경된 작가 찾기</button>
+      <span class="rabbit-author-repair-count" data-author-repair-count>복구 대상을 찾아주세요.</span>
+    </div>
+    <div class="rabbit-author-repair-toolbar">
+      <label class="rabbit-choice-label"><input type="checkbox" data-author-repair-select-all disabled> 복구 가능 항목 전체 선택</label>
+      <button type="button" class="rabbit-hold-action-button" data-author-repair-apply disabled>선택한 작품 글작가 복구</button>
+    </div>
+    <p class="rabbit-author-repair-status" data-author-repair-status role="status" aria-live="polite"></p>
+    <div class="rabbit-author-repair-list" data-author-repair-list tabindex="0" aria-label="글작가 복구 대상 목록">
+      <p class="rabbit-metadata-hold-empty">찾기를 누르면 현재 글작가와 복구할 글작가를 비교할 수 있습니다.</p>
+    </div>
+  </section>
+
+  <section class="rabbit-setting rabbit-home-library-setting">
+    <div>
+      <span class="rabbit-setting-label">일반 도서 홈 화면 신규 도서</span>
+      <p>선택한 라이브러리가 각각 탭으로 표시됩니다. 각 행의 손잡이를 끌어서 탭 순서를 바꿀 수 있고, 각 탭에는 지정한 수만큼 신규 도서 카드가 나옵니다. BookOasis 설정의 ‘내 설정’ 탭에서 ‘홈 화면을 플러그인 배치 모드로 전환’을 켜고 저장한 다음, 홈 화면의 ‘위젯 추가’에서 ‘라이브러리별 신규 도서’를 추가하세요.</p>
+    </div>
+    <div id="rabbit-home-library-sections" class="rabbit-home-library-sections" aria-live="polite"></div>
+    <button id="rabbit-add-home-library" class="rabbit-add-library-button" type="button">
+      <i class="fa-solid fa-plus"></i> 라이브러리 추가
+    </button>
+    <input type="hidden" name="home_library_sections" value="[]">
+    <span class="rabbit-setting-label">성인 도서 홈 화면 신규 도서 (별도 설정)</span>
+    <div id="rabbit-home-adult-library-sections" class="rabbit-home-library-sections" aria-live="polite"></div>
+    <button id="rabbit-add-home-adult-library" class="rabbit-add-library-button" type="button">성인 라이브러리 추가</button>
+    <input type="hidden" name="home_adult_library_sections" value="[]">
+  </section>
+
+  <section class="rabbit-setting">
+    <span class="rabbit-setting-label">Series.db 자동 최적화</span>
+    <button class="rabbit-optimize-button" type="button">Series.db 최적화</button>
+    <p>관리자만 실행할 수 있습니다. 실행 전 자동 백업을 만들며, 이미 최적화된 DB는 변경하지 않습니다.</p>
+    <p class="rabbit-optimize-status" role="status" aria-live="polite"></p>
+  </section>
+</div>

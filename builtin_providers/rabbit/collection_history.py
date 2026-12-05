@@ -1,0 +1,130 @@
+"""Persistent per-series automatic collection history; manual searches bypass it."""
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from .runtime_user import runtime_user_id
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import time
+
+priority_failed = ContextVar('rabbit_metadata_priority_failed', default='')
+fetch_failed = ContextVar('rabbit_metadata_fetch_failed', default=False)
+
+
+@dataclass
+class DeliveryAttempt:
+    delivery_id: str
+    retry_needed: bool = False
+
+
+_delivery = ContextVar('rabbit_scan_delivery', default=None)
+
+
+@contextmanager
+def track_delivery(delivery_id):
+    """Collect outcomes from both regular metadata and completion-field attempts."""
+    current = DeliveryAttempt(delivery_id)
+    token = _delivery.set(current)
+    try:
+        yield current
+    finally:
+        _delivery.reset(token)
+
+
+def fingerprint(files, config, kind):
+    raw = json.dumps([files, config, kind], sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _series_identity(db_type, library_id, series):
+    return hashlib.sha256(json.dumps([db_type, library_id, series.casefold()],
+                                     ensure_ascii=False).encode()).hexdigest()
+
+
+def _saved_attempt(gateway, key):
+    saved = gateway.get_setting(key)
+    if isinstance(saved, dict):
+        saved = saved.get('value')
+    try:
+        state = json.loads(saved or '{}')
+    except (TypeError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _completion_key(db_type, library_id, series):
+    return 'rabbit_plugins:completion-history:v1:' + _series_identity(db_type, library_id, series)
+
+
+def saved_completion(gateway, db_type, library_id, series, signature):
+    saved = _saved_attempt(gateway, _completion_key(db_type, library_id, series))
+    return saved if saved.get('signature') == signature else {}
+
+
+def remember_confirmation(gateway, db_type, library_id, series, history, fields):
+    # Retain the confirmed values before row-level gateway commits so a
+    # restarted worker can finish the remaining volumes without another search.
+    history['confirmed'] = fields
+    gateway.set_setting(_completion_key(db_type, library_id, series), json.dumps(history))
+
+
+@contextmanager
+def attempt(gateway, db_type, library_id, series, signature, flock, book_id=None, config=None,
+            *, completion=False):
+    identity = _series_identity(db_type, library_id, series)
+    key = (_completion_key(db_type, library_id, series) if completion
+           else 'rabbit_plugins:collection-history:v1:' + identity)
+    user = runtime_user_id()
+    delivery = _delivery.get()
+    path = Path(tempfile.gettempdir()) / ('rabbit-collection-' + user + '-' + identity + '.lock')
+    with path.open('a+b') as lock:
+        try:
+            flock.flock(lock.fileno(), flock.LOCK_EX | flock.LOCK_NB)
+        except BlockingIOError:
+            if delivery is not None:
+                delivery.retry_needed = True
+            yield None
+            return
+        priority_token = priority_failed.set('')
+        token = fetch_failed.set(False)
+        state = None
+        try:
+            saved = _saved_attempt(gateway, key)
+            same_delivery_finished = (
+                delivery is not None and saved.get('delivery_id') == delivery.delivery_id
+                and saved.get('status') in ('applied', 'no_match', 'hold')
+            )
+            if (saved.get('signature') == signature and
+                    (same_delivery_finished or (completion and saved.get('status') == 'applied') or
+                     float(saved.get('retry_at') or 0) > time.time())):
+                if delivery is not None and saved.get('status') == 'retry':
+                    delivery.retry_needed = True
+                yield None
+                return
+            state = {'signature': signature, 'status': 'retry', 'book_id': book_id,
+                     'library_id': library_id, 'series_name': series}
+            if completion and saved.get('signature') == signature and isinstance(saved.get('confirmed'), dict):
+                state['confirmed'] = saved['confirmed']
+            yield state
+        finally:
+            try:
+                if state is not None:
+                    if fetch_failed.get():
+                        state['status'] = 'retry'
+                    if delivery is not None:
+                        state['delivery_id'] = delivery.delivery_id
+                        if state['status'] == 'retry':
+                            delivery.retry_needed = True
+                    state['checked_at'] = time.time()
+                    # A valid response with absent fields is not a network
+                    # failure. Revisit unchanged works at most once a day.
+                    from .deferred_metadata import delay_seconds
+                    delay = delay_seconds(config or {}) or 300
+                    state['retry_at'] = state['checked_at'] + (delay if state['status'] == 'retry' else 86400)
+                    gateway.set_setting(key, json.dumps(state))
+            finally:
+                priority_failed.reset(priority_token)
+                fetch_failed.reset(token)
+                flock.flock(lock.fileno(), flock.LOCK_UN)

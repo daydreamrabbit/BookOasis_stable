@@ -2,38 +2,213 @@
 import { state } from '../state.js';
 import { withPluginGlobals } from '../utils/script_loader.js';
 import { applyCoverTint, clearCoverTint } from './cover_tint.js';
-import { isDifferentDetail } from './history_navigation.js';
+import { isDifferentDetail, matchesRetainedDetailHistory } from './history_navigation.js';
+import { installDetailReturnFocus, rememberDetailOpener } from './return_focus.js';
 import * as api from '../api.js';
 import { switchActiveView } from '../view_manager.js';
-import { renderDetailHeader, renderVolumesList, renderRecommendList } from '../detail_render.js';
+import { lazyModule } from '../utils/lazy_module.js';
 import { updateCurrentCategoryIndicator } from '../category_indicator.js';
 import { detailVolumeViewState } from './volume_controller.js';
 import { encodeDetailParams } from '../url_obfuscator.js';
-import { bindDetailInteractions } from './interactions.js?rev=20260927-tts-listen-v1';
-import { createBookCard } from '../ui.js?v=20260922-series-progress-v1';
+import { bindDetailInteractions } from './interactions.js';
+import { createBookCard } from '../ui.js';
 import './volume_context_menu.js';
+import { renderState, focusStateAction, isSessionEnded, sessionEndedState, errorReference, stripErrorReference } from '../app_state.js';
+import { bindImageFallback, safeImageUrl, safeLinkUrl } from '../utils/safe_html.js';
+import { scrollBehavior } from '../utils/motion.js';
+
+// 실패 알림(alert) 글: 번역된 안내에 서버가 준 까닭을 넣고, 문의 번호를 끝에 한 줄로 붙인다.
+// 서버 500·503의 까닭은 끝에 같은 "[번호]"를 달고 오므로 그것을 떼어 번호가 한 번만 보이게 한다.
+function failureAlertText(key, failure) {
+  const reference = errorReference(failure);
+  const message = i18n.t(key, {error: stripErrorReference(failure?.error, reference)});
+  return reference ? `${message}\n${i18n.t('common.error_reference_label')}: ${reference}` : message;
+}
+
+function preloadCoreDetailDependencies() {
+  if (typeof import.meta.resolve !== 'function') return;
+  // 첫 상세 요청에서 정적 import 계층을 차례로 기다리지 않도록 화면 전용 파일을 함께 요청한다.
+  for (const path of [
+    './header_view.js', './remote_file.js', './volume_audiobook_view.js',
+    './volume_video_view.js', './volume_grid_view.js', './volume_list_view.js',
+  ]) {
+    const hint = document.createElement('link');
+    hint.rel = 'modulepreload';
+    hint.href = import.meta.resolve(path);
+    hint.setAttribute('fetchpriority', 'high');
+    document.head.append(hint);
+  }
+}
+
+let coreDetailAttempt = 0;
+const loadCoreDetail = lazyModule(() => {
+  const attempt = ++coreDetailAttempt;
+  // 브라우저가 실패한 import URL을 기억하므로 진입 파일은 새 URL로 재시도한다.
+  if (attempt === 1) {
+    preloadCoreDetailDependencies();
+    return import('../detail_render.js');
+  }
+  return import(`../detail_render.js?retry=${attempt}`);
+}, { notifyFailure: false });
 
 bindDetailInteractions();
+installDetailReturnFocus();
 let detailRequestSerial = 0;
+let pendingDetailCard = null;
+
+function clearPendingDetailCard() {
+  if (!pendingDetailCard) return;
+  pendingDetailCard.classList.remove('book-card--opening');
+  pendingDetailCard.removeAttribute('aria-busy');
+  pendingDetailCard = null;
+}
+
+function setDetailPluginLayout(detailView, enabled) {
+  const mainContent = document.querySelector('.library-main-content');
+  const elements = [
+    detailView, mainContent, mainContent?.closest('.media-library-container'),
+    mainContent?.closest('.main-wrapper'),
+  ];
+  for (const element of elements) element?.classList.toggle('detail-plugin-view', enabled);
+}
+
+// 플러그인 상세 번들(HTML·CSS와 약 290KB 스크립트)은 페이지가 열려 있는 동안 바뀌지 않는다.
+// 앱과 함께 배포되는 내장 상세 화면의 번들은 처음 받은 것을 기억해, 다음 상세부터는 번들 요청을
+// 다시 기다리지 않고 초기 데이터 요청을 상세 조회와 함께 바로 보낸다. 실패한 응답은 기억하지 않는다.
+// 외장 플러그인의 번들은 같은 탭에서도 서버에서 갱신될 수 있으므로 상세를 열 때마다 새로 받는다.
+const detailBundleCache = new Map();
+// builtin_providers/__init__.py의 RABBIT_PROVIDER_ID. 앱이 이 id를 예약해 외장 플러그인은 쓸 수 없다.
+const BUILTIN_DETAIL_PROVIDERS = new Set(['rabbit_plugins']);
+function loadDetailBundle(pluginId) {
+  if (pluginId === 'core') return Promise.resolve(null);
+  const remember = BUILTIN_DETAIL_PROVIDERS.has(pluginId);
+  let pending = remember ? detailBundleCache.get(pluginId) : null;
+  if (!pending) {
+    pending = api.fetchPluginDetailUiBundle(pluginId).then((result) => {
+      const bundle = result?.success && result.bundle ? result.bundle : null;
+      if (!bundle) detailBundleCache.delete(pluginId);
+      return bundle;
+    }).catch((err) => {
+      detailBundleCache.delete(pluginId);
+      console.error(`[Detail] 플러그인 상세뷰 번들 로드 실패 (${pluginId}):`, err);
+      return null;
+    });
+    if (remember) detailBundleCache.set(pluginId, pending);
+  }
+  return pending;
+}
+// 별점 조작(utils/rating_control.js)은 처음 쓸 때 한 번 불러온다. 내장 상세 화면도 같은 모듈을 쓴다.
+let ratingControlModule = null;
+function loadRatingControl() {
+  ratingControlModule ??= import('../utils/rating_control.js').catch((error) => {
+    console.warn('[Detail] 별점 조작을 불러오지 못했습니다:', error);
+    ratingControlModule = null;
+    return null;
+  });
+  return ratingControlModule;
+}
 window.addEventListener('bookoasis:view-changing', event => {
-  if (event.detail?.viewName !== 'detail') ++detailRequestSerial;
+  const detailView = document.getElementById('book-detail-view');
+  if (event.detail?.viewName === 'detail') {
+    setDetailPluginLayout(detailView, detailView?.dataset.pluginLayout === '1');
+  } else {
+    ++detailRequestSerial;
+    clearPendingDetailCard();
+    setDetailPluginLayout(detailView, false);
+  }
+  // 화면이 바뀌면 띄워 둔 상태를 치운다. 가려 둔 상세 내용은 그대로 남는다.
+  clearDetailState(detailView);
 });
 
 if (!document.body.dataset.detailBackDelegated) {
   document.body.dataset.detailBackDelegated = '1';
   document.addEventListener('click', (event) => {
     const backButton = event.target.closest('[data-role="detail-back-to-list"]');
-    if (!backButton) return;
+    // 앱 화면(tab_media_library.js)은 같은 단추를 캡처 단계에서 먼저 처리하고 기본 동작을 막는다.
+    // 여기서 한 번 더 부르면 브라우저 기록을 두 칸 거슬러 올라가 목록보다 한 화면 더 앞으로 간다.
+    if (!backButton || event.defaultPrevented) return;
     event.preventDefault();
     goBackToList();
   });
 }
 
+// 상세 화면 안의 '돌아가기' 단추(data-role="detail-back-to-list")가 실제로 돌아갈 곳을 이름으로 알린다.
+// 판단은 goBackToList와 같다: 앞에 다른 작품 상세가 있으면 그 작품으로, 아니면 상세를 연 화면으로 간다.
+// 이름은 단추 안의 [data-detail-back-label]에 넣는다. 그런 자리가 없는 단추는 건드리지 않는다.
+const DETAIL_BACK_LABELS = {
+  previous: ['detail.back_to_previous', '이전 작품으로 돌아가기'],
+  results: ['detail.back_to_results', '검색 결과로 돌아가기'],
+  home: ['detail.back_to_home', '홈으로 돌아가기'],
+  list: ['detail.back_to_list', '목록으로 돌아가기'],
+  screen: ['common.back', '뒤로'],
+};
+
+function getDetailBackTarget() {
+  const current = history.state;
+  if (current?.view === 'detail' && current.hasPreviousDetail) return 'previous';
+  const returnState = current?.view === 'detail' ? current.returnState : null;
+  const view = getReturnViewName(returnState?.libraryId ?? state.currentLibraryId);
+  if (view === 'dashboard') return 'home';
+  if (view !== 'grid') return 'screen';
+  return returnState?.view === 'search' || state.searchQuery ? 'results' : 'list';
+}
+
+function detailBackLabelText(target) {
+  const [key, fallback] = DETAIL_BACK_LABELS[target];
+  const translated = window.i18n?.t?.(key);
+  return translated && translated !== key ? translated : fallback;
+}
+
+function syncDetailBackLabels() {
+  const labels = document.querySelectorAll('#book-detail-view [data-role="detail-back-to-list"] [data-detail-back-label]');
+  if (!labels.length) return;
+  const target = getDetailBackTarget();
+  const text = detailBackLabelText(target);
+  labels.forEach((label) => {
+    label.textContent = text;
+    label.closest('[data-role="detail-back-to-list"]').dataset.backTarget = target;
+  });
+}
+
+window.addEventListener('bookoasis:view-changing', (event) => {
+  if (event.detail?.viewName === 'detail') syncDetailBackLabels();
+});
+window.addEventListener('bookoasis_language_changed', () => syncDetailBackLabels());
+
+// 코어 상세 화면(플러그인 상세 번들이 없을 때)의 돌아가기 단추. 내장 상세 화면의 .ds-back과 같은 역할이다:
+// 같은 data-role이라 누르면 앱 화면과 위의 위임 처리기가 한 번만 돌아가고, 이름은 syncDetailBackLabels가 채운다.
+// 손가락으로도 누르기 쉽게 높이 44px을 지킨다. 글자는 본문 글자색으로 쓴다: 공용 .btn-back-to-list의 강조색 글자는
+// 밝은 테마의 반투명 바탕에서 4.21:1이라 작은 글자 기준(4.5:1)에 못 미쳤다. 화살표만 강조색으로 둔다(내장 상세의 .ds-back과 같다).
+// 좁은 화면에서는 단추가 목록 영역(overflow: hidden)의 왼쪽 끝에 붙어 바깥에 그리는 포커스 테두리가 잘리므로 안쪽에 그린다.
+function renderCoreDetailBack() {
+  const target = getDetailBackTarget();
+  return `<button type="button" class="btn-back-to-list detail-core-back" data-role="detail-back-to-list" data-back-target="${target}" style="min-height: 44px; max-width: 100%; outline-offset: -4px;">
+      <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+      <span data-detail-back-label style="color: var(--app-text-primary);">${escapeHtml(detailBackLabelText(target))}</span>
+    </button>`;
+}
+
+// 카드를 눌러 상세를 열면 누른 카드가 가려져 키보드 초점이 BODY로 떨어지고, 다음 Tab은 페이지 처음부터
+// 시작했다. 코어 상세가 보이면 돌아가기 단추로 옮긴다. 사용자가 그사이 다른 곳(검색창 등)에 초점을 두었으면
+// 건드리지 않는다. 내장 상세 화면은 스스로 같은 일을 한다(builtin_providers/rabbit/detail/script.js focusBackWhenLost).
+function focusCoreDetailBackWhenLost(detailView) {
+  const back = detailView.querySelector('.detail-core-back[data-role="detail-back-to-list"]');
+  if (!back || !back.getClientRects().length) return;
+  const active = document.activeElement;
+  if (active && active !== document.body && active !== document.documentElement && active.getClientRects().length) return;
+  back.focus({ preventScroll: true });
+}
+
 // 그리드 뷰 → 상세 뷰 전환
-export async function openBookDetail(event, seriesName, libraryId, representativeBookId = null, displayTitle = '') {
+export async function openBookDetail(event, seriesName, libraryId, representativeBookId = null, displayTitle = '', options = {}) {
   const detailView = document.getElementById('book-detail-view');
   if (!detailView) return;
+  const openingCard = event?.target?.closest?.('.book-card') || null;
+  if (openingCard && openingCard === pendingDetailCard) return;
+  clearPendingDetailCard();
   const requestSerial = ++detailRequestSerial;
+  // 같은 요청을 그대로 다시 보낸다. 실패 화면의 '다시 시도'가 쓴다.
+  const retry = () => openBookDetail(null, seriesName, libraryId, representativeBookId, displayTitle, { showLoading: true });
 
   // 현재 탭에서의 상세 뷰 활성 세션 기록 (새 탭 진입 보안 구분을 위함)
   try {
@@ -48,6 +223,8 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
   // 현재 화면의 스크롤 위치 저장 (목록/대시보드에서 상세 뷰로 최초 진입하는 경우에만 저장)
   const isAlreadyOpen = detailView && detailView.style.display !== 'none';
   if (!isAlreadyOpen) {
+    // 상세를 닫으면 키보드 초점을 이 카드(또는 초점이 있던 요소)로 돌려놓는다(return_focus.js).
+    rememberDetailOpener(openingCard, safeSeriesName, representativeBookId);
     state.scrollPositions = state.scrollPositions || {};
     const mainContent = document.querySelector('.library-main-content');
     const currentScrollY = (mainContent && mainContent.scrollTop > 0)
@@ -63,13 +240,32 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
     console.log(`[Scroll-Debug] PRESERVED existing scroll position: ${state.scrollPositions ? state.scrollPositions['last_pos'] : 0}px (Detail view already open)`);
   }
 
+  // 응답을 기다리는 동안 눌렸다는 것을 알린다. 목록에서 연 경우에는 화면을 미리 바꾸지 않고
+  // 누른 카드에만 표시하고, 뒤에 보여 줄 화면이 없는 경우(주소로 바로 진입, 다시 시도)에만
+  // 상세 화면 자리에 '불러오는 중'을 띄운다.
+  if (options.showLoading) {
+    if (!isAlreadyOpen) switchActiveView('detail');
+    showDetailState(detailView, { kind: 'loading', titleKey: 'detail.loading' });
+  } else if (openingCard) {
+    pendingDetailCard = openingCard;
+    openingCard.classList.add('book-card--opening');
+    openingCard.setAttribute('aria-busy', 'true');
+  }
+
   try {
     // Load the renderer in parallel with the book query, not one network
     // round-trip later. Handle rejection immediately on abandoned navigation.
-    const detailViewPluginId = (state.detailViewProviders && state.detailViewProviders[state.currentLibraryType]) || 'core';
     const requestType = state.currentLibraryType || 'general';
-    const loadInitialData = async (bundle, bookId) => {
+    const detailViewPluginId = state.detailViewProviders?.[requestType] || 'core';
+    const builtinDetail = BUILTIN_DETAIL_PROVIDERS.has(detailViewPluginId);
+    const bookLibrary = requestType === 'general' || requestType === 'adult';
+    const loadInitialData = async (bundle, bookId, expectedSeries, expectedLibrary) => {
       const params = new URLSearchParams({type: requestType, book_id: String(bookId), mode: bundle.initial_data_mode, limit: '18'});
+      if (builtinDetail) {
+        const library = Number(expectedLibrary);
+        if (Number.isSafeInteger(library) && library > 0) params.set('expected_library_id', String(library));
+        if (bookLibrary && expectedSeries) params.set('expected_series_name', expectedSeries);
+      }
       const response = await fetch(`/api/media/dashboard/widgets/${encodeURIComponent(detailViewPluginId)}/data?${params}`, {
         cache: 'no-store', signal: AbortSignal.timeout(60000),
       });
@@ -77,40 +273,35 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
       if (!response.ok || !result.success) throw new Error('상세정보 준비에 실패했습니다.');
       return result;
     };
-    const bundlePromise = detailViewPluginId === 'core' ? Promise.resolve(null)
-      : api.fetchPluginDetailUiBundle(detailViewPluginId).then(result =>
-        result?.success && result.bundle ? result.bundle : null
-      ).catch(err => {
-        console.error(`[Detail] 플러그인 상세뷰 번들 로드 실패 (${detailViewPluginId}):`, err);
-        return null;
-      });
+    const bundlePromise = loadDetailBundle(detailViewPluginId);
+    // 코어 상세의 HTML은 작품 API와 함께 준비한다. 플러그인 상세는 필요할 때만 코어 모듈을 읽는다.
+    const rendererPromise = bundlePromise.then(bundle => bundle ? null : loadCoreDetail());
+    // 작품이 없거나 이미 이동했으면 아래에서 이 Promise를 기다리지 않을 수 있다.
+    rendererPromise.catch(() => {});
     // Cards normally supply the representative ID. Its metadata can be
     // prepared without waiting for the core series query to finish.
     const preparedPromise = bundlePromise.then(async bundle => {
       if (!bundle?.initial_data_mode || !representativeBookId || requestSerial !== detailRequestSerial) return null;
-      try { return {bookId: String(representativeBookId), data: await loadInitialData(bundle, representativeBookId)}; }
-      catch (error) { return {bookId: String(representativeBookId), error}; }
+      if (builtinDetail && !(Number(activeLibId) > 0)) return null;
+      try {
+        return {bookId: String(representativeBookId), data: await loadInitialData(
+          bundle, representativeBookId, safeSeriesName, activeLibId,
+        )};
+      } catch (error) { return {bookId: String(representativeBookId), error}; }
     });
-    const data = await api.fetchMediaDetail(state.currentLibraryType, activeLibId, safeSeriesName, representativeBookId);
+    const data = await api.fetchMediaDetail(requestType, activeLibId, safeSeriesName, representativeBookId);
     if (requestSerial !== detailRequestSerial) return;
 
-    if (data.success) {
+    if (data.success && !isMissingDetail(data)) {
       const meta = data.meta;
       const books = data.books || [];
       const actualLibraryId = (books.length > 0 && books[0].library_id) ? books[0].library_id : activeLibId;
-      state.detailSeriesName = safeSeriesName;
-      state.detailLibraryId = actualLibraryId;
-      state.detailRepresentativeBookId = representativeBookId || (books.length > 0 ? books[0].id : null);
-      state.detailBookIds = books.map(book => Number(book.id)).filter(Number.isFinite);
-      state.detailDisplayTitle = safeDisplayTitle;
-      state.detailMeta = meta;
-      const detailViewKey = `${state.currentLibraryType || 'general'}:${actualLibraryId}:${safeSeriesName}`;
-      if (detailVolumeViewState.key !== detailViewKey) {
-        detailVolumeViewState.key = detailViewKey;
-        detailVolumeViewState.unreadOnly = false;
-        detailVolumeViewState.sortOrder = 'oldest';
-      }
-
+      // 오디오북·영상의 books는 트랙·에피소드이고 작품(부모) id는 meta.id다. 카드도 부모 id를 넘기고, 상세 번들도
+      // 부모 id로 자료를 묻는다(script.js apiUrl: media ? meta.id : books[0].id). 트랙 id로 물으면 서버가 400을 준다.
+      const usesParentMediaId = requestType === 'audiobook' || requestType === 'video';
+      const initialDetailBookId = usesParentMediaId
+        ? (meta.id || representativeBookId || null)
+        : (books[0]?.id || meta.id || null);
       // 상세페이지 본문 렌더러 결정: 이 세션에 코어가 아닌 플러그인이 지정돼 있으면
       // 그 플러그인의 detail_view UI 번들로 header+volumes 영역을 통째로 대체한다.
       // 실패/미지정 시 항상 기존 코어 렌더링으로 폴백한다 (기본값 100% 유지).
@@ -121,26 +312,55 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
       // detail DOM is replaced, so exclusions and dates never flash old values.
       let initialDetailData = null;
       if (pluginDetailBundle?.initial_data_mode) {
-        const bookId = String(books[0]?.id || meta.id || '');
+        const bookId = String(initialDetailBookId || '');
         const prepared = await preparedPromise;
         if (requestSerial !== detailRequestSerial) return;
-        if (prepared?.bookId === bookId) {
-          if (prepared.error) throw prepared.error;
-          initialDetailData = prepared.data;
-        } else {
-          initialDetailData = await loadInitialData(pluginDetailBundle, bookId);
+        const seriesIdentity = meta.series_name || safeSeriesName;
+        const sameIdentity = !builtinDetail || (
+          Number(activeLibId) === Number(actualLibraryId) && (!bookLibrary || seriesIdentity === safeSeriesName)
+        );
+        try {
+          if (prepared?.bookId === bookId && sameIdentity) {
+            if (prepared.error) throw prepared.error;
+            initialDetailData = prepared.data;
+          } else {
+            initialDetailData = await loadInitialData(pluginDetailBundle, bookId, seriesIdentity, actualLibraryId);
+          }
+        } catch (error) {
+          if (!builtinDetail) throw error;
+          // Keep the verified core detail visible. The bundle reports any failure loading extra metadata.
         }
         if (requestSerial !== detailRequestSerial) return;
       }
 
-      const mainContent = document.querySelector('.library-main-content');
-      const pluginDetailActive = Boolean(pluginDetailBundle);
-      if (mainContent) mainContent.classList.toggle('detail-plugin-view', pluginDetailActive);
-      const mediaContainer = mainContent?.closest('.media-library-container');
-      if (mediaContainer) mediaContainer.classList.toggle('detail-plugin-view', pluginDetailActive);
-      const mainWrapper = mainContent?.closest('.main-wrapper');
-      if (mainWrapper) mainWrapper.classList.toggle('detail-plugin-view', pluginDetailActive);
-      detailView.classList.toggle('detail-plugin-view', pluginDetailActive);
+      let renderer;
+      try {
+        renderer = await rendererPromise;
+      } catch (error) {
+        if (requestSerial === detailRequestSerial) {
+          showDetailLoadFailure(detailView, false, retry, error, { componentFailed: true });
+        }
+        return;
+      }
+      if (requestSerial !== detailRequestSerial) return;
+
+      state.detailSeriesName = safeSeriesName;
+      state.detailLibraryId = actualLibraryId;
+      state.detailRepresentativeBookId = usesParentMediaId
+        ? initialDetailBookId
+        : (representativeBookId || (books.length > 0 ? books[0].id : null));
+      state.detailBookIds = books.map(book => Number(book.id)).filter(Number.isFinite);
+      state.detailDisplayTitle = safeDisplayTitle;
+      state.detailMeta = meta;
+      const detailViewKey = `${requestType}:${actualLibraryId}:${safeSeriesName}`;
+      if (detailVolumeViewState.key !== detailViewKey) {
+        detailVolumeViewState.key = detailViewKey;
+        detailVolumeViewState.unreadOnly = false;
+        detailVolumeViewState.sortOrder = 'oldest';
+      }
+
+      detailView.dataset.pluginLayout = pluginDetailBundle ? '1' : '';
+      setDetailPluginLayout(detailView, Boolean(pluginDetailBundle));
 
       let mainContentHtml;
       if (pluginDetailBundle) {
@@ -148,17 +368,18 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
           + (pluginDetailBundle.html || '');
       } else {
         // 컴포넌트 렌더러 모듈 호출 (기본 코어 렌더링)
-        const headerHtml = renderDetailHeader(meta, books, safeSeriesName, actualLibraryId, safeDisplayTitle);
-        const volumesSectionHtml = renderVolumesList(
+        const headerHtml = renderer.renderDetailHeader(meta, books, safeSeriesName, actualLibraryId, safeDisplayTitle);
+        const volumesSectionHtml = renderer.renderVolumesList(
           books,
           safeSeriesName,
           actualLibraryId,
-          state.currentLibraryType || 'general',
+          requestType,
           detailVolumeViewState
         );
-        mainContentHtml = headerHtml + volumesSectionHtml;
+        mainContentHtml = renderCoreDetailBack() + headerHtml + volumesSectionHtml;
       }
 
+      const pendingStateHost = detailView.querySelector(':scope > .detail-state-host');
       detailView.innerHTML = `
         <div class="detail-page-layout">
           <div class="detail-page-main" id="detail-page-main-content">
@@ -167,6 +388,8 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
           <aside class="detail-page-sidebar" id="detail-widget-sidebar" style="display:none;"></aside>
         </div>
       `;
+      // '불러오는 중'을 띄워 둔 경우, 아래에서 화면을 전환할 때까지 새 내용 대신 그 표시를 보여 준다.
+      if (pendingStateHost) detailView.prepend(pendingStateHost);
 
       if (pluginDetailBundle) clearCoverTint();
       else applyCoverTint(document.getElementById('detail-cover-img-preview'));
@@ -186,16 +409,20 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
             initialDetailData,
             seriesName: safeSeriesName,
             libraryId: actualLibraryId,
-            type: state.currentLibraryType || 'general',
+            type: requestType,
           }));
         } catch (err) {
           console.error(`[Detail] 플러그인 상세뷰 스크립트 실행 오류 (${detailViewPluginId}):`, err);
         }
       }
 
+      // 플러그인 의존성을 기다리는 사이 다른 화면이나 작품으로 이동할 수 있다.
+      if (requestSerial !== detailRequestSerial) return;
+
       // 데이터와 상세 번들을 모두 준비한 뒤 화면을 전환한다. 클릭 직후
       // 코어의 로딩 버튼이나 플러그인의 빈 프레임이 잠깐 보이지 않는다.
       switchActiveView('detail');
+      if (!pluginDetailBundle) focusCoreDetailBackWhenLost(detailView);
       updateCurrentCategoryIndicator(actualLibraryId);
 
       // 도서 상세 사이드바 위젯(플러그인) 로드 - 본문 렌더링을 막지 않도록 논블로킹으로 로드.
@@ -214,7 +441,8 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
           // 목록 조회 + 위젯별 데이터 조회 2회 왕복이던 것을 서버에서 한 번에 묶어 반환하도록
           // 통합 - 위젯이 1개뿐인 기본 설치 상태에서도 상세 페이지를 열 때마다 불필요한
           // 네트워크 왕복이 추가되는 걸 막는다.
-          const res = await api.fetchDetailSidebarWidgets(state.currentLibraryType || 'general', safeSeriesName, actualLibraryId);
+          const res = await api.fetchDetailSidebarWidgets(requestType, safeSeriesName, actualLibraryId);
+          if (requestSerial !== detailRequestSerial || !sidebar.isConnected) return;
           if (!res.success || !Array.isArray(res.widgets) || res.widgets.length === 0) return;
 
           let sectionsRendered = 0;
@@ -241,16 +469,13 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
         }
       })();
 
-      // 헤더의 정적 점수 별(.detail-score) → 커뮤니티 별점 위젯 대체 시도. rating_widget을
-      // 선언한 플러그인이 없거나(설치 안 함) 이 세션(성인/오디오북/영상)에서 배제되면
-      // 서버가 success:false를 주고, 그 경우 renderDetailHeader가 이미 그려둔 기존 정적
-      // 별을 그대로 둔다(폴백) - detail_view가 본문을 통째로 대체한 경우는 이 자리 자체가
-      // 없으므로 건너뛴다.
+      // 헤더의 별점(.detail-score)을 0.5점 단위 별점 조작으로 바꾼다(utils/rating_control.js).
+      // 별점 위젯이 없으면(조회 404) 메타데이터 점수를 정적인 별로만 둔다. detail_view 플러그인이
+      // 본문을 통째로 대체한 경우는 이 자리 자체가 없으므로 건너뛴다.
       if (!pluginDetailBundle) {
-        (async () => {
-          const scoreRoot = document.getElementById('detail-score-root');
-          if (!scoreRoot) return;
-          const libType = state.currentLibraryType || 'general';
+        const scoreRoot = document.getElementById('detail-score-root');
+        if (scoreRoot) {
+          const libType = requestType;
           const ratingContext = {
             seriesName: safeSeriesName,
             libraryId: actualLibraryId,
@@ -258,32 +483,22 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
             author: meta.author || '',
             isbn: meta.isbn || '',
           };
-          try {
-            const res = await api.fetchRatingWidget(libType, ratingContext);
-            if (res.success) {
-              renderInteractiveRatingStars(scoreRoot, libType, ratingContext, res);
-              return;
-            }
-            if (libType !== 'general') return;
-            // 일반도서에서는 조회가 일시적으로 실패해도 별표를 정적 텍스트로
-            // 남기지 않는다. 클릭 시 제출 API의 오류를 알려 재시도할 수 있게 한다.
-            console.warn('[Detail] 별점 조회가 실패했습니다:', res.error || '알 수 없는 오류');
-            renderInteractiveRatingStars(scoreRoot, libType, ratingContext, {
-              average: 0,
-              count: 0,
-              my_rating: Math.max(0, Math.min(5, Math.round((Number(meta.score) || 0) / 20 * 2) / 2)),
+          // 모듈을 불러오는 동안에는 머리가 그린 정적인 별이 같은 높이(.detail-score min-height)로 자리를 지킨다.
+          loadRatingControl().then((control) => {
+            if (requestSerial !== detailRequestSerial || !control || !scoreRoot.isConnected) return;
+            control.mountRatingControl(scoreRoot, {
+              prefix: 'detail-score',
+              initial: (Number(meta.score) || 0) / 20,
+              load: () => api.fetchRatingWidget(libType, ratingContext),
+              submit: rating => api.submitRating(libType, ratingContext, rating),
+              // 조작이 화면 낭독기에 알리므로 토스트는 눈으로 보는 확인만 맡는다.
+              onSaved: (kind) => {
+                const message = control.translateRating(kind === 'removed' ? 'detail.rating_removed' : 'detail.rating_saved');
+                import('../view_manager.js').then(view => view.showToast?.(message)).catch(() => {});
+              },
             });
-          } catch (err) {
-            console.error('[Detail] 별점 위젯 로드 실패:', err);
-            if (libType === 'general' && scoreRoot.isConnected) {
-              renderInteractiveRatingStars(scoreRoot, libType, ratingContext, {
-                average: 0,
-                count: 0,
-                my_rating: Math.max(0, Math.min(5, Math.round((Number(meta.score) || 0) / 20 * 2) / 2)),
-              });
-            }
-          }
-        })();
+          });
+        }
       }
 
       // 메타데이터 비동기 로드 추천 후보군 검색
@@ -292,10 +507,11 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
         const recList = document.getElementById('recommend-candidates-list');
         if (recSection && recList) {
           recSection.style.display = 'block';
-          recList.innerHTML = `<div style="font-size:0.75rem; color: var(--app-text-muted);"><i class="fa-solid fa-circle-notch fa-spin"></i> 추천 후보를 찾는 중...</div>`;
-          api.fetchMetaRecommend(state.currentLibraryType, seriesName).then(res => {
+          recList.innerHTML = `<div style="font-size:0.75rem; color: var(--app-text-muted);"><i class="fa-solid fa-circle-notch fa-spin"></i> ${escapeHtml(i18n.t('detail.loading_recommend'))}</div>`;
+          Promise.all([api.fetchMetaRecommend(requestType, seriesName), loadCoreDetail()]).then(([res, coreRenderer]) => {
+            if (requestSerial !== detailRequestSerial || !recList.isConnected) return;
             if (res.success && res.recommends && res.recommends.length > 0) {
-              recList.innerHTML = renderRecommendList(res.recommends, seriesName);
+              recList.innerHTML = coreRenderer.renderRecommendList(res.recommends, seriesName);
 
               // 적용 버튼 클릭 이벤트 바인딩
               recList.querySelectorAll('.btn-apply-meta').forEach(btn => {
@@ -308,26 +524,28 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
                   e.target.innerText = i18n.t('modal.applying');
 
                   const formData = new FormData();
-                  formData.append('type', state.currentLibraryType);
+                  formData.append('type', requestType);
                   formData.append('target_series', safeSeriesName);
                   formData.append('target_library_id', actualLibraryId);
                   formData.append('source_book_id', sourceBookId);
 
                   try {
                     const copyRes = await api.copyMetadata(formData);
+                    if (requestSerial !== detailRequestSerial) return;
                     if (copyRes.success) {
                       alert(copyRes.message);
                       openBookDetail(null, safeSeriesName, actualLibraryId, state.detailRepresentativeBookId, state.detailDisplayTitle);
                     } else {
-                      alert(i18n.t('modal.apply_fail', {error: copyRes.error}));
+                      alert(failureAlertText('modal.apply_fail', copyRes));
                       e.target.disabled = false;
-                      e.target.innerText = '이 정보로 채우기';
+                      e.target.innerText = i18n.t('detail.btn_apply_meta');
                     }
                   } catch (err) {
+                    if (requestSerial !== detailRequestSerial) return;
                     console.error('메타데이터 복사 오류:', err);
                     alert(i18n.t('modal.server_error'));
                     e.target.disabled = false;
-                    e.target.innerText = '이 정보로 채우기';
+                    e.target.innerText = i18n.t('detail.btn_apply_meta');
                   }
                 });
               });
@@ -335,6 +553,7 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
               recList.innerHTML = `<div style="font-size:0.75rem; color: var(--app-text-muted);">${i18n.t('modal.no_recommend')}</div>`;
             }
           }).catch(err => {
+            if (requestSerial !== detailRequestSerial || !recList.isConnected) return;
             console.error('추천 데이터 로드 실패:', err);
             recList.innerHTML = `<div style="font-size:0.75rem; color:#ef4444;">${i18n.t('modal.recommend_fail')}</div>`;
           });
@@ -343,7 +562,7 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
 
       // 메타데이터가 공란이거나 기본 설명일 때 자동 트리거 분기
       // (영상 강좌는 show.yaml 스캔 메타 전용이라 도서용 메타 추천 검색 대상이 아님)
-      const isMetaEmpty = (state.currentLibraryType !== 'video') && !meta.is_music && (!meta.summary || meta.summary === '등록된 설명이 없습니다.');
+      const isMetaEmpty = (requestType !== 'video') && !meta.is_music && (!meta.summary || meta.summary === '등록된 설명이 없습니다.');
       if (isMetaEmpty) {
         triggerRecommendSearch();
       } else {
@@ -359,7 +578,7 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
 
       const repIdForHistory = state.detailRepresentativeBookId || '';
       const displayTitleForHistory = state.detailDisplayTitle || '';
-      const currentType = state.currentLibraryType || 'general';
+      const currentType = requestType;
       const obfuscatedQuery = encodeDetailParams({
         series: safeSeriesName,
         libraryId: actualLibraryId,
@@ -403,24 +622,116 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
       } else {
         history.replaceState(detailHistoryState, '', detailHash);
       }
+      syncDetailBackLabels();
 
-      if (!isAlreadyOpen) {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+      // 처음 열 때와 상세 안에서 다른 작품을 열 때는 새 작품의 맨 위부터 보여 준다. 같은 작품을 다시 그릴 때는
+      // (메타데이터 적용 등) 보던 위치를 지킨다.
+      if (!isAlreadyOpen || relatedNavigation) {
+        window.scrollTo({ top: 0, behavior: scrollBehavior() });
+        // 좁은 화면(1200px 이하)에서는 문서가 아니라 목록 영역이 스크롤된다. 목록을 내려 둔 채 카드를 열면
+        // 상세도 그 위치에서 시작해 제목·읽기 단추가 화면 밖에 있었다. 목록 위치는 위에서 저장했고
+        // 돌아갈 때 goBackToList가 되살린다.
+        const scrolledMain = document.querySelector('.library-main-content');
+        if (scrolledMain && scrolledMain.scrollTop > 0) scrolledMain.scrollTop = 0;
       }
     } else {
-      switchActiveView('detail');
-      detailView.innerHTML = `
-        <div class="loading-spinner">${i18n.t('modal.load_detail_fail', {error: data.error || ''})}</div>
-      `;
+      // 서버가 돌려준 오류 문구는 화면에 넣지 않고 콘솔에만 남긴다.
+      if (!data.success) console.error('[detail] 상세 정보 요청 실패:', data.error);
+      showDetailLoadFailure(detailView, data.success, retry, data);
     }
   } catch (e) {
     if (requestSerial !== detailRequestSerial) return;
     console.error('[detail] openBookDetail 에러:', e);
-    switchActiveView('detail');
-    detailView.innerHTML = `
-      <div class="loading-spinner">${i18n.t('modal.load_detail_error')}</div>
-    `;
+    showDetailLoadFailure(detailView, false, retry, e);
+  } finally {
+    if (requestSerial === detailRequestSerial) clearPendingDetailCard();
   }
+}
+
+// 없는 작품이나 볼 수 없는 작품을 요청하면 서버는 success:true에 error_code "series_not_found"를
+// 붙여 돌려준다(services/book_detail_service.py). 코드를 보내지 않는 응답에 대비해 예전 판단도 남겨 둔다:
+// 권/트랙이 하나도 없고 작품 id도 없으면(오디오북·영상은 실제 항목이면 meta.id가 있다) 찾을 수 없는 작품으로 본다.
+function isMissingDetail(data) {
+  if (data.error_code === 'series_not_found') return true;
+  const books = Array.isArray(data.books) ? data.books : [];
+  return books.length === 0 && !data.meta?.id;
+}
+
+const DETAIL_STATE_CLASS = 'detail-view--state';
+
+// 상세 화면의 내용을 지우지 않고 그 위에 상태 블록을 띄운다(나머지는 CSS로 가린다).
+// 직전에 보던 작품이 그대로 남아 있어 '뒤로'로 바로 돌아갈 수 있다.
+function showDetailState(detailView, options) {
+  let host = detailView.querySelector(':scope > .detail-state-host');
+  if (!host) {
+    host = document.createElement('div');
+    host.className = 'detail-state-host';
+    detailView.prepend(host);
+  }
+  detailView.classList.add(DETAIL_STATE_CLASS);
+  return renderState(host, options);
+}
+
+function clearDetailState(detailView) {
+  if (!detailView) return;
+  detailView.classList.remove(DETAIL_STATE_CLASS);
+  detailView.querySelector(':scope > .detail-state-host')?.remove();
+}
+
+// 실패 화면에서 돌아갈 곳: 직전에 보던 작품('detail'), 브라우저 기록의 이전 화면('history'),
+// 지금 그려져 있는 목록·홈('list'), 뒤에 아무 화면도 없는 주소 진입('home').
+function getDetailReturnTarget(detailView) {
+  const current = history.state;
+  if (current?.view !== 'detail') return current?.view ? 'list' : 'home';
+  const retained = matchesRetainedDetailHistory({
+    hasContent: !!detailView.querySelector(':scope > .detail-page-layout'),
+    series: state.detailSeriesName,
+    libraryId: state.detailLibraryId,
+    representativeBookId: state.detailRepresentativeBookId,
+    libraryType: state.currentLibraryType || 'general',
+  }, current);
+  if (retained) return 'detail';
+  return (current.returnState || current.hasPreviousDetail) ? 'history' : 'home';
+}
+
+function leaveDetailState(detailView) {
+  const target = getDetailReturnTarget(detailView);
+  if (target === 'detail') {
+    clearDetailState(detailView);
+    return;
+  }
+  if (target === 'home' && typeof window.selectCategory === 'function') {
+    window.selectCategory('home', true);
+    return;
+  }
+  goBackToList();
+}
+
+// 작품을 불러오지 못했을 때: 무슨 일인지 쉬운 말로 알리고, 다시 시도와 돌아가기를 준다.
+// failure(응답 본문 또는 오류)가 로그인이 풀렸다는 뜻이면 '다시 로그인' 안내로 바꾼다.
+function showDetailLoadFailure(detailView, isMissing, retry, failure = null, { componentFailed = false } = {}) {
+  switchActiveView('detail');
+  const goesHome = getDetailReturnTarget(detailView) === 'home';
+  const block = showDetailState(detailView, isSessionEnded(failure) ? sessionEndedState() : {
+    kind: 'error',
+    titleKey: isMissing ? 'detail.missing_title' : 'detail.load_failed_title',
+    descKey: componentFailed ? 'common.component_load_failed' : (isMissing ? 'detail.missing_desc' : 'common.try_again_later'),
+    // 서버 오류로 불러오지 못했을 때만 문의 번호를 보여 준다. '찾을 수 없음'은 서버 오류가 아니다.
+    reference: isMissing ? '' : errorReference(failure),
+    actions: [
+      { id: 'retry', labelKey: 'common.retry', icon: 'fa-rotate-right', primary: true, onClick: retry },
+      // 별도 의존 파일이 실패한 경우 브라우저 모듈 캐시를 비우려면 페이지를 다시 열어야 한다.
+      ...(componentFailed ? [{ id: 'reload', labelKey: 'common.reload_page', onClick: () => window.location.reload() }] : []),
+      {
+        id: 'back',
+        labelKey: goesHome ? 'common.go_home' : 'common.back',
+        icon: goesHome ? 'fa-house' : 'fa-arrow-left',
+        onClick: () => leaveDetailState(detailView),
+      },
+    ],
+  });
+  // 누른 카드는 화면에서 사라졌으므로, 다른 곳에 입력 중이 아니면 키보드 초점을 첫 버튼으로 옮긴다.
+  focusStateAction(block);
 }
 
 function escapeHtml(str) {
@@ -430,146 +741,6 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
-}
-
-// 헤더의 .detail-score 자리를 클릭 가능한 커뮤니티 별점(0.5 단위)으로 그린다. widgetData는
-// {average, count, my_rating} 형태(GET/POST 응답 공통 스키마).
-// 별 아이콘이 작아 클릭 좌표로 반개/정수를 구분하기 어려우므로, 클릭 횟수로 구분한다:
-// 싱글클릭 = 그 별의 반개(X.5), 더블클릭 = 그 별의 정수점(X.0). 브라우저가 더블클릭 시에도
-// click을 두 번 먼저 쏘고 그다음 dblclick을 쏘는 점을 이용해 - click은 화면만 즉시 갱신하고
-// 실제 제출은 짧게 지연시켰다가, 그사이 dblclick이 오면 그 지연을 취소하고 정수점을 대신
-// 제출한다(중복 relay 호출 방지). 실패 시 커밋 이전 상태로 롤백한다.
-function renderInteractiveRatingStars(root, libType, ratingContext, widgetData) {
-  const COMMIT_DELAY_MS = 400; // 표준 더블클릭 간격보다 넉넉히 길게 잡아 오조작을 줄인다
-  let pendingTimer = null;
-  let previewRating = null;
-
-  const starClass = (state) => {
-    if (state === 'full') return 'fa-solid fa-star is-filled';
-    if (state === 'half') return 'fa-solid fa-star-half-stroke is-filled';
-    return 'fa-regular fa-star';
-  };
-
-  const draw = (data, disabled) => {
-    const myRating = Math.max(0, Math.min(5, Math.round((Number(data.my_rating) || 0) * 2) / 2));
-    const avgText = data.count > 0
-      ? `<span class="detail-score-summary">(${data.count}명 평균 ${Number(data.average || 0).toFixed(1)})</span>`
-      : '';
-    let starsHtml = '';
-    for (let i = 1; i <= 5; i += 1) {
-      const state = myRating >= i ? 'full' : (myRating >= i - 0.5 ? 'half' : 'empty');
-      starsHtml += `<i class="detail-score-star ${starClass(state)}" data-rating="${i}"></i>`;
-    }
-    root.innerHTML = `<span class="detail-score-interactive"${disabled ? ' data-disabled="1"' : ''}>${starsHtml}</span>${avgText}`;
-    if (myRating > 0) {
-      const cancel = document.createElement('button');
-      cancel.type = 'button';
-      cancel.className = 'detail-rating-cancel';
-      cancel.textContent = '평점 취소';
-      cancel.disabled = disabled;
-      cancel.addEventListener('click', event => {
-        event.preventDefault(); event.stopPropagation();
-        if (pendingTimer) clearTimeout(pendingTimer);
-        pendingTimer = null;
-        previewRating = null;
-        commit(0);
-      });
-      root.append(cancel);
-    }
-  };
-
-  const paintPreview = (rating) => {
-    const shown = Math.max(0, Math.min(5, Math.round((Number(rating) || 0) * 2) / 2));
-    root.querySelectorAll('.detail-score-star').forEach((starEl) => {
-      const starIndex = Number(starEl.dataset.rating);
-      if (!Number.isFinite(starIndex)) return;
-      const state = shown >= starIndex ? 'full' : (shown >= starIndex - 0.5 ? 'half' : 'empty');
-      starEl.className = `detail-score-star ${starClass(state)}`;
-    });
-  };
-
-  draw(widgetData, false);
-
-  const commit = async (rating) => {
-    if (root.querySelector('[data-disabled="1"]')) return;
-    const previous = { average: widgetData.average, count: widgetData.count, my_rating: widgetData.my_rating };
-    draw({ average: widgetData.average, count: widgetData.count, my_rating: rating }, true);
-
-    try {
-      const res = await api.submitRating(libType, ratingContext, rating);
-      if (!res.success) {
-        alert(res.error || '별점 제출에 실패했습니다.');
-        draw(previous, false);
-        return;
-      }
-      widgetData = res;
-      draw(res, false);
-    } catch (err) {
-      console.error('[Detail] 별점 제출 실패:', err);
-      alert('별점 제출 중 오류가 발생했습니다.');
-      draw(previous, false);
-    }
-  };
-
-  root.addEventListener('click', (event) => {
-    const starEl = event.target.closest('.detail-score-star');
-    if (!starEl || root.querySelector('[data-disabled="1"]')) return;
-    const starIndex = parseInt(starEl.dataset.rating, 10);
-    if (!Number.isFinite(starIndex)) return;
-
-    const halfRating = starIndex - 0.5;
-    draw({ average: widgetData.average, count: widgetData.count, my_rating: halfRating }, false);
-
-    if (pendingTimer) clearTimeout(pendingTimer);
-    pendingTimer = setTimeout(() => {
-      pendingTimer = null;
-      commit(halfRating);
-    }, COMMIT_DELAY_MS);
-  });
-
-  root.addEventListener('pointerover', (event) => {
-    const starEl = event.target.closest?.('.detail-score-star');
-    if (!starEl || root.querySelector('[data-disabled="1"]')) return;
-    const starIndex = parseInt(starEl.dataset.rating, 10);
-    if (!Number.isFinite(starIndex)) return;
-    previewRating = starIndex;
-    paintPreview(previewRating);
-  });
-
-  root.addEventListener('pointerleave', () => {
-    if (root.querySelector('[data-disabled="1"]')) return;
-    previewRating = null;
-    paintPreview(widgetData.my_rating);
-  });
-
-  root.addEventListener('focusin', (event) => {
-    const starEl = event.target.closest?.('.detail-score-star');
-    if (!starEl || root.querySelector('[data-disabled="1"]')) return;
-    const starIndex = parseInt(starEl.dataset.rating, 10);
-    if (!Number.isFinite(starIndex)) return;
-    previewRating = starIndex;
-    paintPreview(previewRating);
-  });
-
-  root.addEventListener('focusout', (event) => {
-    if (event.relatedTarget && root.contains(event.relatedTarget)) return;
-    if (root.querySelector('[data-disabled="1"]')) return;
-    previewRating = null;
-    paintPreview(widgetData.my_rating);
-  });
-
-  root.addEventListener('dblclick', (event) => {
-    const starEl = event.target.closest('.detail-score-star');
-    if (!starEl || root.querySelector('[data-disabled="1"]')) return;
-    const starIndex = parseInt(starEl.dataset.rating, 10);
-    if (!Number.isFinite(starIndex)) return;
-
-    if (pendingTimer) {
-      clearTimeout(pendingTimer);
-      pendingTimer = null;
-    }
-    commit(starIndex);
-  });
 }
 
 // 도서 상세 사이드바 위젯 아이템 1개 렌더링.
@@ -588,17 +759,24 @@ function renderDetailSidebarWidgetItem(item, fallbackLibraryId) {
     return el;
   }
 
-  const link = item && item.link;
-  if (link && link !== '#') {
-    const el = document.createElement('a');
+  const rawLink = item && item.link;
+  if (rawLink && rawLink !== '#') {
+    // 플러그인이 준 링크는 http(s)·같은 사이트 주소일 때만 링크로 만든다. javascript:/data: 등이면 이동하지 않는 카드로 보여 준다.
+    const link = safeLinkUrl(rawLink);
+    const el = document.createElement(link ? 'a' : 'div');
     el.className = 'detail-sidebar-link-card';
-    el.href = link;
-    el.target = '_blank';
-    el.rel = 'noopener noreferrer';
+    if (link) {
+      el.href = link;
+      el.target = '_blank';
+      el.rel = 'noopener noreferrer';
+    }
+    // 표지도 이미지 주소로 쓸 수 있을 때만 쓰고, 쓸 수 없거나 받지 못하면 앱 기본 표지로 바꾼다.
+    const cover = item.cover ? (safeImageUrl(item.cover) || '/static/images/default_cover.jpg') : '';
     el.innerHTML = `
-      ${item.cover ? `<img class="detail-sidebar-link-card-cover" src="${escapeHtml(item.cover)}" alt="">` : ''}
+      ${cover ? `<img class="detail-sidebar-link-card-cover" src="${escapeHtml(cover)}" alt="">` : ''}
       <span class="detail-sidebar-link-card-title">${escapeHtml(item.title || link)}</span>
     `;
+    bindImageFallback(el.querySelector('img'), '/static/images/default_cover.jpg');
     return el;
   }
 
@@ -613,7 +791,7 @@ function renderDetailSidebarWidgetItem(item, fallbackLibraryId) {
     file_format: item.file_format,
     library_id: libraryId,
   }, {
-    actionTitle: '이어읽기',
+    actionTitle: i18n.t('detail.continue_reading'),
     onPrimaryClick: (e) => openBookDetail(e, seriesName || item.title, libraryId, bookId, seriesName || item.title),
     onActionClick: (e) => {
       if (typeof window.resumeSeries === 'function') {
@@ -623,21 +801,14 @@ function renderDetailSidebarWidgetItem(item, fallbackLibraryId) {
   });
 }
 
-// 상세 뷰 → 그리드 뷰/대시보드 복귀
+// 상세 뷰 → 그리드 뷰/대시보드(또는 상세를 열었던 화면) 복귀
 export function goBackToList(triggerBack = true) {
   ++detailRequestSerial;
+  clearPendingDetailCard();
   if (triggerBack && history.state?.view === 'detail' && (history.state.returnState || history.state.hasPreviousDetail)) {
     history.back();
     return;
   }
-  const mainContent = document.querySelector('.library-main-content');
-  const detailView = document.getElementById('book-detail-view');
-  if (mainContent) mainContent.classList.remove('detail-plugin-view');
-  const mediaContainer = mainContent?.closest('.media-library-container');
-  if (mediaContainer) mediaContainer.classList.remove('detail-plugin-view');
-  const mainWrapper = mainContent?.closest('.main-wrapper');
-  if (mainWrapper) mainWrapper.classList.remove('detail-plugin-view');
-  if (detailView) detailView.classList.remove('detail-plugin-view');
   updateCurrentCategoryIndicator(state.currentLibraryId);
 
   const isMobileLayout = window.matchMedia('(max-width: 1200px)').matches;
@@ -650,17 +821,20 @@ export function goBackToList(triggerBack = true) {
 
   console.log(`[Scroll-Debug] RESTORING scroll position to: ${targetScroll}px (Current lib: ${state.currentLibraryId})`);
 
-  if (state.currentLibraryId === 'home') {
-    switchActiveView('dashboard');
+  const returnView = getReturnViewName(state.currentLibraryId);
+  switchActiveView(returnView);
+  if (returnView === 'dashboard') {
     // Initial home requests may have completed while detail was active and
     // deliberately skipped rendering. Returning must resume that work too.
+    // 홈 데이터는 여기서 한 번만 요청한다. 상세를 보는 동안 스캔이 끝나 캐시가 비워진 경우도
+    // 이 호출이 다시 읽는다(loadDashboardData는 쓸 수 있는 캐시가 없으면 새로 요청한다).
     window.loadDashboardData?.();
-  } else {
-    switchActiveView('grid');
   }
 
   // 상세에서 돌아올 때 저장된 스크롤 위치가 있으면 즉시 및 렌더 후 다중 복원
+  const returnSerial = detailRequestSerial;
   const doScroll = (pos) => {
+    if (returnSerial !== detailRequestSerial) return;
     if (avoidDocumentScrollRestore) {
       // 모바일 OS back(popstate) 경로에서는 문서 스크롤을 올리지 않고,
       // 실제 리스트 컨테이너만 복원해 상단 카테고리 UI 이탈을 방지한다.
@@ -692,9 +866,8 @@ export function goBackToList(triggerBack = true) {
   }
 
   // 상세를 보는 동안 스캔이 끝났다면 그사이 무효화된 목록만 지금 다시 불러온다.
-  if (state.currentLibraryId === 'home') {
-    window.loadDashboardData?.();
-  } else if (typeof window.refreshBooksListIfStale === 'function') {
+  // 홈은 위에서 이미 요청했고, 설정·프로필·플러그인 화면에는 다시 불러올 목록이 없다.
+  if (returnView === 'grid' && typeof window.refreshBooksListIfStale === 'function') {
     window.refreshBooksListIfStale();
   }
 
@@ -704,4 +877,14 @@ export function goBackToList(triggerBack = true) {
       history.replaceState({ view: 'list', libraryId: state.currentLibraryId }, '', window.location.pathname + window.location.search);
     } catch (e) {}
   }
+}
+
+// 상세를 닫으면 돌아갈 화면. 설정·프로필·플러그인 화면에서 검색 등으로 상세를 열었다면
+// 목록이 아니라 그 화면으로 돌아간다(그 화면의 내용은 가려져 있었을 뿐 그대로 남아 있다).
+function getReturnViewName(libraryId) {
+  const id = String(libraryId || '');
+  if (id === 'home') return 'dashboard';
+  if (id === 'settings' || id === 'profile' || id === 'plugins') return id;
+  if (id.startsWith('plugin_')) return 'plugin_custom';
+  return 'grid';
 }

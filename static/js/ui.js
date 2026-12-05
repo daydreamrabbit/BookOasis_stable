@@ -1,23 +1,24 @@
 // ui.js – UI 렌더링 및 그리드 함수들
 import { state } from './state.js';
+import { escapeHtml, renderState } from './app_state.js';
 import { genreBadgesHtml } from './book_card_genres.js';
 import { bindShelfDrag } from './shelf_drag.js';
 import { bindSeriesCoverRatio } from './series_cover_ratio.js';
 import { openBookDetail } from './modal.js';
 import { openReader } from './reader_loader.js';
 import { showToast } from './view_manager.js';
-import { buildFallbackCoverUrl, getBookCoverSrc, buildTextCoverDataUri, coverAlignToObjectPosition } from './cover_fallback.js?rev=20260929-cover-url-cache-fix-v1';
+import { buildFallbackCoverUrl, getBookCoverSrc, buildTextCoverDataUri, coverAlignToObjectPosition } from './cover_fallback.js';
 import { stripLeadingBracketTags, stripTrailingBracketSuffix, middleTruncateTitle } from './series_display.js';
 import { coverRatioAttr } from './utils/cover_ratio.js';
 import { initGridPruning, resetGridPruning, notifyCardsAppended, notifyCardsPrepended } from './grid_pruning.js';
 import { clearBookSelection, syncBookSelectionCard } from './book_selection.js';
 import {
   readNextFavoriteStatus, applyFavoriteState, snapshotFavoriteState, restoreFavoriteState,
-  isFavoritePending, setFavoritePending,
+  isFavoritePending, setFavoritePending, favoriteFailureNotice,
 } from './favorite_toggle.js';
-import './scan_activity_status.js?rev=20260928-metadata-activity-v2';
+import './scan_activity_status.js';
 import './library_auto_refresh.js';
-import './account_menu.js?rev=20260921-theme-mobile-v2';
+import './account_menu.js';
 import './category_info_popover.js';
 import './tts_progress_listener.js';
 
@@ -221,6 +222,9 @@ export function createBookCard(item, options = {}) {
 
   const card = document.createElement('div');
   card.className = 'book-card';
+  // Tab으로 카드에 닿고 Enter로 열 수 있게 한다. Enter는 utils/card_keyboard.js가 클릭과 같은 경로로 넘긴다.
+  card.tabIndex = 0;
+  card.setAttribute('role', 'link');
   if (isVideo) card.dataset.role = 'video-course-card';
   // 영상강좌는 항상 16:9 강제, 그 외(일반/성인/오디오북)는 카테고리별 커버 비율 설정을 따른다
   card.dataset.coverRatio = isVideo ? '16-9' : coverRatioAttr(state.currentLibraryAspectRatio);
@@ -249,6 +253,7 @@ export function createBookCard(item, options = {}) {
   const rawSeriesName = String(item.series_name || '').trim();
   const displayTitle = resolveCardDisplayTitle(item, options.showVolumeCount);
   card.dataset.title = displayTitle;
+  card.setAttribute('aria-label', displayTitle);
   card.dataset.markUnreadScope = options.markUnreadScope || 'book';
   // 도서 메뉴에서 "읽지 않은 상태로 변경"/"읽은 상태로 변경" 라벨을 토글하는 데 사용
   card.dataset.hasProgress = hasReadingProgress ? '1' : '0';
@@ -256,6 +261,11 @@ export function createBookCard(item, options = {}) {
   card.dataset.libraryId = item.library_id ?? '';
   if (!item.is_author_group) bindSeriesCoverRatio(card, state.currentLibraryType);
   card.dataset.bookCount = parseInt(item.book_count, 10) || 1;
+  // 서버가 준 같은 시리즈 묶음 전체의 EPUB 권 수(epub_count). 0도 값이다: 도서 메뉴가 'EPUB 원본 메타데이터 갱신'을 숨긴다.
+  // 화면에 보이는 권만 세면 검색·즐겨찾기에서 같은 묶음의 다른 EPUB을 놓치므로 서버 값만 쓴다. 필드가 없거나 정수가
+  // 아니면 넣지 않아, 메뉴가 대표 권 형식과 권 수로 정하는 기존 규칙(book_context_menu.js hasEpubTarget)을 쓴다.
+  const epubCount = Number.isInteger(item.epub_count) && item.epub_count >= 0 ? item.epub_count : undefined;
+  if (epubCount !== undefined) card.dataset.epubCount = String(epubCount);
 
   // 제목 감추기(넷플릭스 스타일)는 일반/성인 도서 카드 전용 기능
   const isBookCard = !isVideo && !isAudiobook;
@@ -325,13 +335,13 @@ export function createBookCard(item, options = {}) {
       ? Number(item.total_tracks)
       : ((item.book_count !== undefined && Number(item.book_count) > 0) ? Number(item.book_count) : 0);
     subTextHtml = episodes > 0
-      ? `<p class="book-card-sub-video"><i class="fa-solid fa-clapperboard"></i> ${episodes}편</p>`
+      ? `<p class="book-card-sub-video"><i class="fa-solid fa-clapperboard" aria-hidden="true"></i> ${escapeHtml(i18n.t('detail.episode_count', { count: episodes }))}</p>`
       : '';
   } else if (isAudiobook) {
     const chapters = (item.total_tracks !== undefined && Number(item.total_tracks) > 0)
       ? Number(item.total_tracks)
       : ((item.book_count !== undefined && Number(item.book_count) > 0) ? Number(item.book_count) : (Number(item.total_pages) || 1));
-    subTextHtml = `<p class="book-card-sub-audio"><i class="fa-solid fa-headphones"></i> ${chapters}</p>`;
+    subTextHtml = `<p class="book-card-sub-audio"><i aria-hidden="true" class="fa-solid fa-headphones"></i> ${chapters}</p>`;
   } else if (item.pages_read > 0 && options.showProgress && (!readingIsComplete || hasUnfinishedSiblings)) {
     subTextHtml = `<p class="book-card-sub-progress">${i18n.t('dashboard.continue_reading', { pages: item.pages_read })}</p>`;
   }
@@ -340,15 +350,16 @@ export function createBookCard(item, options = {}) {
   const isFav = Number(item.is_favorite) === 1;
   const favIconClass = isFav ? 'fa-solid fa-star' : 'fa-regular fa-star';
   const favoriteTargetName = rawSeriesName || displayTitle;
+  const favToggleLabel = escapeHtml(window.i18n?.t('detail.toggle_fav_book') || '즐겨찾기 토글');
   const favBtnHtml = `
-    <button class="btn-card-fav-toggle ${isFav ? 'active' : ''}" title="즐겨찾기 토글" aria-pressed="${isFav ? 'true' : 'false'}" data-role="card-favorite-toggle" data-favorite-name="${favoriteTargetName.replace(/"/g, '&quot;')}" data-book-id="${item.id || ''}" data-next-status="${isFav ? 0 : 1}">
-      <i class="${favIconClass}"></i>
+    <button type="button" class="btn-card-fav-toggle ${isFav ? 'active' : ''}" title="${favToggleLabel}" aria-label="${favToggleLabel}" aria-pressed="${isFav ? 'true' : 'false'}" data-role="card-favorite-toggle" data-favorite-name="${escapeHtml(favoriteTargetName)}" data-book-id="${escapeHtml(item.id || '')}" data-next-status="${isFav ? 0 : 1}">
+      <i class="${favIconClass}" aria-hidden="true"></i>
     </button>
   `;
 
   const lazyPlaceholder = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
   const imgSrc = shouldHideCover ? fallbackCoverSrc : (useLazyLoad ? lazyPlaceholder : coverSrc);
-  const imgDataSrcAttr = (!shouldHideCover && useLazyLoad) ? `data-src="${coverSrc}"` : '';
+  const imgDataSrcAttr = (!shouldHideCover && useLazyLoad) ? `data-src="${escapeHtml(coverSrc)}"` : '';
   // 최초 렌더링 시 화면에 바로 보이는 앞쪽 카드만 브라우저에 "먼저 받아와" 힌트를 준다
   // (appendBooksGrid의 highPriorityCount 참고). 무한 스크롤로 뒤에 붙는 카드는 화면 밖이라 해당 없음.
   const fetchPriorityAttr = options.imagePriority ? ` fetchpriority="${options.imagePriority}"` : '';
@@ -359,8 +370,8 @@ export function createBookCard(item, options = {}) {
   let lockedBadgeHtml = '';
   if (item.metadata_locked === 1 || item.metadata_locked === '1') {
     lockedBadgeHtml = `
-      <div class="book-card-locked-badge" title="메타데이터 잠김 (수동 편집됨)">
-        <i class="fa-solid fa-lock"></i>
+      <div class="book-card-locked-badge" title="${escapeHtml(i18n.t('detail.metadata_locked'))}">
+        <i aria-hidden="true" class="fa-solid fa-lock"></i>
       </div>
     `;
   }
@@ -383,17 +394,21 @@ export function createBookCard(item, options = {}) {
 
   const isSelectableCard = options.allowSelection && !item.is_author_group;
   if (isSelectableCard) card.classList.add('book-card--selectable');
+  const selectLabel = escapeHtml(i18n.t('book_list.card_select'));
   const selectionToggleHtml = isSelectableCard
-    ? `<button type="button" class="book-card-select-toggle" data-role="book-card-select-toggle" aria-pressed="false" aria-label="작품 선택" title="작품 선택"><i class="fa-solid fa-check" aria-hidden="true"></i></button>`
+    ? `<button type="button" class="book-card-select-toggle" data-role="book-card-select-toggle" aria-pressed="false" aria-label="${selectLabel}" title="${selectLabel}"><i class="fa-solid fa-check" aria-hidden="true"></i></button>`
     : '';
+  const resumeLabel = escapeHtml(options.actionTitle || i18n.t('book_list.card_read'));
   const resumeButtonHtml = showResumeAction
-    ? `<button class="btn-resume-series" title="${options.actionTitle || '읽기'}"><i class="fa-solid fa-book-open"></i></button>`
+    ? `<button type="button" class="btn-resume-series" title="${resumeLabel}" aria-label="${resumeLabel}"><i class="fa-solid fa-book-open" aria-hidden="true"></i></button>`
     : '';
 
+  // 제목·별칭·표지 주소는 서버에 저장된 문자열이다. HTML로 해석되지 않도록 이스케이프해서 넣는다.
+  const safeTitle = escapeHtml(displayTitle);
   card.innerHTML = `
     <div class="book-card-cover">
       <div class="book-card-overlay"></div>
-      <img draggable="false" src="${imgSrc}" ${imgDataSrcAttr} alt="${displayTitle}" decoding="async" loading="lazy"${fetchPriorityAttr}${coverObjectPositionStyle}>
+      <img draggable="false" src="${escapeHtml(imgSrc)}" ${imgDataSrcAttr} alt="${safeTitle}" decoding="async" loading="lazy"${fetchPriorityAttr}${coverObjectPositionStyle}>
       ${selectionToggleHtml}
       ${badgeHtml}
       ${favBtnHtml}
@@ -403,7 +418,7 @@ export function createBookCard(item, options = {}) {
       ${resumeButtonHtml}
     </div>
     <div class="book-card-info">
-      <h4 class="book-card-title" title="${displayTitle}">${displayTitle}</h4>
+      <h4 class="book-card-title" title="${safeTitle}">${safeTitle}</h4>
       ${subTextHtml}
       ${options.showGenres ? genreBadgesHtml(item.genre) : ''}
     </div>
@@ -480,7 +495,7 @@ export function createBookCard(item, options = {}) {
 
     if (item.is_author_group) {
       if (typeof window.showAuthorGroupContextMenu === 'function') {
-        window.showAuthorGroupContextMenu(e.clientX, e.clientY, item);
+        window.showAuthorGroupContextMenu(e.clientX, e.clientY, item, e);
       }
       return;
     }
@@ -494,6 +509,7 @@ export function createBookCard(item, options = {}) {
         libraryId: item.library_id ?? null,
         fileFormat: fmt,
         hasProgress: hasReadingProgress,
+        epubCount,
       });
     }
   };
@@ -520,6 +536,7 @@ export function createBookCard(item, options = {}) {
             libraryId: item.library_id ?? null,
             fileFormat: fmt,
             hasProgress: hasReadingProgress,
+            epubCount,
           });
         }
       });
@@ -543,6 +560,13 @@ export function createBookCard(item, options = {}) {
   return card;
 }
 
+// 비어 있을 때의 문구 키. 오디오북·영상 강좌 세션은 줄 제목('최근 들은 오디오북', '신규 추가 강좌')처럼
+// '도서' 대신 오디오북·강좌라고 한다(키 뒤에 _audiobook·_video). 일반·성인은 기본 키 그대로다.
+function emptyKeyForLibraryType(baseKey) {
+  const type = state.currentLibraryType;
+  return type === 'audiobook' || type === 'video' ? `${baseKey}_${type}` : baseKey;
+}
+
 // 최근 읽은 도서 그리드 렌더링
 export function renderHistoryGrid(booksList) {
   const container = document.getElementById('books-list-container');
@@ -551,8 +575,8 @@ export function renderHistoryGrid(booksList) {
   clearBookSelection();
   resetGridPruning();
   if (booksList.length === 0) {
-    const tNoHistory = window.i18n ? window.i18n.t('common.no_history_books') : '최근에 읽은 도서 내역이 없습니다.';
-    container.innerHTML = `<div class="loading-spinner">${tNoHistory}</div>`;
+    // 비어 있음은 오류가 아니므로 role="status"로 알리고, 언어를 바꾸면 문구도 따라 바뀐다.
+    renderState(container, { kind: 'empty', icon: 'fa-clock-rotate-left', titleKey: emptyKeyForLibraryType('common.no_history_books') });
     return;
   }
 
@@ -564,7 +588,7 @@ export function renderHistoryGrid(booksList) {
     const card = createBookCard(item, isSeriesHistory ? {
       showVolumeCount: true,
       markUnreadScope: 'series',
-      actionTitle: '이어읽기',
+      actionTitle: i18n.t('detail.continue_reading'),
       onPrimaryClick: (e) => openBookDetail(e, item.series_name || normalizedTitle, item.library_id, item.representative_book_id, item.series_alias || item.series_name || normalizedTitle),
       onActionClick: (e) => {
         if (typeof window.resumeSeries === 'function') {
@@ -574,7 +598,7 @@ export function renderHistoryGrid(booksList) {
     } : {
       showProgress: true,
       markUnreadScope: 'series',
-      actionTitle: '이어읽기',
+      actionTitle: i18n.t('detail.continue_reading'),
       onPrimaryClick: (e) => openBookDetail(e, item.series_name || normalizedTitle, item.library_id, item.id),
       onActionClick: (e) => {
         if (state.currentLibraryType === 'video') {
@@ -602,7 +626,7 @@ function buildSeriesGridCard(item, priority) {
     showVolumeCount: true,
     allowSelection: !isSpecialCategory && (state.currentLibraryType === 'general' || state.currentLibraryType === 'adult'),
     markUnreadScope: 'series',
-    actionTitle: '이어읽기',
+    actionTitle: i18n.t('detail.continue_reading'),
     imagePriority: priority,
     onPrimaryClick: item.is_author_group
       ? (e) => window.onAuthorGroupCardClick?.(item)
@@ -622,15 +646,16 @@ initGridPruning(buildSeriesGridCard);
 const INITIAL_HIGH_PRIORITY_IMAGE_COUNT = 12;
 
 // 도서 시리즈 목록 렌더링
-export function renderBooksGrid(seriesList, { preserveSelection = false } = {}) {
+// emptyState: 목록이 비었을 때 보여 줄 안내(renderState 옵션). book_list.js가 검색·필터·즐겨찾기·빈 서재 중
+// 맞는 것을 골라 넘긴다(list_empty_state.js). 넘기지 않으면 기본 안내를 보여 준다.
+export function renderBooksGrid(seriesList, { preserveSelection = false, emptyState = null } = {}) {
   const container = document.getElementById('books-list-container');
   if (!container) return;
 
   resetGridPruning();
   if (!preserveSelection) clearBookSelection();
   if (seriesList.length === 0) {
-    const tNoBooks = window.i18n ? window.i18n.t('common.no_library_books') : '보관함에 등록된 도서가 없습니다.';
-    container.innerHTML = `<div class="loading-spinner">${tNoBooks}</div>`;
+    renderState(container, emptyState || { kind: 'empty', titleKey: 'common.no_library_books' });
     return;
   }
 
@@ -670,8 +695,8 @@ export function renderDashboardHistory(booksList) {
 
   clearBookSelection();
   if (booksList.length === 0) {
-    const tNoHistory = window.i18n ? window.i18n.t('common.no_history_books') : '최근에 읽은 도서 내역이 없습니다.';
-    container.innerHTML = `<div class="loading-spinner loading-spinner--compact">${tNoHistory}</div>`;
+    // 비어 있음은 오류가 아니므로 role="status"로 알리고, 언어를 바꾸면 문구도 따라 바뀐다.
+    renderState(container, { kind: 'empty', compact: true, icon: 'fa-clock-rotate-left', titleKey: emptyKeyForLibraryType('common.no_history_books') });
     return;
   }
 
@@ -690,7 +715,7 @@ export function renderDashboardHistory(booksList) {
       showProgress: true,
       markUnreadScope: 'series',
       lazyLoad: false,
-      actionTitle: '이어읽기',
+      actionTitle: i18n.t('detail.continue_reading'),
       onPrimaryClick: (e) => {
         console.log('[Dashboard-ReadingHistory] Card Primary Clicked (Opening Detail):', { targetSeriesName, targetLibraryId, targetBookId });
         if (typeof window.openBookDetail === 'function') {
@@ -722,7 +747,7 @@ export function renderDashboardRecentlyAdded(booksList) {
   bindShelfDrag(container);
 
   if (booksList.length === 0) {
-    container.innerHTML = '<div class="loading-spinner loading-spinner--compact">최근에 추가된 도서가 없습니다.</div>';
+    renderState(container, { kind: 'empty', compact: true, titleKey: emptyKeyForLibraryType('dashboard.no_latest_books') });
     return;
   }
 
@@ -734,7 +759,7 @@ export function renderDashboardRecentlyAdded(booksList) {
       isNew: true,
       showGenres: true,
       lazyLoad: false,
-      actionTitle: '바로읽기',
+      actionTitle: i18n.t('book_list.card_read_now'),
       onPrimaryClick: (e) => openBookDetail(e, item.series_name || normalizedTitle, item.library_id, item.id),
       onActionClick: (e) => {
         if (state.currentLibraryType === 'video') {
@@ -787,7 +812,7 @@ window.toggleCardFavoriteEvent = async (event, name, bookId, nextStatus, authorK
       res = await window.toggleSeriesFavoriteAction(name, requestedStatus);
     }
   } catch (error) {
-    // 네트워크 오류나 JSON이 아닌 응답이면 API 래퍼가 예외를 던진다 - 실패로 처리해 화면을 되돌린다.
+    // API 래퍼는 연결 실패·HTTP 실패를 {success: false}로 돌려준다. 그 밖의 예외도 실패로 처리해 화면을 되돌린다.
     console.error('[Favorite-Action] 즐겨찾기 요청 실패:', error);
     res = { success: false };
   }
@@ -795,8 +820,7 @@ window.toggleCardFavoriteEvent = async (event, name, bookId, nextStatus, authorK
   console.log(`[Favorite-Action] 토글 API 응답 결과:`, res);
 
   if (res && res.success) {
-    const statusText = requestedStatus === 1 ? '등록' : '해제';
-    showToast(`"${name}" 즐겨찾기가 ${statusText}되었습니다.`, 'success');
+    showToast(i18n.t(requestedStatus === 1 ? 'book_list.card_fav_added' : 'book_list.card_fav_removed', { name }), 'success');
 
     if (state.currentLibraryId === 'home') {
       if (typeof window.loadDashboardData === 'function') window.loadDashboardData({ force: true });
@@ -806,8 +830,9 @@ window.toggleCardFavoriteEvent = async (event, name, bookId, nextStatus, authorK
       if (typeof window.loadBooksList === 'function') window.loadBooksList(false);
     }
   } else {
-    // 실패 시 UI 복원
+    // 실패 시 별을 원래 상태로 되돌리고(초점은 별에 그대로 둔다), 서버가 번역해 보낸 이유와 문의 번호를 알린다.
     if (btn && snapshot) restoreFavoriteState(btn, snapshot);
-    showToast('즐겨찾기 업데이트에 실패했습니다.', 'error');
+    const notice = favoriteFailureNotice(res);
+    showToast(notice.message, 'error', { reference: notice.reference });
   }
 };

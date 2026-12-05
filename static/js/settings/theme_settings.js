@@ -1,9 +1,9 @@
 // theme_settings.js - 대시보드 테마(내장 8개 + 커스텀 YAML) 및 독서 통계 위젯 표시 설정
 import * as api from '../api.js';
+import { failureText } from './system_actions.js';
 
 export function changeDashboardTheme(themeName) {
   if (!themeName) themeName = 'purple';
-  localStorage.setItem('app_dashboard_theme', themeName);
   document.documentElement.setAttribute('data-app-theme', themeName);
 }
 
@@ -27,7 +27,7 @@ export async function populateCustomThemeOptions() {
     });
     customThemesLoaded = true;
     // 옵션이 이제서야 추가됐으므로, 이미 선택돼 있어야 할 커스텀 테마가 있다면 반영
-    const savedTheme = localStorage.getItem('app_dashboard_theme') || 'purple';
+    const savedTheme = document.documentElement.dataset.appTheme || 'purple';
     if (themeSelect.querySelector(`option[value="${CSS.escape(savedTheme)}"]`)) {
       themeSelect.value = savedTheme;
     }
@@ -40,14 +40,15 @@ export async function rescanCustomThemesUi() {
   const resultEl = document.getElementById('custom-theme-rescan-result');
   try {
     const data = await api.rescanCustomThemes();
-    if (!data || !data.success) throw new Error((data && data.error) || '알 수 없는 오류');
+    if (!data || !data.success) throw Object.assign(new Error(data?.error || ''), { data });
     customThemesLoaded = false;
     await populateCustomThemeOptions();
     if (resultEl) {
       const rejected = Array.isArray(data.rejected) ? data.rejected : [];
-      let msg = `로드됨: ${data.loaded_count}개`;
+      let msg = i18n.t('settings.themes_rescan_result', { loaded: data.loaded_count });
       if (rejected.length > 0) {
-        msg += ` / 거부됨: ${rejected.length}개 (${rejected.map((r) => `${r.file}: ${r.reason}`).join(', ')})`;
+        const list = rejected.map((r) => `${r.file}: ${r.reason}`).join(', ');
+        msg += ` / ${i18n.t('settings.themes_rescan_rejected', { count: rejected.length, list })}`;
       }
       resultEl.textContent = msg;
       resultEl.style.color = rejected.length > 0 ? '#f87171' : 'var(--app-text-muted)';
@@ -55,7 +56,7 @@ export async function rescanCustomThemesUi() {
   } catch (e) {
     console.error('[Settings] 커스텀 테마 재스캔 실패:', e);
     if (resultEl) {
-      resultEl.textContent = `재스캔 실패: ${e.message || e}`;
+      resultEl.textContent = i18n.t('settings.themes_rescan_failed', { error: failureText(e) });
       resultEl.style.color = '#f87171';
     }
   }
@@ -63,7 +64,7 @@ export async function rescanCustomThemesUi() {
 
 export function toggleDashboardInsightsSetting(enabled) {
   const isShow = !!enabled;
-  localStorage.setItem('show_dashboard_insights', isShow ? '1' : '0');
+  document.documentElement.dataset.showDashboardInsights = isShow ? '1' : '0';
 
   const container = document.querySelector('.dashboard-insights-container');
   const slot = document.querySelector('[data-widget-id="core.reading_insights"]');

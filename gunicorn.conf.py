@@ -9,8 +9,8 @@ import os
 import sys
 import threading
 
-# entrypoint.sh allows 10s after signalling the web server; Dockerfile gives
-# Gunicorn 15s graceful shutdown. Reserve at least 2s of the shorter window.
+# The container supervisor allows 20s after signalling the web server.
+# Gunicorn has its own 15s graceful timeout in the shipped command.
 WORKER_EXIT_CLEANUP_TIMEOUT = 8
 
 
@@ -30,7 +30,7 @@ def worker_exit(server, worker):
     watchdog.daemon = True
     watchdog.start()
     try:
-        # Core registers progress flush -> scanner/scheduler stop -> pool close.
+        # Core stops new scheduler dispatch, then flushes progress and closes its resources.
         # Use the registered hooks rather than importing core a second time.
         atexit._run_exitfuncs()
     except Exception as error:

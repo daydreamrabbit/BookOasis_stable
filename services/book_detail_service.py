@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 import os
+import posixpath
 from decimal import Decimal, InvalidOperation
 # pyrefly: ignore [missing-import]
 from repositories.audiobook_repository import AudiobookRepository
 from repositories.video_repository import VideoRepository
 from repositories.book_repository import BookRepository
+from repositories.media_detail_access import visible_media_detail
+from utils.drive_helper import path_for_display
 from utils.sort_helper import natural_sort_key
 from utils.cover_helper import get_cover_image_with_t, resolve_series_cover, invalidate_series_cover_cache
 from utils.redis_helper import redis_delete_pattern
@@ -19,11 +22,11 @@ def _series_book_display_title(book):
         return title
 
     title = book['title']
-    file_path = book.get('file_path') or ''
+    file_path = path_for_display(book.get('file_path') or '').replace('\\', '/')
     if (book.get('file_format') or '').lower() == 'imgdir' and file_path:
-        return os.path.basename(os.path.dirname(file_path)) or title
+        return posixpath.basename(posixpath.dirname(file_path)) or title
     if file_path:
-        return os.path.splitext(os.path.basename(file_path))[0]
+        return posixpath.splitext(posixpath.basename(file_path))[0]
     return title
 
 
@@ -68,25 +71,44 @@ def _music_year_and_genres(audiobook_row, lookup):
             genres = [g.strip() for g in str(lookup['genres']).split(',') if g.strip()]
     return (year if year.isdigit() else ''), ', '.join(genres)
 
+
+def save_book_detail_fields(db_type, series_name, fields, *, cover, library_id, anchor):
+    from services.book_cover_uploads import write_book_metadata
+
+    library_id = write_book_metadata(
+        db_type, series_name, fields, cover=cover, library_id=library_id, anchor=anchor,
+    )
+    if db_type in ('general', 'adult'):
+        from services.series_service import SeriesService
+
+        SeriesService.invalidate_all_books_cache(db_type)
+    invalidate_series_cover_cache(db_type=db_type, lib_id=library_id, series_name=series_name)
+    invalidate_series_cover_cache(db_type=db_type)
+    try:
+        redis_delete_pattern(f"cache:history*:{db_type}:*")
+        redis_delete_pattern(f"cache:recent_added*:{db_type}:*")
+    except Exception as error:
+        print(f"[BookDetailService WARNING] 레디스 캐시 소거 실패: {error}")
+
+
 class BookDetailService:
     @staticmethod
     def get_media_detail(db_type, series_name, library_id='all', user_id=1, role=None, restrict_same_directory=True, representative_book_id=None, content_rating_max=None):
+        result = BookDetailService.get_media_detail_result(
+            db_type, series_name, library_id, user_id, role, restrict_same_directory,
+            representative_book_id, content_rating_max)
+        return result['meta'], result['books']
+
+    @staticmethod
+    def get_media_detail_result(db_type, series_name, library_id='all', user_id=1, role=None,
+                              restrict_same_directory=True, representative_book_id=None, content_rating_max=None, opds_account=None):
+        """Return the existing detail fields and the book-series availability code, when known."""
         if db_type == 'audiobook':
-            audiobook_row = None
-            if representative_book_id:
-                try:
-                    audiobook_row = AudiobookRepository.get_audiobook_by_id(int(representative_book_id))
-                except Exception:
-                    pass
-            
-            if not audiobook_row and series_name:
-                audiobook_row = AudiobookRepository.get_audiobook_by_series_or_folder_name(series_name)
+            audiobook_row = visible_media_detail(db_type, user_id, library_id, series_name, representative_book_id)
 
             if not audiobook_row:
-                audiobook_row = AudiobookRepository.get_first_audiobook()
-
-            if not audiobook_row:
-                return {'series_name': series_name, 'author': '-', 'publisher': '-', 'summary': '등록된 오디오북이 없습니다.', 'cover_image': ''}, []
+                return {'meta': {'series_name': series_name, 'author': '-', 'publisher': '-',
+                                 'summary': '등록된 오디오북이 없습니다.', 'cover_image': ''}, 'books': []}
 
             aid = audiobook_row['id']
             from services.category_service import CategoryService
@@ -191,21 +213,14 @@ class BookDetailService:
                     'is_favorite': meta['is_favorite'],
                 })
 
-            return meta, books_list
+            return {'meta': meta, 'books': books_list}
 
         if db_type == 'video':
-            video_row = None
-            if representative_book_id:
-                try:
-                    video_row = VideoRepository.get_video_by_id(int(representative_book_id))
-                except Exception:
-                    pass
-
-            if not video_row and series_name:
-                video_row = VideoRepository.get_video_by_title_or_folder_name(series_name)
+            video_row = visible_media_detail(db_type, user_id, library_id, series_name, representative_book_id)
 
             if not video_row:
-                return {'series_name': series_name, 'author': '-', 'publisher': '-', 'summary': '등록된 영상 강좌가 없습니다.', 'cover_image': ''}, []
+                return {'meta': {'series_name': series_name, 'author': '-', 'publisher': '-',
+                                 'summary': '등록된 영상 강좌가 없습니다.', 'cover_image': ''}, 'books': []}
 
             vid = video_row['id']
 
@@ -284,7 +299,7 @@ class BookDetailService:
                     'has_subtitle': 1 if ep['subtitle_path'] else 0,
                 })
 
-            return meta, books_list
+            return {'meta': meta, 'books': books_list}
 
         # 권한 제어 절 정보 결정
         perm_clause, perm_params = build_library_permission_clause(user_id, role, alias='books')
@@ -299,10 +314,12 @@ class BookDetailService:
             return os.path.dirname(path)
 
         anchor_dir = None
+        requested = bool(series_name)
 
         if representative_book_id:
             try:
                 rep_id_int = int(representative_book_id)
+                requested = requested or rep_id_int > 0
                 rep_row = BookRepository.get_representative_book_info(db_type, rep_id_int, perm_clause, perm_params)
                 if rep_row:
                     series_name = rep_row['series_name'] or series_name
@@ -314,6 +331,16 @@ class BookDetailService:
         if series_name:
             series_name = BookRepository.resolve_series_name_by_alias(db_type, series_name, perm_clause, perm_params)
 
+        if opds_account is not None:
+            from repositories.opds_visibility import visible_series_book_ids
+            allowed = visible_series_book_ids(db_type, opds_account, library_id, series_name)
+            if not allowed:
+                return {'meta': {}, 'books': [], 'error_code': 'series_not_found'}
+            # Only integer primary keys returned by this account's scoped SQL reach these clauses.
+            ids = ','.join(str(int(book_id)) for book_id in allowed)
+            perm_clause += f' AND books.id IN ({ids})'
+            perm_clause_b += f' AND b.id IN ({ids})'
+
         if not library_id or library_id in ('all', 'history', 'favorite', 'home'):
             resolved_lib_id = BookRepository.resolve_series_library_id(db_type, series_name, perm_clause, perm_params)
             if resolved_lib_id:
@@ -321,26 +348,44 @@ class BookDetailService:
 
         use_lib_filter = library_id and library_id not in ('all', 'history', 'favorite', 'home')
 
-        # 1. 시리즈 메타 정보 조회
-        meta_row = BookRepository.get_series_meta(db_type, series_name, library_id, perm_clause, perm_params)
+        def in_folder(rows, folder):
+            if not folder:
+                return rows
+            return [row for row in rows if _comparison_dir(row['file_path'], row['file_format']) == folder]
 
-        # 2. 책 목록 조회
+        # A moved representative still has the existing empty-detail response.
+        # A known folder must pass the rating check for that edition.
         books_rows = BookRepository.get_books_by_series_detail(db_type, series_name, library_id, user_id, perm_clause_b, perm_params)
-        if db_type in ('general', 'adult') and content_rating_max is not None:
-            from services.content_rating_service import ContentRatingService
+        series_exists = bool(books_rows)
+        if restrict_same_directory and anchor_dir:
+            books_rows = in_folder(books_rows, anchor_dir)
+        if db_type in ('general', 'adult') and content_rating_max is not None and books_rows:
             try:
                 max_level = max(0, min(20, int(content_rating_max)))
             except (TypeError, ValueError):
                 max_level = 18
             from services.series_service import _filter_rows_by_content_rating
-            had_books = bool(books_rows)
             books_rows = _filter_rows_by_content_rating(db_type, books_rows, max_level)
-            if had_books and not books_rows:
-                return {}, []
+            if not books_rows:
+                result = {'meta': {}, 'books': []}
+                if requested:
+                    result['error_code'] = 'series_not_found'
+                return result
 
-        # 실제 covers 폴더 내 시리즈 이미지 갱신 타임스탬프 쿼리
-        latest_updated = BookRepository.get_series_latest_updated(db_type, series_name, perm_clause, perm_params)
+        # Default to the first visible directory when the caller did not select one.
+        if restrict_same_directory and not anchor_dir and books_rows:
+            first = books_rows[0]
+            books_rows = in_folder(books_rows, _comparison_dir(first['file_path'], first['file_format']))
 
+        book_ids = {row['id'] for row in books_rows}
+        meta_row = BookRepository.get_series_meta(
+            db_type, series_name, library_id, perm_clause, perm_params, book_ids=book_ids,
+        ) if book_ids else None
+        latest_updated = max(
+            (row['cover_updated_at'] for row in books_rows if row.get('cover_updated_at')),
+            key=str,
+            default=None,
+        )
         covers_dir = get_covers_dir()
 
         # library_id 정보 결정
@@ -355,6 +400,7 @@ class BookDetailService:
 
         # 대표 커버는 권 번호가 1인 책을 우선하고, 없으면 가장 앞선 권의 표지를 사용한다.
         cover_row = select_series_cover_row(books_rows)
+        artwork_anchor_id = cover_row['id'] if cover_row else (books_rows[0]['id'] if books_rows else None)
 
         # 대표 커버 이미지 매핑 및 실존 여부 확인 (Fallback 적용)
         final_cover = resolve_series_cover(
@@ -364,7 +410,8 @@ class BookDetailService:
             covers_dir=covers_dir,
             conn=None,
             candidates_rows=books_rows,
-        )
+            db_type=db_type,
+        ) if books_rows else None
 
         # 배너는 표지처럼 대체 후보를 뒤지지 않는다(공유 드라이브 도서관리 담당자 합의 범위 -
         # 필수 아님) - 시리즈 내 아무 권이나 배너가 있으면 그걸 대표 배너로 사용
@@ -396,8 +443,10 @@ class BookDetailService:
             'locations': _val(meta_row, 'locations',  ''),
             'characters': _val(meta_row, 'characters', ''),
             'metadata_locked': meta_row.get('metadata_locked', 0) if meta_row else (1 if any(b.get('metadata_locked', 0) == 1 for b in books_rows) else 0),
-            'cover_image': get_cover_image_with_t(final_cover, latest_updated),
-            'banner_image': get_cover_image_with_t(final_banner, banner_updated) if final_banner else ''
+            'cover_image': get_cover_image_with_t(final_cover, latest_updated, kind=db_type,
+                book_id=artwork_anchor_id),
+            'banner_image': get_cover_image_with_t(final_banner, banner_updated, kind=db_type,
+                book_id=banner_row['id'], role='banner') if banner_row else ''
         }
 
         # 그리드 카드 대신 상세화면 헤더에서만 "메타데이터 미연결"을 표시하기로 했으므로
@@ -443,7 +492,7 @@ class BookDetailService:
                 'file_format' : b['file_format'],
                 'total_pages' : total_pages,
                 'has_offsets' : has_offsets_val,
-                'cover_image' : get_cover_image_with_t(b['cover_image'], b['cover_updated_at']),
+                'cover_image' : get_cover_image_with_t(b['cover_image'], b['cover_updated_at'], kind=db_type, book_id=b['id']),
                 'file_path'   : b['file_path'] or '',
                 'pages_read'  : b['pages_read']  or 0,
                 'is_completed': b['is_completed'] or 0,
@@ -455,111 +504,75 @@ class BookDetailService:
                 'document_number': '' if b.get('document_number') is None else str(b.get('document_number')),
             })
         
-        # 부모 디렉토리 기반 단행본 격리 필터
-        if restrict_same_directory and books_list:
-            target_dir = anchor_dir
-            if not target_dir:
-                target_dir = _comparison_dir(books_list[0]['file_path'], books_list[0]['file_format'])
-            if target_dir:
-                books_list = [
-                    bk for bk in books_list
-                    if bk['file_path'] and _comparison_dir(bk['file_path'], bk['file_format']) == target_dir
-                ]
-                
         from services.series_coverage import coverage, resolve_status_label
-        visible_ids = {row['id'] for row in books_list}
-        visible_rows = [row for row in books_rows if row['id'] in visible_ids]
-        meta.update(coverage(visible_rows, meta.get('publication_status')))
+        meta.update(coverage(books_rows, meta.get('publication_status')))
         meta['publication_status_label'] = resolve_status_label(
-            visible_rows, meta.get('publication_status'), book_count=len(visible_rows))
+            books_rows, meta.get('publication_status'), book_count=len(books_rows))
         books_list.sort(key=_series_book_sort_key)
-        return meta, books_list
+        result = {'meta': meta, 'books': books_list}
+        if requested and not series_exists:
+            result['error_code'] = 'series_not_found'
+        return result
 
     @staticmethod
-    def update_media_detail(db_type, series_name, author, isbn, publisher, summary, link, genre='', tags='', cover_file=None, series_alias=None, books_lv=None, publication_status=None, audiobook_id=None):
+    def update_media_detail(db_type, series_name, author, isbn, publisher, summary, link, genre='', tags='', cover_file=None, series_alias=None, books_lv=None, publication_status=None, audiobook_id=None,
+                            library_id=None, representative_book_id=None):
         import hashlib
+        from utils.i18n import _t
 
         if db_type == 'audiobook':
             dest_path = None
-            try:
-                previous_poster = None
-                if audiobook_id:
-                    previous_poster = (AudiobookRepository.get_audiobook_by_id(int(audiobook_id)) or {}).get('poster')
-                if cover_file:
-                    # poster는 커버 캐시(/api/media/audiobooks/<id>/cover)가 읽는 로컬 경로여야 한다.
-                    # 캐시·ETag가 경로 기준이라 올릴 때마다 내용 해시로 새 파일명을 쓴다.
-                    data = cover_file.read()
-                    target_covers_dir = os.path.join(get_covers_dir(), 'audiobook')
-                    os.makedirs(target_covers_dir, exist_ok=True)
-                    owner = f"id{int(audiobook_id)}" if audiobook_id else hashlib.md5(series_name.encode('utf-8')).hexdigest()[:12]
-                    dest_path = os.path.join(target_covers_dir, f"audiobook_{owner}_{hashlib.sha1(data).hexdigest()[:12]}.jpg")
-                    with open(dest_path, 'wb') as f:
-                        f.write(data)
-
-                AudiobookRepository.update_media_detail(series_name, author, isbn, publisher, summary,
-                                                        poster=dest_path, audiobook_id=audiobook_id)
-                # 예전에 올린 수동 표지 파일 정리 (폴더 이미지 등 라이브러리 쪽 파일은 건드리지 않는다)
-                if dest_path and previous_poster and os.path.normpath(previous_poster) != os.path.normpath(dest_path) \
-                        and os.path.dirname(os.path.normpath(previous_poster)) == os.path.normpath(target_covers_dir):
-                    try:
-                        os.remove(previous_poster)
-                    except OSError:
-                        pass
-
-                # In-Memory 및 Redis 캐시 파기
-                invalidate_series_cover_cache(db_type='audiobook', lib_id=None, series_name=series_name)
-                try:
-                    redis_delete_pattern("cache:history*:audiobook:*")
-                    redis_delete_pattern("cache:recent_added*:audiobook:*")
-                except Exception as cache_err:
-                    print(f"[BookDetailService WARNING] 오디오북 레디스 캐시 소거 실패: {cache_err}")
-
-                return True, f'"{series_name}" 메타정보가 성공적으로 수정되었습니다.'
-            except Exception as e:
-                print(f"[BookDetailService] 오디오북 메타정보 수정 에러: {e}")
-                if dest_path:  # DB에 반영되지 않은 표지 파일을 남기지 않는다
-                    try:
-                        os.remove(dest_path)
-                    except OSError:
-                        pass
-                return False, f'DB 업데이트 오류: {str(e)}'
-        
-        # 1. 해당 시리즈에 속한 도서의 library_id와 대표 book 레코드 1개 조회
-        from repositories.book_repository import BookRepository
-        library_id = BookRepository.resolve_series_library_id(db_type, series_name, '', [])
-        if library_id is None:
-            return False, '해당 시리즈에 속한 도서를 찾을 수 없습니다.'
-        
-        try:
-            cover_image_url = None
-            # 2. 커버 이미지 파일 업로드 처리
+            previous_poster = None
+            if audiobook_id:
+                previous_poster = (AudiobookRepository.get_audiobook_by_id(int(audiobook_id)) or {}).get('poster')
             if cover_file:
-                covers_dir = get_covers_dir()
-                
-                target_covers_dir = os.path.join(covers_dir, str(library_id))
+                # poster는 커버 캐시(/api/media/audiobooks/<id>/cover)가 읽는 로컬 경로여야 한다.
+                # 캐시·ETag가 경로 기준이라 올릴 때마다 내용 해시로 새 파일명을 쓴다.
+                data = cover_file.read()
+                target_covers_dir = os.path.join(get_covers_dir(), 'audiobook')
                 os.makedirs(target_covers_dir, exist_ok=True)
-                
-                series_hash = hashlib.md5(series_name.encode('utf-8')).hexdigest()
-                cover_filename = f"series_{series_hash}.jpg"
-                dest_path = os.path.join(target_covers_dir, cover_filename)
-                
-                cover_file.save(dest_path)
-                cover_image_url = f"/api/media/covers/{library_id}/{cover_filename}"
-                print(f"[BookDetailService] 시리즈 대표 표지 수동 업로드 완료: {dest_path} -> {cover_image_url}")
-            
-            # 3. 시리즈 메타 정보 일괄 업데이트
-            BookRepository.update_media_detail(db_type, series_name, author, isbn, publisher, summary, link, genre, tags, series_alias=series_alias, cover_image_url=cover_image_url, books_lv=books_lv, publication_status=publication_status)
-            
-            # 4. In-Memory 표지 캐시 및 Redis 캐시 무효화
-            invalidate_series_cover_cache(db_type=db_type, lib_id=library_id, series_name=series_name)
-            invalidate_series_cover_cache(db_type=db_type)
-            try:
-                redis_delete_pattern(f"cache:history*:{db_type}:*")
-                redis_delete_pattern(f"cache:recent_added*:{db_type}:*")
-            except Exception as cache_err:
-                print(f"[BookDetailService WARNING] 레디스 캐시 소거 실패: {cache_err}")
+                owner = f"id{int(audiobook_id)}" if audiobook_id else hashlib.md5(series_name.encode('utf-8')).hexdigest()[:12]
+                dest_path = os.path.join(target_covers_dir, f"audiobook_{owner}_{hashlib.sha1(data).hexdigest()[:12]}.jpg")
+                if not os.path.isfile(dest_path):
+                    from tempfile import NamedTemporaryFile
+                    pending = NamedTemporaryFile(dir=target_covers_dir, delete=False)
+                    try:
+                        with pending:
+                            pending.write(data)
+                        os.replace(pending.name, dest_path)
+                    finally:
+                        if os.path.exists(pending.name):
+                            os.unlink(pending.name)
 
-            return True, f'"{series_name}" 메타정보가 성공적으로 수정되었습니다.'
-        except Exception as e:
-            print(f"[BookDetailService] 메타정보 수정 에러: {e}")
-            return False, f'DB 업데이트 오류: {str(e)}'
+            AudiobookRepository.update_media_detail(series_name, author, isbn, publisher, summary,
+                                                    poster=dest_path, audiobook_id=audiobook_id)
+            # 예전에 올린 수동 표지 파일 정리 (폴더 이미지 등 라이브러리 쪽 파일은 건드리지 않는다)
+            if dest_path and previous_poster and os.path.normpath(previous_poster) != os.path.normpath(dest_path) \
+                    and os.path.dirname(os.path.normpath(previous_poster)) == os.path.normpath(target_covers_dir):
+                try:
+                    os.remove(previous_poster)
+                except OSError:
+                    pass
+
+            # In-Memory 및 Redis 캐시 파기
+            try:
+                invalidate_series_cover_cache(db_type='audiobook', lib_id=None, series_name=series_name)
+                redis_delete_pattern("cache:history*:audiobook:*")
+                redis_delete_pattern("cache:recent_added*:audiobook:*")
+            except Exception as cache_err:
+                print(f"[BookDetailService WARNING] 오디오북 레디스 캐시 소거 실패: {cache_err}")
+
+            return True, _t('api.msg_book_metadata_saved', series=series_name)
+
+        from services.book_cover_uploads import MetadataValidationError
+        try:
+            save_book_detail_fields(
+                db_type, series_name, dict(author=author, isbn=isbn, publisher=publisher, summary=summary,
+                                           link=link, genre=genre, tags=tags, books_lv=books_lv,
+                                           series_alias=series_alias, publication_status=publication_status),
+                cover=cover_file, library_id=library_id, anchor=representative_book_id,
+            )
+
+            return True, _t('api.msg_book_metadata_saved', series=series_name)
+        except MetadataValidationError as error:
+            return False, str(error)

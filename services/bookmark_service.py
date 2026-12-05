@@ -1,4 +1,5 @@
 from repositories.bookmark_repository import BookmarkRepository
+from utils.reader_note_errors import ReaderNoteInputError, reader_position
 
 VALID_FORMATS = ('epub', 'txt', 'pdf', 'zip', 'cbz', 'imgdir')
 MAX_LABEL_LEN = 200
@@ -8,18 +9,13 @@ class BookmarkService:
     def create_bookmark(db_type, book_id, user_id, format, chapter_idx, percent=0, label=None):
         format = str(format or '').strip().lower()
         if format not in VALID_FORMATS:
-            raise ValueError("지원하지 않는 형식입니다.")
+            raise ReaderNoteInputError('bookmark_format_invalid')
 
-        try:
-            chapter_idx = int(chapter_idx)
-        except (TypeError, ValueError):
-            raise ValueError("잘못된 위치 정보입니다.")
-        if chapter_idx < 0:
-            raise ValueError("잘못된 위치 정보입니다.")
+        chapter_idx = reader_position(chapter_idx, 'bookmark_position_invalid')
 
         try:
             percent = int(percent)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             percent = 0
         percent = max(0, min(100, percent))
 

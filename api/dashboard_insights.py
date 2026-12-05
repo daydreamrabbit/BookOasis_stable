@@ -1,70 +1,71 @@
-from api.helpers.route_helpers import error_response
 # -*- coding: utf-8 -*-
-from flask import Blueprint, jsonify, request, session
-import datetime
 from collections import Counter
-from services.reading_history_service import ReadingHistoryService
-from repositories.settings_repository import SettingsRepository
+import datetime
+
+from flask import Blueprint, jsonify, request, session
+
+from api.auth import check_adult_permission, login_required
 from repositories.reading_progress_repository import ReadingProgressRepository
+from repositories.settings_repository import SettingsRepository
+from services.home_welcome_service import InvalidActivityYear, get_reading_activity, get_today_reading
+from services.reading_history_service import ReadingHistoryService
+from utils.http_errors import failure_response, request_rejection
+from utils.media_types import MEDIA_DB_TYPES
 
 dashboard_insights_bp = Blueprint('dashboard_insights_api', __name__)
 
+
+@dashboard_insights_bp.after_request
+def dashboard_personal_response(response):
+    response.cache_control.private = True
+    response.cache_control.no_store = True
+    response.vary.add('Cookie')
+    return response
+
+
 @dashboard_insights_bp.route('/api/dashboard/activity', methods=['GET'])
+@login_required
 def get_reading_activity_api():
-    user_id = session.get('user_id')
-    if not user_id:
-        return jsonify({'success': False, 'error': '로그인이 필요합니다.'}), 401
     db_type = request.args.get('library_type', 'general')
-    if db_type not in ('general', 'adult', 'audiobook', 'video'):
-        return jsonify({'success': False, 'error': '지원하지 않는 라이브러리입니다.'}), 400
-    if db_type == 'adult':
-        from api.auth import check_adult_permission
-        if not check_adult_permission('adult'):
-            return jsonify({'success': False, 'error': '접근 권한이 없습니다.'}), 403
+    if db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'dashboard_library_invalid', 'api.err_edition_context')
+    if db_type == 'adult' and not check_adult_permission(db_type):
+        return request_rejection(403, 'dashboard_library_forbidden', 'api.err_no_adult_access')
     try:
-        from services.home_welcome_service import get_reading_activity
-        year = request.args.get('year')
-        return jsonify({'success': True, 'activity': get_reading_activity(db_type, user_id, year)})
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+        activity = get_reading_activity(db_type, session['user_id'], request.args.get('year'))
+        return jsonify(success=True, activity=activity)
+    except InvalidActivityYear:
+        return request_rejection(400, 'reading_activity_invalid_year', 'dashboard.activity_invalid_year')
     except Exception as error:
-        print(f'[Activity] Reading history query failed: {error}')
-        return jsonify({'success': False, 'error': '활동 기록을 불러오지 못했습니다.'}), 500
+        return failure_response(error, 500, 'reading_activity_failed', 'dashboard.activity_load_fail')
+
 
 @dashboard_insights_bp.route('/api/dashboard/today', methods=['GET'])
+@login_required
 def get_today_reading_api():
-    user_id = session.get('user_id')
-    if not user_id:
-        return jsonify({'success': False, 'error': '로그인이 필요합니다.'}), 401
     db_type = request.args.get('library_type', 'general')
-    if db_type not in ('general', 'adult', 'audiobook', 'video'):
-        return jsonify({'success': False, 'error': '지원하지 않는 라이브러리입니다.'}), 400
-    if db_type == 'adult':
-        from api.auth import check_adult_permission
-        if not check_adult_permission('adult'):
-            return jsonify({'success': False, 'error': '접근 권한이 없습니다.'}), 403
+    if db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'dashboard_library_invalid', 'api.err_edition_context')
+    if db_type == 'adult' and not check_adult_permission(db_type):
+        return request_rejection(403, 'dashboard_library_forbidden', 'api.err_no_adult_access')
     try:
-        from services.home_welcome_service import get_today_reading
-        return jsonify({'success': True, 'today': get_today_reading(db_type, user_id)})
+        return jsonify(success=True, today=get_today_reading(db_type, session['user_id']))
     except Exception as error:
-        print(f'[Welcome] Today reading query failed: {error}')
-        return jsonify({'success': False, 'error': '독서 기록을 불러오지 못했습니다.'}), 500
+        return failure_response(error, 500, 'today_reading_failed', 'api.err_dashboard_reading_failed')
+
 
 @dashboard_insights_bp.route('/api/dashboard/insights', methods=['GET'])
+@login_required
 def get_dashboard_insights():
     try:
-        user_id = session.get('user_id')
-        if not user_id:
-            user_id = session.get('user_id', 1)
+        user_id = session['user_id']
 
         db_type = request.args.get('library_type', 'general')
-        if db_type not in ('general', 'adult', 'audiobook', 'video'):
+        if db_type not in MEDIA_DB_TYPES:
             db_type = 'general'
 
-        if db_type == 'adult':
-            from api.auth import check_adult_permission
-            if not check_adult_permission('adult'):
-                return jsonify({'success': False, 'error': '성인 카테고리 접근 권한이 없습니다.'}), 403
+        if db_type == 'adult' and not check_adult_permission(db_type):
+            return request_rejection(403, 'dashboard_library_forbidden', 'api.err_no_adult_access')
 
         # 1. Currently Reading & 히스토리 도서 목록 (검증된 ReadingHistoryService 활용)
         currently_reading = []
@@ -75,27 +76,34 @@ def get_dashboard_insights():
                 user_id=user_id,
                 content_rating_max=session.get('content_rating_max', 18),
             ) or []
-            for b in history_books:
-                is_comp = b.get('is_completed', 0) == 1
-                pages_read = b.get('pages_read', 0)
-                total_pages = b.get('total_pages', 0)
-                
-                if not is_comp and pages_read > 0:
-                    pct = int(min(99, round((pages_read / total_pages) * 100))) if total_pages > 0 else 10
-                    item_dict = dict(b)
-                    item_dict['progress_pct'] = max(1, min(98, pct))
-                    item_dict['format'] = item_dict.get('file_format', '')
-                    item_dict['cover_url'] = b.get('cover_image') or f'/api/cover/{b["id"]}?type={db_type}'
-                    currently_reading.append(item_dict)
-                    if len(currently_reading) >= 2:
-                        break
+            playback = db_type in ('audiobook', 'video')
+            for book in history_books:
+                position = book.get('pages_read') or 0
+                playback_percent = book.get('total_progress_pct') or 0
+                if book.get('is_completed') == 1 or (position <= 0 and playback_percent <= 0):
+                    continue
+
+                if playback:
+                    percent = round(playback_percent)
+                else:
+                    pages = book.get('total_pages') or 0
+                    percent = round(position / pages * 100) if pages > 0 else 10
+                item = dict(book)
+                item['progress_pct'] = max(1, min(98, percent))
+                item['format'] = item.get('file_format', '')
+                item['cover_url'] = book.get('cover_image') or f'/api/cover/{book["id"]}?type={db_type}'
+                currently_reading.append(item)
+                if len(currently_reading) >= 2:
+                    break
         except Exception as e:
             print(f"[Insights] Reading history error: {e}")
 
         # DB settings 테이블에서 저장된 연간 목표 권수 읽기
         target_annual_books = 30
         try:
-            val = SettingsRepository.get_value('ANNUAL_READING_GOAL')
+            val = SettingsRepository.get_user_value(user_id, 'ANNUAL_READING_GOAL')
+            if val is None:
+                val = SettingsRepository.get_value('ANNUAL_READING_GOAL')
             if val and str(val).isdigit():
                 target_annual_books = max(1, int(val))
         except Exception as e:
@@ -215,28 +223,24 @@ def get_dashboard_insights():
             },
             'genre_breakdown': genre_breakdown
         })
-    except Exception as e:
-        print(f"[Insights API Error] {e}")
-        return error_response(e)
+    except Exception as error:
+        return failure_response(error, 500, 'reading_insights_failed', 'api.err_dashboard_reading_failed')
 
 
 @dashboard_insights_bp.route('/api/dashboard/goal', methods=['POST'])
+@login_required
 def save_reading_goal():
-    """연간 독서 목표 권수 저장 API"""
+    """Save the signed-in reader's annual goal across their media libraries."""
+    data = request.get_json(silent=True)
+    value = data.get('target_books') if isinstance(data, dict) else None
     try:
-        data = request.get_json() or {}
-        target_books = data.get('target_books')
-        if not target_books or not str(target_books).isdigit():
-            return jsonify({'success': False, 'error': '유효한 목표 권수를 입력해주세요.'}), 400
-
-        target_val = max(1, int(target_books))
-
-        try:
-            SettingsRepository.set_value('ANNUAL_READING_GOAL', str(target_val))
-        except Exception as e:
-            print(f"[Goal API Save Error] {e}")
-
-        return jsonify({'success': True, 'target_books': target_val})
-    except Exception as e:
-        print(f"[Goal API Error] {e}")
-        return error_response(e)
+        if not str(value).isdecimal():
+            raise ValueError
+        target = max(1, int(value))
+    except (ValueError, TypeError):
+        return request_rejection(400, 'reading_goal_invalid', 'dashboard.insights_goal_invalid')
+    try:
+        SettingsRepository.set_user_value(session['user_id'], 'ANNUAL_READING_GOAL', str(target))
+    except Exception as error:
+        return failure_response(error, 503, 'reading_goal_save_failed', 'dashboard.insights_goal_save_fail')
+    return jsonify(success=True, target_books=target)

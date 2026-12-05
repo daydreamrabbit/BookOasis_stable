@@ -2,22 +2,26 @@
 """
 system_routes.py – 시스템 상태, 큐, 정보 조회 라우터
 """
-from api.helpers.route_helpers import error_response
 import os
 import re
 import json
-import fcntl
+import sqlite3
+from utils import file_lock
 import tempfile
 import threading
 import time
 import uuid
 import datetime
-from flask import Blueprint, request, jsonify, session
+from flask import Blueprint, after_this_request, request, jsonify, session
 from api.auth import _refresh_content_rating_session, admin_required, login_required, verify_webhook_token, webhook_token_required
 from flask import render_template, current_app, send_from_directory
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from services.settings_service import SettingsService
+from api.helpers.validation import parse_media_id
+from utils.http_errors import failure_response, request_rejection
+from utils.media_types import MEDIA_DB_TYPES
+from utils.time_helper import queue_scan_time_iso
 import database
 
 system_bp = Blueprint('system', __name__)
@@ -36,8 +40,8 @@ def get_scan_activity_details():
         response = jsonify(success=True, **scan_activity_details())
         response.headers['Cache-Control'] = 'no-store'
         return response
-    except Exception:
-        return jsonify(success=False, error='스캔 이력·예약을 불러오지 못했습니다.'), 503
+    except Exception as error:
+        return failure_response(error, 503, 'scan_activity_unavailable', 'api.err_internal')
 
 
 @system_bp.route('/api/system/metadata-history', methods=['GET'])
@@ -49,18 +53,27 @@ def metadata_collection_history():
         library_id = request.args.get('library_id') or None
         if library_id is not None:
             library_id = int(library_id)
+            if not -(2**63) <= library_id < 2**63:
+                raise ValueError('Library ID is outside the SQLite integer range')
     except ValueError:
-        return jsonify(success=False, error='잘못된 페이지 또는 카테고리입니다.'), 400
-    result = get_history(request.args.get('run_id', '')[:64], page,
-                         request.args.get('q', ''), request.args.get('status', ''),
-                         library_id, request.args.get('type', '')[:30])
+        return request_rejection(400, 'metadata_history_invalid_filter', 'metadata_history.invalid_filter')
+    try:
+        result = get_history(request.args.get('run_id', '')[:64], page,
+                             request.args.get('q', ''), request.args.get('status', ''),
+                             library_id, request.args.get('type', '')[:30])
+    except (OSError, sqlite3.OperationalError) as error:
+        return failure_response(error, 503, 'metadata_history_unavailable', 'metadata_history.load_error')
+    except sqlite3.DatabaseError as error:
+        return failure_response(error, 500, 'metadata_history_read_failed', 'metadata_history.load_error')
     if result is None:
-        return jsonify(success=False, error='이력이 없거나 보관 기간이 지났습니다.'), 404
+        return request_rejection(404, 'metadata_history_missing', 'metadata_history.missing')
     for row in ([result['run']] if 'run' in result else result['items']) + result.get('libraries', []):
         if not row.get('library_name'):
             row['library_name'] = get_library_name(row['db_type'], row['library_id']) or ''
     response = jsonify(success=True, **result)
-    response.headers['Cache-Control'] = 'no-store'
+    response.cache_control.private = True
+    response.cache_control.no_store = True
+    response.vary.add('Cookie')
     return response
 
 
@@ -68,11 +81,13 @@ def metadata_collection_history():
 @login_required
 def library_events():
     from flask import Response
-    from services.library_events import library_event_stream, STREAM_SLOTS
+    from services.library_events import LIBRARY_EVENT_RETRY_SECONDS, STREAM_SLOTS, library_event_stream
     from utils.redis_helper import get_redis_client
     client = get_redis_client()
     if client is None or not STREAM_SLOTS.acquire(blocking=False):
-        return jsonify(success=False, error='변경 알림 연결을 잠시 후 재시도합니다.'), 503
+        response = request_rejection(503, 'library_events_unavailable', 'api.library_events_unavailable')
+        response.headers['Retry-After'] = str(LIBRARY_EVENT_RETRY_SECONDS)
+        return response
     response = Response(library_event_stream(client, include_health=session.get('role') == 'admin'), mimetype='text/event-stream')
     response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Accel-Buffering'] = 'no'
@@ -143,44 +158,15 @@ def favicon():
     return send_from_directory(os.path.join(current_app.static_folder, 'images'),
                                'icon-192.png', mimetype='image/png', max_age=86400)
 
-def _refresh_session_permission_flags():
-    """Refresh cached access flags so admin changes apply on the user's next page load."""
-    raw_user_id = session.get('user_id')
-    try:
-        user_id = int(raw_user_id)
-    except (TypeError, ValueError):
-        return
-    try:
-        placeholder = '%s' if database.is_mariadb_mode() else '?'
-        with database.connection('general') as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                'SELECT has_adult_access, has_audiobook_access, has_video_access, '
-                'has_download_access, content_rating_max FROM users WHERE id = '
-                + placeholder,
-                (user_id,),
-            )
-            row = cursor.fetchone()
-        if not row:
-            return
-        row = dict(row)
-        for key in ('has_adult_access', 'has_audiobook_access',
-                    'has_video_access', 'has_download_access'):
-            if row.get(key) is not None:
-                session[key] = int(row[key] or 0)
-        if row.get('content_rating_max') is not None:
-            session['content_rating_max'] = int(row['content_rating_max'])
-    except Exception as error:
-        print(f'[Index] 사용자 권한 새로고침 실패: {error}')
-
-
 @system_bp.route('/', methods=['GET'])
 @system_bp.route('/media-library', methods=['GET'])
 @login_required
 def index():
-    _refresh_session_permission_flags()
     _refresh_content_rating_session()
-    settings = {}
+    settings = {
+        'DASHBOARD_THEME': SettingsService.get_effective('DASHBOARD_THEME', session['user_id'], 'purple'),
+        'SHOW_DASHBOARD_INSIGHTS': SettingsService.get_effective('SHOW_DASHBOARD_INSIGHTS', session['user_id'], '1'),
+    }
     view_log_enabled = os.environ.get('VIEW_LOG', 'false').lower() == 'true'
     develop_mode = os.environ.get('DEVELOP', 'false').lower() == 'true'
 
@@ -241,11 +227,6 @@ def get_system_status():
             metadata_activities = list_metadata_scan_activities()
         except Exception:
             metadata_activities = []
-        if session.get('role') != 'admin':
-            metadata_activities = [
-                {key: value for key, value in activity.items() if key != 'current_title'}
-                for activity in metadata_activities
-            ]
         status['metadata_activities'] = metadata_activities
         if status.get('running'):
             running = status['running']
@@ -362,8 +343,8 @@ def get_system_status():
         response.headers['Pragma'] = 'no-cache'
         response.headers['Expires'] = '0'
         return response
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return failure_response(error, 500, 'system_status_unavailable', 'api.err_internal')
 
 @system_bp.route('/api/system/db-pool-status', methods=['GET'])
 @admin_required
@@ -376,9 +357,19 @@ def get_db_pool_status():
         pools = {}
         for db_type in ('general', 'adult', 'audiobook', 'video'):
             pools[db_type] = database.get_pool_stats(db_type)
-        return jsonify({'success': True, 'pools': pools})
-    except Exception as e:
-        return error_response(e)
+        response = jsonify(success=True, pools=pools)
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+        return response
+    except Exception as error:
+        return failure_response(error, 500, 'database_pool_status_unavailable', 'api.err_internal')
+
+def _queue_task_with_timestamps(task):
+    timestamps = {f'{key}_iso': queue_scan_time_iso(task[key])
+                  for key in ('enqueued_at', 'started_at', 'finished_at') if key in task}
+    return {**task, **timestamps}
+
 
 @system_bp.route('/api/media/system/queue', methods=['GET'])
 @admin_required
@@ -386,12 +377,11 @@ def get_system_queue_status():
     """현재 스캐너 대기열의 상태를 조회합니다."""
     try:
         from services.scanner_queue import scanner_queue
-        status = scanner_queue.get_queue_status()
-        
+        status = dict(scanner_queue.get_queue_status(raise_on_error=True))
+
         # 라이브러리 명칭 DB 룩업 보완
         def _enhance_task(task):
-            if not task:
-                return task
+            task = _queue_task_with_timestamps(task)
             if task['type'] in ('library_scan', 'cover_scan', 'folder_watch'):
                 db_type = task['kwargs'].get('db_type', 'general')
                 lib_id = task['kwargs'].get('library_id')
@@ -424,18 +414,18 @@ def get_system_queue_status():
         if status['running']:
             status['running'] = _enhance_task(status['running'])
         
-        enhanced_pending = []
-        for t in status['pending']:
-            enhanced_pending.append(_enhance_task(t))
-        status['pending'] = enhanced_pending
+        status['pending'] = [_enhance_task(task) for task in status['pending']]
+        for key in ('recent_book_scans', 'recent_library_scans'):
+            if key in status:
+                status[key] = [_queue_task_with_timestamps(task) for task in status[key]]
 
         response = jsonify({'success': True, 'queue': status})
         response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
         response.headers['Pragma'] = 'no-cache'
         response.headers['Expires'] = '0'
         return response
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return failure_response(error, 503, 'scan_queue_unavailable', 'api.err_internal')
 
 @system_bp.route('/api/media/system/queue/clear', methods=['POST'])
 @admin_required
@@ -443,10 +433,11 @@ def clear_system_queue():
     """스캐너 대기열을 일괄 삭제합니다."""
     try:
         from services.scanner_queue import scanner_queue
-        count = scanner_queue.clear_queue()
-        return jsonify({'success': True, 'message': f'대기열 {count}건이 삭제되었습니다.'})
-    except Exception as e:
-        return error_response(e)
+        count = scanner_queue.clear_queue(raise_on_error=True)
+        return jsonify(success=True, message=f'대기열 {count}건이 삭제되었습니다.',
+                       message_code='queue_cleared', cancelled_count=count)
+    except Exception as error:
+        return failure_response(error, 500, 'scan_queue_clear_failed', 'api.err_internal')
 
 @system_bp.route('/api/media/system/queue/cancel', methods=['POST'])
 @admin_required
@@ -454,23 +445,25 @@ def cancel_system_queue_task():
     """대기열에 있는 특정 스캐너 작업 1건을 취소합니다."""
     task_id = request.args.get('task_id') or request.form.get('task_id')
     if not task_id:
-        return jsonify({'success': False, 'error': 'task_id가 필요합니다.'}), 400
+        return jsonify(success=False, error='task_id가 필요합니다.', error_code='queue_task_id_required'), 400
 
     try:
         from services.scanner_queue import scanner_queue
-        removed = scanner_queue.cancel_pending_task(task_id)
+        removed = scanner_queue.cancel_pending_task(task_id, raise_on_error=True)
         if removed:
-            return jsonify({'success': True, 'message': '대기열 작업이 취소되었습니다.'})
+            return jsonify(success=True, message='대기열 작업이 취소되었습니다.', message_code='queue_task_cancelled')
 
         # 대기열(pending/exit_pending)에 없다면 현재 실행 중인 작업일 수 있으므로
         # 취소 요청 플래그를 설정한다. 워커가 폴링 중 이를 감지해 안전 중단한다.
-        cancelling = scanner_queue.cancel_running_task(task_id)
+        cancelling = scanner_queue.cancel_running_task(task_id, raise_on_error=True)
         if cancelling:
-            return jsonify({'success': True, 'message': '실행 중인 작업에 중지를 요청했습니다. 잠시 후 안전하게 종료됩니다.'})
+            return jsonify(success=True, message='실행 중인 작업에 중지를 요청했습니다. 잠시 후 안전하게 종료됩니다.',
+                           message_code='queue_task_cancellation_requested')
 
-        return jsonify({'success': False, 'error': '대기열에서 작업을 찾지 못했습니다.'}), 404
-    except Exception as e:
-        return error_response(e)
+        return jsonify(success=False, error='대기열에서 작업을 찾지 못했습니다.',
+                       error_code='queue_task_not_found'), 404
+    except Exception as error:
+        return failure_response(error, 500, 'scan_queue_cancel_failed', 'api.err_internal')
 
 def _dashboard_version_order(version):
     match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:\.([a-z]))?', str(version or '').strip(), re.I)
@@ -495,6 +488,10 @@ def _read_dashboard_versions():
         'dbms': values.get('DBMS', 'unknown'),
         'state': values.get('state', 'unknown'),
     }
+
+
+def _github_updates_enabled():
+    return os.environ.get('BOOKOASIS_ENABLE_GITHUB_UPDATES', '').strip().lower() in ('1', 'true')
 
 
 def _fetch_github_update_target():
@@ -552,15 +549,41 @@ def _write_update_json(path, value):
             os.unlink(temp_path)
 
 
+@system_bp.get('/api/media/changelog')
+@login_required
+def get_installed_changelog():
+    """Return the fixed release notes shipped alongside this installation."""
+    from utils.i18n import _t
+    from werkzeug.exceptions import NotFound
+    try:
+        response = send_from_directory(current_app.root_path, 'CHANGELOG.md',
+                                       mimetype='text/plain', conditional=True, max_age=0)
+    except NotFound:
+        response = jsonify(success=False, error=_t('settings.changelog_error'))
+        response.status_code = 404
+        response.cache_control.no_store = True
+    response.cache_control.private = True
+    response.vary.add('Cookie')
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
 @system_bp.route('/api/media/about', methods=['GET'])
 def get_about_info():
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': 'Login required'}), 401
 
     versions = _read_dashboard_versions()
-    github_dashboard_ver, github_commit = _fetch_github_update_target()
+    runner_managed = os.environ.get('BOOKOASIS_UPDATE_MODE') == 'runner'
+    github_dashboard_ver, github_commit = None, None
+    if runner_managed:
+        update_reason = 'managed_by_runner'
+    elif not _github_updates_enabled():
+        update_reason = 'github_updates_disabled'
+    else:
+        github_dashboard_ver, github_commit = _fetch_github_update_target()
+        update_reason = 'github_version_unavailable'
     can_update = False
-    update_reason = 'github_version_unavailable'
     if github_dashboard_ver:
         try:
             can_update = _dashboard_version_order(versions['dashboard']) < _dashboard_version_order(github_dashboard_ver)
@@ -571,32 +594,18 @@ def get_about_info():
         update_reason = 'github_commit_unavailable'
         can_update = False
 
+    update = {'can_update': can_update, 'reason': update_reason}
+    if runner_managed:
+        revision = os.environ.get('BOOKOASIS_RELEASE_COMMIT', '')
+        if re.fullmatch(r'[0-9a-f]{40}', revision):
+            update['installed_commit'] = revision
     response = jsonify({
         'success': True,
         'version': versions,
         'github_version': {'dashboard': github_dashboard_ver, 'commit': github_commit},
-        'update': {'can_update': can_update, 'reason': update_reason},
+        'update': update,
         'github_url': f'https://github.com/{_GITHUB_UPDATE_REPO}',
     })
-    response.headers['Cache-Control'] = 'no-store'
-    return response
-
-
-@system_bp.route('/api/media/changelog', methods=['GET'])
-@login_required
-def get_custom_changelog():
-    """Return this fork's own changelog instead of the upstream main branch."""
-    changelog_path = os.path.join(current_app.root_path, 'CHANGELOG.md')
-    try:
-        with open(changelog_path, 'r', encoding='utf-8-sig') as changelog_file:
-            content = changelog_file.read(512 * 1024 + 1)
-        if len(content) > 512 * 1024:
-            return jsonify(success=False, error='업데이트 내역 파일이 너무 큽니다.'), 413
-    except FileNotFoundError:
-        return jsonify(success=False, error='커스텀 업데이트 내역을 찾을 수 없습니다.'), 404
-    except OSError:
-        return jsonify(success=False, error='커스텀 업데이트 내역을 읽지 못했습니다.'), 503
-    response = jsonify(success=True, content=content)
     response.headers['Cache-Control'] = 'no-store'
     return response
 
@@ -608,6 +617,14 @@ def request_github_update():
     origin_host = urlsplit(origin).netloc.lower() if origin else ''
     if not origin_host or origin_host != request.host.lower():
         return jsonify(success=False, error='요청 출처를 확인하지 못했습니다.'), 403
+
+    if os.environ.get('BOOKOASIS_UPDATE_MODE') == 'runner':
+        return jsonify(success=False, error_code='managed_by_runner',
+                       error='이 서버의 업데이트는 배포 러너에서 관리합니다.'), 409
+    if not _github_updates_enabled():
+        from utils.i18n import _t
+        return jsonify(success=False, error_code='github_updates_disabled',
+                       error=_t('settings.update_disabled')), 409
 
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -653,7 +670,7 @@ def request_github_update():
         os.makedirs(logs_dir, exist_ok=True)
         lock_path = os.path.join(logs_dir, '.bookoasis-update-request.lock')
         with open(lock_path, 'a', encoding='utf-8') as request_lock:
-            fcntl.flock(request_lock.fileno(), fcntl.LOCK_EX)
+            file_lock.flock(request_lock, file_lock.LOCK_EX)
             if os.path.isfile(request_path):
                 try:
                     with open(request_path, 'r', encoding='utf-8') as pending_file:
@@ -713,59 +730,72 @@ def github_update_status():
 @system_bp.route('/api/client-log', methods=['POST'])
 @login_required
 def client_log():
-    """관리자가 진단 로그를 켠 동안에만 별도 파일에 클라이언트 진단을 기록한다."""
-    from utils import client_diag_log
+    """Record allowlisted playback state from an explicitly enabled diagnostic tab."""
+    from werkzeug.exceptions import RequestEntityTooLarge
+
+    def reply(success=True, status=200, code=None):
+        body = {'success': success}
+        if code:
+            body['error_code'] = code
+        response = jsonify(body)
+        response.status_code = status
+        response.cache_control.no_store = True
+        return response
+
+    if not request.is_json:
+        return reply(False, 415, 'expected_json')
+    request.max_content_length = min(request.max_content_length or 4096, 4096)
     try:
-        if not client_diag_log.is_enabled():
-            return '', 204
         data = request.get_json(silent=True)
-        if not isinstance(data, dict):
-            return '', 204
-        lines = data.get('lines')
-        items = [line for line in lines[:20] if isinstance(line, dict)] if isinstance(lines, list) else [data]
-        user_id = session.get('user_id', 'unknown')
-        written = sum(
-            1 for item in items
-            if client_diag_log.write(user_id, item.get('tag', 'client'), item.get('message', ''))
-        )
-        return jsonify({'success': True, 'written': written})
-    except Exception as e:
-        return error_response(e)
+    except RequestEntityTooLarge:
+        return reply(False, 413, 'diagnostic_too_large')
+    except RecursionError:
+        return reply(False, 400, 'invalid_diagnostic')
+    if not isinstance(data, dict) or not isinstance(data.get('tag'), str):
+        return reply(False, 400, 'invalid_diagnostic')
 
+    # Cached clients used {tag, message} without an opt-in. Acknowledge them silently.
+    if data.get('diagnostics') is not True:
+        return reply()
+    tag = data['tag']
+    events = (
+        'audio-pause', 'audio-stalled', 'audio-suspend', 'audio-waiting', 'audio-error', 'audio-playing',
+        'visibility-hidden', 'visibility-visible', 'lockscreen-heartbeat', 'playback-engine-init',
+        'audiocontext-resume-attempt', 'mediasession-metadata-set', 'mediasession-action',
+        'video-error', 'video-loadstart', 'video-loadedmetadata', 'video-canplay', 'video-stalled', 'video-suspend',
+    )
+    if tag not in events:
+        return reply()
+    values = data.get('fields', {})
+    if not isinstance(values, dict):
+        return reply(False, 400, 'invalid_diagnostic')
+    fields = {}
+    for name in ('paused', 'ended', 'isMobile', 'advancing'):
+        if isinstance(values.get(name), bool):
+            fields[name] = values[name]
+    for name, low, high in (('code', 1, 4), ('readyState', 0, 4), ('networkState', 0, 3)):
+        value = values.get(name)
+        if type(value) is int and low <= value <= high:
+            fields[name] = value
+    if values.get('hidden') in ('visible', 'hidden'):
+        fields['hidden'] = values['hidden']
+    if values.get('action') in ('play', 'pause', 'seekbackward', 'seekforward', 'previoustrack', 'nexttrack', 'seekto'):
+        fields['action'] = values['action']
+    print(f'[CLIENT-LOG:{tag}] {json.dumps(fields, sort_keys=True)}')
+    return reply()
 
-@system_bp.route('/api/client-log/state', methods=['GET'])
-@login_required
-def client_log_state():
-    from utils import client_diag_log
-    status = client_diag_log.state()
-    response = jsonify({'success': True, 'enabled': status['enabled'], 'remaining_sec': status['remaining_sec']})
-    response.headers['Cache-Control'] = 'no-store'
-    return response
-
-
-@system_bp.route('/api/admin/client-diag', methods=['GET', 'POST'])
-@admin_required
-def admin_client_diag():
-    from utils import client_diag_log
-    try:
-        if request.method == 'GET':
-            return jsonify({'success': True, **client_diag_log.state(force=True)})
-        data = request.get_json(silent=True) or {}
-        if data.get('off'):
-            status = client_diag_log.disable()
-        else:
-            try:
-                status = client_diag_log.enable(data.get('hours', 24))
-            except ValueError as err:
-                return jsonify({'success': False, 'error': str(err)}), 400
-        return jsonify({'success': True, **status})
-    except Exception as e:
-        return error_response(e)
 
 @system_bp.route('/api/webhook/scan', methods=['GET', 'POST'])
 def trigger_scan_via_webhook():
     """외부 CLI 및 마운트 갱신 툴(gd-poller 등) 연동용 토큰 인증 방식 실시간 스캔 트리거 API"""
-    token = request.args.get('token') or request.form.get('token')
+    @after_this_request
+    def private_webhook_response(response):
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('X-Webhook-Token')
+        return response
+
+    token = request.args.get('token') or request.form.get('token') or request.headers.get('X-Webhook-Token')
     library_id = request.args.get('library_id') or request.form.get('library_id')
     db_type = request.args.get('type') or request.form.get('type') or 'general'
     force_param = request.args.get('force') or request.form.get('force')
@@ -776,13 +806,11 @@ def trigger_scan_via_webhook():
     if not verify_webhook_token(token):
         return jsonify({'success': False, 'error': 'Invalid webhook token.'}), 401
 
-    if not library_id:
-        return jsonify({'success': False, 'error': 'library_id is required.'}), 400
-
-    try:
-        lib_id_int = int(library_id)
-    except (ValueError, TypeError):
-        return jsonify({'success': False, 'error': 'Invalid library_id format.'}), 400
+    lib_id_int = parse_media_id(library_id)
+    if lib_id_int is None:
+        return request_rejection(400, 'scan_invalid_library_id', 'api.scan_request.invalid_library_id')
+    if db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'scan_invalid_library_store', 'api.scan_request.invalid_library_store')
 
     # 2. 보관함 존재 여부, 경로 및 카테고리명 조회
     physical_path = None
@@ -793,11 +821,11 @@ def trigger_scan_via_webhook():
         if lib_info:
             physical_path = lib_info.get('physical_path')
             lib_name = lib_info.get('name')
-    except Exception as db_err:
-        return jsonify({'success': False, 'error': f'Failed to query library info: {db_err}'}), 500
+    except Exception as error:
+        return failure_response(error, 500, 'scan_webhook_library_unavailable', 'api.err_internal')
 
     if not lib_name or not physical_path:
-        return jsonify({'success': False, 'error': f'Library ID {library_id} not found in {db_type}.'}), 404
+        return request_rejection(404, 'scan_library_not_found', 'api.err_library_not_found')
 
     # 2-1. path가 지정된 경우: 시리즈/폴더 단위 즉시 동기 스캔 (전체 스캔 큐를 타지 않음)
     if rel_path:
@@ -805,7 +833,7 @@ def trigger_scan_via_webhook():
             from api.routes.scan_routes import _resolve_library_scoped_path, get_db_path_for_scan
             target_path = _resolve_library_scoped_path(physical_path, rel_path)
             if not target_path:
-                return jsonify({'success': False, 'error': f'Path not found within library: {rel_path}'}), 404
+                return request_rejection(404, 'scan_path_not_found', 'api.scan_request.path_not_found')
 
             db_path = get_db_path_for_scan(db_type)
             from tools.scanner.core import scan_library_path
@@ -817,12 +845,10 @@ def trigger_scan_via_webhook():
                 'success': True,
                 'message': f'"{lib_name} ({db_type})" 내 "{rel_path}" 경로의 스캔 및 등록이 완료되었습니다.'
             })
-
-
-        except FileNotFoundError as e:
-            return jsonify({'success': False, 'error': str(e)}), 404
-        except Exception as e:
-            return error_response(e)
+        except FileNotFoundError:
+            return request_rejection(404, 'scan_path_not_found', 'api.scan_request.path_not_found')
+        except Exception as error:
+            return failure_response(error, 500, 'scan_webhook_path_failed', 'api.err_internal')
 
     # 3. 백그라운드 스캔 대기열 주입 (스캐너 워커 필수 인자 포함)
     try:
@@ -850,8 +876,8 @@ def trigger_scan_via_webhook():
             'already_queued': False,
             'message': f'"{lib_name} ({db_type})" 스캔 작업이 대기열에 성공적으로 등록되었습니다.'
         })
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return failure_response(error, 500, 'scan_webhook_queue_failed', 'api.err_internal')
 
 @system_bp.route('/api/webhook/system/db-engine', methods=['GET'])
 @webhook_token_required
@@ -863,10 +889,10 @@ def get_db_engine_webhook_api():
     """
     try:
         is_mariadb = database.is_mariadb_mode()
-        return jsonify({
-            'success': True,
-            'engine': 'mariadb' if is_mariadb else 'sqlite',
-            'is_mariadb': is_mariadb
-        })
-    except Exception as e:
-        return error_response(e)
+        response = jsonify(success=True, engine='mariadb' if is_mariadb else 'sqlite', is_mariadb=is_mariadb)
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+    except Exception as error:
+        response = failure_response(error, 500, 'database_engine_unavailable', 'api.err_internal')
+    response.vary.add('X-Webhook-Token')
+    return response

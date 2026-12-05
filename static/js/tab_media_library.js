@@ -1,31 +1,33 @@
 // tab_media_library.js – 도서관 코어 엔트리 오케스트레이터 및 메인 라우터
 import { state } from './state.js';
 import { initializeOnce } from './app_boot_guard.js';
-import { whenIdle } from './utils/lazy_module.js';
+import { lazyModule, whenIdle } from './utils/lazy_module.js';
 import { ensureJSZip } from './utils/script_loader.js';
 import { readOpenViewerSession, forgetOpenViewer } from './viewer/open_session.js';
 import * as api from './api.js';
 import { openBookDetail, goBackToList } from './modal.js';
-import { matchesRetainedDetailHistory, restoreBehindDetail } from './detail/history_navigation.js?rev=20260927-detail-back-v2';
+import { matchesRetainedDetailHistory, restoreBehindDetail } from './detail/history_navigation.js';
 import { updateCurrentCategoryIndicator } from './category_indicator.js';
 import { openReader, closeMediaViewer, toggleFullscreenViewer, setComicFitMode, changeFontSize, toggleReaderTheme, initKeyboardListener, nextComicPage, prevComicPage, nextPdfPage, prevPdfPage, epubPrevPage, epubNextPage, prevTxtPage, nextTxtPage, flushProgress } from './reader_loader.js';
-import { switchActiveView } from './view_manager.js?rev=20260921-theme-mobile-v3';
+import { switchActiveView } from './view_manager.js';
 import './header_scroll_behavior.js';
+import './utils/focus_trap.js';
+import './utils/card_keyboard.js';
 
 // category.js CRUD 임포트
-import { loadLibraries, triggerAddLibrary, triggerEditLibrary, triggerDeleteLibrary, closeLibraryModal, submitLibraryForm, triggerScanLibrary, triggerScanLibraryCovers, triggerCancelScanLibrary } from './category.js?rev=20260922-library-kinds-v5';
-import { applySidebarShowMore, expandGroupContainingCategory } from './category/index.js?rev=20260922-library-kinds-v5';
+import { loadLibraries, triggerAddLibrary, triggerEditLibrary, triggerDeleteLibrary, closeLibraryModal, submitLibraryForm, triggerScanLibrary, triggerScanLibraryCovers, triggerCancelScanLibrary } from './category.js';
+import { applySidebarShowMore, expandGroupContainingCategory } from './category/index.js';
 import { resolveCoverAspectRatio } from './utils/cover_ratio.js';
 
 // scheduler.js 임포트
 import { loadLibrarySchedules, saveLibrarySchedule, runLibraryScanNow } from './scheduler.js';
 
 // 서브 모듈 임포트
-import { invalidateDashboardData, loadDashboardData, loadDashboardPlugins, switchPluginsViewTab } from './dashboard.js?v=20260926-home-layout-type-cache-v1';
+import { invalidateDashboardData, loadDashboardData, loadDashboardPlugins, switchPluginsViewTab } from './dashboard.js';
 import { initScrollableRowNavDelegation } from './scrollable_row_nav.js';
 import { initInfiniteScrollObserver } from './infinite_scroll.js';
-import { showBookContextMenu, triggerScanSingleBookAction, triggerSearchAladinMetadataAction, triggerMarkAsUnreadAction } from './book_context_menu.js?rev=20260927-tts-session-v8';
-import { openMetadataSearchModal, closeMetadataSearchModal, performMetadataSearch } from './metadata_search.js?rev=20260927-metadata-scroll-v1';
+import { showBookContextMenu, triggerScanSingleBookAction, triggerSearchAladinMetadataAction, triggerMarkAsUnreadAction } from './book_context_menu.js';
+import { openMetadataSearchModal, closeMetadataSearchModal, performMetadataSearch } from './metadata_search.js';
 import { getLoadedPageRange } from './book_list_refresh_state.js';
 
 // book_list.js 임포트
@@ -43,31 +45,32 @@ import {
   clearLibrarySearchQuery,
   restoreLibrarySearchQuery,
   hasRenderedCurrentBookList,
-} from './book_list.js?rev=20260929-cover-url-cache-fix-v1';
+} from './book_list.js';
 import { clearBookSelection } from './book_selection.js';
 
 // plugin_custom_view.js 임포트
-import { mountCategoryPluginUI } from './plugin_custom_view.js?rev=20260921-theme-mobile-v3';
-import { switchSettingsTab, getPreferredSettingsTab, loadInitialSystemSettings, loadGeneralSettings, submitGeneralSettings, initReportsTab, loadReportList, loadReportDetail, loadViewerSettings, submitViewerSettings, applySettingsTabAccessControl } from './settings_tab.js?rev=20261122-github-update-role-v1';
+import { mountCategoryPluginUI } from './plugin_custom_view.js';
+import { loadInitialSystemSettings } from './settings/general.js';
 
 // 장르/태그 및 사이드바 제어 모듈
-import { initFloatingFilter, toggleFilterModal, refreshFilterCategory, setMetadataFilterState } from './genre_tag_filter.js?rev=20260926-filter-chip-click-stays-open-v1';
-import { initSidebarInteractions, restoreDesktopSidebarState, toggleDesktopSidebar, syncSidebarResponsiveControls, runAfterMobileSidebarClose } from './sidebar_manager.js?rev=20260921-mobile-header-v6';
+import { initFloatingFilter, toggleFilterModal, refreshFilterCategory, setMetadataFilterState } from './genre_tag_filter.js';
+import { initSidebarInteractions, restoreDesktopSidebarState, toggleDesktopSidebar, syncSidebarResponsiveControls, runAfterMobileSidebarClose } from './sidebar_manager.js';
 import { decodeDetailParams } from './url_obfuscator.js';
 
 // 모듈화로 분리한 미디어 타입 토글 및 검색 단축키 제어부 임포트
-import { canAccessLibraryType, applyLibraryTypeToggleVisibility, applyLibraryTypeButtonState, switchLibraryType, initLibraryTypeCollapse, toggleLibraryTypeCollapse } from './library_type_toggle.js?rev=20260921-mobile-header-v7';
+import { canAccessLibraryType, applyLibraryTypeToggleVisibility, applyLibraryTypeButtonState, switchLibraryType, initLibraryTypeCollapse, toggleLibraryTypeCollapse } from './library_type_toggle.js';
 import { applyGroupModeButtonState, switchGroupMode, restoreGroupModeView } from './author_group_toggle.js';
-import { focusLibrarySearchInput, applySearchShortcutSetting, initLibrarySearchShortcut, handleLibrarySearchAction, handleLibrarySearchKeydown, initLibraryTypeHotkeys } from './search_shortcut_manager.js?rev=20260921-mobile-header-v6';
-import { handleLibrarySearchDraft, initLibrarySearchPreview } from './library_search_preview.js?rev=20260921-search-preview-v1';
-import { setSelectCategoryHandler } from './category_navigation.js?rev=20260920-library-content-kind-v2';
-import { initUserProfile, loadUserProfile } from './user_profile.js?rev=20260922-profile-image-v2';
+import { focusLibrarySearchInput, applySearchShortcutSetting, initLibrarySearchShortcut, handleLibrarySearchAction, handleLibrarySearchKeydown, initLibraryTypeHotkeys } from './search_shortcut_manager.js';
+import { handleLibrarySearchDraft, initLibrarySearchPreview } from './library_search_preview.js';
+import { renderState } from './app_state.js';
+import { setSelectCategoryHandler } from './category_navigation.js';
+import { initUserProfile, loadUserProfile } from './user_profile.js';
 
 import './audio_player.js';
 import './video_library.js';
 import './author_group_context_menu.js';
 import './video_player.js';
-import './plugin_webview_api.js?rev=20260923-access-v1';
+import './plugin_webview_api.js';
 whenIdle(() => ensureJSZip().catch(error => console.debug('[JSZip] deferred load will retry when needed', error)));
 
 // 새로고침/뒤로가기 시 브라우저가 이전 스크롤 위치(내부 스크롤 컨테이너 포함)를
@@ -300,8 +303,9 @@ function injectKioskBackButton(returnUrl) {
   btn.id = 'kiosk-back-btn';
   btn.type = 'button';
   btn.className = 'kiosk-back-btn';
-  btn.title = '돌아가기';
-  btn.innerHTML = '<i class="fa-solid fa-arrow-left"></i>';
+  btn.title = i18n.t('common.back');
+  btn.setAttribute('aria-label', btn.title);
+  btn.innerHTML = '<i class="fa-solid fa-arrow-left" aria-hidden="true"></i>';
   btn.addEventListener('click', () => {
     window.location.href = returnUrl;
   });
@@ -379,10 +383,7 @@ async function initTabMediaLibrary() {
     state.currentUser = window.currentUser;
     const usernameEl = document.getElementById('session-username-display');
     if (usernameEl) usernameEl.innerText = state.currentUser.username;
-    
-    // 관리자 전용 설정 탭 버튼은 여기서 한 번에 노출/숨김을 결정한다
-    // (탭별 개별 onclick 분기 대신 data-settings-tab 기반 공용 함수 사용, settings_tab.js 참고)
-    applySettingsTabAccessControl();
+
   }
 
   applyLibraryTypeToggleVisibility();
@@ -513,7 +514,7 @@ async function initTabMediaLibrary() {
       const detailViewForRestore = document.getElementById('book-detail-view');
       if (detailViewForRestore) {
         if (!retainedDetailMatchesHistory) {
-          detailViewForRestore.innerHTML = '<div class="loading-spinner">상세 화면을 복원하는 중입니다.</div>';
+          renderState(detailViewForRestore, { kind: 'loading', titleKey: 'detail.restoring' });
         }
         // selectCategory()가 현재 상세를 닫으며 #detail 기록을 목록으로 바꾸지
         // 않도록 먼저 숨긴다. 아래 helper는 목록 전환 직후 상세를 다시 활성화한다.
@@ -587,7 +588,7 @@ async function initTabMediaLibrary() {
       switchActiveView('detail');
       if (!canReuseRetainedDetail) {
         if (detailViewForRestore) {
-          detailViewForRestore.innerHTML = '<div class="loading-spinner">상세 화면을 복원하는 중입니다.</div>';
+          renderState(detailViewForRestore, { kind: 'loading', titleKey: 'detail.restoring' });
         }
         await openBookDetail(null, event.state.series, event.state.libraryId, event.state.repBookId || null, event.state.displayTitle || '');
       }
@@ -616,12 +617,15 @@ async function initTabMediaLibrary() {
       if (event.state && ['category', 'list'].includes(event.state.view) && event.state.libraryId) {
         const typeChanged = !!event.state.type && state.currentLibraryType !== event.state.type;
         if (event.state.type) {
+          const resumeSerial = categoryNavigationSerial;
+          const resumeUrl = window.location.href;
           if (!canAccessLibraryType(event.state.type)) {
             applyLibraryTypeButtonState('general');
           } else {
             applyLibraryTypeButtonState(event.state.type);
           }
           await loadLibraries();
+          if (resumeSerial !== categoryNavigationSerial || resumeUrl !== window.location.href) return;
         }
         if (
           typeChanged
@@ -706,7 +710,7 @@ async function initTabMediaLibrary() {
       return;
     } catch (error) {
       forgetOpenViewer();
-      window.showToast?.('열려 있던 도서를 복원하지 못했습니다. 목록에서 다시 열어 주세요.', 'warning');
+      window.showToast?.(i18n.t('book_list.restore_open_book_failed'), 'warning');
     }
   } else if (initialHash === '#viewer') {
     forgetOpenViewer();
@@ -716,7 +720,8 @@ async function initTabMediaLibrary() {
   if (isDetailDeepLink) {
     const restoredDetail = decodeDetailParams(initialHash);
     if (restoredDetail && restoredDetail.series) {
-      openBookDetail(null, restoredDetail.series, restoredDetail.libraryId || 'all', restoredDetail.repBookId || null, restoredDetail.displayTitle || '');
+      // 주소로 바로 들어오면 뒤에 보여 줄 목록이 없으므로, 응답을 기다리는 동안 '불러오는 중'을 띄운다.
+      openBookDetail(null, restoredDetail.series, restoredDetail.libraryId || 'all', restoredDetail.repBookId || null, restoredDetail.displayTitle || '', { showLoading: true });
       return;
     }
   }
@@ -826,10 +831,15 @@ function makeCategoryHistoryUrl(libraryId, type = state.currentLibraryType) {
   return `${window.location.pathname}${window.location.search}#${hashParams.toString()}`;
 }
 
-function recordCategoryNavigation(id, skipHistory) {
+function recordCategoryNavigation(id, skipHistory, replaceViewerHistory) {
   const currentLibraryId = String(state.currentLibraryId || 'home');
   const targetLibraryId = String(id || 'home');
   const currentType = state.currentLibraryType || 'general';
+
+  if (replaceViewerHistory && window.location.hash === '#viewer') {
+    history.replaceState(makeCategoryHistoryState(targetLibraryId, currentType), '', makeCategoryHistoryUrl(targetLibraryId, currentType));
+    return;
+  }
 
   // 앱 최초 진입 등 현재 엔트리에 state가 없을 때 기준 카테고리를 기록한다.
   // popstate에 의해 들어온 이동(skipHistory)은 기존 state를 그대로 둔다.
@@ -893,6 +903,49 @@ function recordCategoryNavigation(id, skipHistory) {
 }
 
 let categoryNavigationSerial = 0;
+let settingsImportAttempt = 0;
+const loadSettingsEntry = lazyModule(() => {
+  const attempt = ++settingsImportAttempt;
+  // 모듈 응답을 받지 못했을 때 다시 요청할 수 있게 앞선 URL과 구별한다.
+  return attempt === 1 ? import('./settings_tab.js') : import(`./settings_tab.js?retry=${attempt}`);
+}, { notifyFailure: false });
+
+async function openLibrarySettings(options, navigationSerial) {
+  const view = document.getElementById('library-settings-view');
+  if (!view) return;
+  const isCurrent = () => navigationSerial === categoryNavigationSerial && view.style.display !== 'none';
+  const navigation = view.querySelector('.settings-navigation');
+  let notice = view.querySelector(':scope > [data-role="settings-entry-status"]');
+  if (!loadSettingsEntry.peek()) {
+    if (navigation) navigation.style.display = 'none';
+    if (!notice) {
+      notice = document.createElement('div');
+      notice.dataset.role = 'settings-entry-status';
+      view.prepend(notice);
+    }
+    renderState(notice, { kind: 'loading', titleKey: 'common.loading' });
+  }
+
+  let settings;
+  try {
+    settings = await loadSettingsEntry();
+  } catch {
+    if (isCurrent() && notice) {
+      renderState(notice, {
+        kind: 'error', titleKey: 'common.component_load_failed',
+        actions: [{ id: 'retry', labelKey: 'common.retry', onClick: () => selectCategory('settings', true, options) }],
+      });
+    }
+    return;
+  }
+  if (!isCurrent()) return;
+  notice?.remove();
+  settings.applySettingsTabAccessControl();
+  navigation?.style.removeProperty('display');
+  settings.switchSettingsTab(options.settingsTab || settings.getPreferredSettingsTab());
+}
+// 스마트 추천 모듈은 처음 열 때 불러온다. 한 번 불러온 뒤에만 떠날 때 그 요청을 끊는다(미리 불러오지 않는다).
+let smartRecommendModule = null;
 
 export async function selectCategory(id, skipHistory = false, options = {}) {
   const navigationSerial = ++categoryNavigationSerial;
@@ -900,6 +953,7 @@ export async function selectCategory(id, skipHistory = false, options = {}) {
   if (id === 'smart_rec' && state.smartRecommendEnabled === false) {
     id = 'home';
   }
+  if (id !== 'smart_rec') smartRecommendModule?.cancelSmartRecommendRequests();
 
   // 장르/태그 빠른 검색은 현재 목록에만 적용한다. 다른 카테고리·검색·상세로
   // 이동하면 이전 조건이 다음 목록까지 남지 않도록 화면 상태를 정리한다.
@@ -981,7 +1035,7 @@ export async function selectCategory(id, skipHistory = false, options = {}) {
       console.warn('[Search-Navigation] failed to save search history state', e);
     }
   } else {
-    recordCategoryNavigation(id, skipHistory);
+    recordCategoryNavigation(id, skipHistory, options.replaceViewerHistory);
   }
 
   clearBookSelection();
@@ -1063,13 +1117,12 @@ export async function selectCategory(id, skipHistory = false, options = {}) {
   } else if (id === 'smart_rec') {
     switchActiveView('grid');
     import('./tab_smart_recommend.js').then((mod) => {
+      smartRecommendModule = mod;
       if (navigationSerial === categoryNavigationSerial) mod.renderSmartRecommendView();
     });
   } else if (id === 'settings') {
     switchActiveView('settings');
-    // 마지막으로 열어 둔 접근 가능한 설정 탭을 복원한다. schedule 탭 데이터는
-    // switchSettingsTab()이 직접 갱신하므로 여기서 중복 호출하지 않는다.
-    switchSettingsTab(getPreferredSettingsTab());
+    await openLibrarySettings(options, navigationSerial);
   } else if (id === 'profile') {
     switchActiveView('profile');
     loadUserProfile();
@@ -1087,7 +1140,7 @@ export async function selectCategory(id, skipHistory = false, options = {}) {
         window.loadVideoCourseGrid(numericId);
       } else {
         const container = document.getElementById('books-list-container');
-        if (container) container.innerHTML = '<div class="loading-spinner">좌측에서 영상 강좌 라이브러리를 선택하거나, 없다면 + 버튼으로 추가해 주세요.</div>';
+        if (container) renderState(container, { kind: 'empty', icon: 'fa-video', titleKey: 'book_list.choose_video_library' });
       }
     } else if (id === 'history') {
       loadReadingHistory();

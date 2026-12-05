@@ -25,8 +25,10 @@ _lock = threading.Lock()
 
 
 class ReportRejected(Exception):
-    def __init__(self, message, status=400):
-        super().__init__(message)
+    def __init__(self, code, message_key, status=400):
+        super().__init__(code)
+        self.code = code
+        self.message_key = message_key
         self.status = status
 
 
@@ -71,25 +73,27 @@ def report_book_problem(*, user_id, username, role, db_type, book_id, where='vie
     """신고를 기록한다. 반환: {'book_id', 'title'}. 받을 수 없으면 ReportRejected."""
     db_type = str(db_type or 'general').strip().lower()
     if db_type not in REPORT_DB_TYPES:
-        raise ReportRejected('지원하지 않는 도서 종류입니다.')
+        raise ReportRejected('problem_report_invalid_type', 'api.err_invalid_media_type')
     try:
         book_id = int(book_id)
     except (TypeError, ValueError):
-        raise ReportRejected('book_id가 필요합니다.')
+        raise ReportRejected('problem_report_invalid_book_id', 'api.scan_request.invalid_book_id')
     where = where if where in _WHERE_VALUES else 'viewer'
     book = _visible_book(db_type, book_id, user_id, role)
     if not book:
-        raise ReportRejected('도서를 찾을 수 없습니다.', 404)
+        raise ReportRejected('problem_report_book_not_found', 'api.err_book_not_found', 404)
     if not _throttle(user_id):
-        raise ReportRejected('잠시 후 다시 시도해 주세요.', 429)
-    saved = ProblemService.report(
-        CODE_USER_REPORT, 'book', book_id, db_type=db_type, library_id=book.get('library_id'),
-        severity=SEVERITY_NOTICE, source=where, target_path=book.get('file_path'),
-        series_key=make_series_key(book.get('library_id'), book.get('series_name')),
-        message=str(message or '')[:_MESSAGE_MAX] or None,
-        context={'reporter': username or str(user_id), 'reporter_id': user_id, 'where': where,
-                 'format': str(file_format or '')[:16]},
-    )
-    if not saved:
-        raise ReportRejected('신고를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.', 503)
+        raise ReportRejected('problem_report_rate_limit', 'viewer.report_try_again', 429)
+    try:
+        ProblemService.report(
+            CODE_USER_REPORT, 'book', book_id, db_type=db_type, library_id=book.get('library_id'),
+            severity=SEVERITY_NOTICE, source=where, target_path=book.get('file_path'),
+            series_key=make_series_key(book.get('library_id'), book.get('series_name')),
+            message=str(message or '')[:_MESSAGE_MAX] or None,
+            context={'reporter': username or str(user_id), 'reporter_id': user_id, 'where': where,
+                     'format': str(file_format or '')[:16]},
+            require_storage=True,
+        )
+    except Exception as error:
+        raise ReportRejected('problem_report_storage_unavailable', 'viewer.report_failed', 503) from error
     return {'book_id': book_id, 'title': book.get('title')}

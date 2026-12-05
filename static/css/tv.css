@@ -1,10 +1,211 @@
-:root {
-    --tv-accent: #a855f7;
+/* TV 팔레트. tv_routes.py가 계정 테마를 <html data-app-theme>에 넣는다. TV는 style.css를 싣지 않으므로(전역 규칙이 TV 배치를 바꾼다)
+   주 화면(style.css) 같은 테마의 바탕·카드·글자·흐린 글자·테두리·강조·강조 위 글자·초점 값을 옮겨 왔다.
+   '보라'(기본)는 TV의 원래 보라 팔레트다(주 화면 '보라'의 강조색은 파랑). 모르는 테마 이름은 기본으로 그린다.
+   --tv-accent는 테두리·초점용, 글자·아이콘·진행 막대는 --tv-accent-text, 채운 단추는 --tv-accent-fill과 --tv-accent-contrast.
+   모든 테마에서 글자 4.5:1, 초점·테두리·진행 막대 3:1 이상이다(tests/test_tv_theme_browser.mjs). */
+:root,
+[data-app-theme="purple"] {
     --tv-bg: #0b0f1a;
     --tv-bg-card: rgba(255, 255, 255, 0.04);
-    --tv-border: rgba(255, 255, 255, 0.08);
+    --tv-surface: rgba(10, 14, 24, 0.96);
+    --tv-surface-float: rgba(10, 14, 24, 0.8);
+    --tv-surface-popup: rgba(15, 20, 32, 0.98);
+    --tv-input-bg: rgba(255, 255, 255, 0.04);
     --tv-text: #f8fafc;
     --tv-text-dim: #94a3b8;
+    --tv-border: rgba(255, 255, 255, 0.08);
+    --tv-accent: #a855f7;
+    --tv-accent-text: #c084fc;
+    --tv-accent-fill: #9333ea;
+    --tv-accent-contrast: #ffffff;
+    --tv-accent-soft: rgba(168, 85, 247, 0.16);
+    --tv-focus: #a855f7;
+    --tv-focus-halo: rgba(168, 85, 247, 0.35);
+    --tv-glow: rgba(168, 85, 247, 0.12);
+    --tv-error: #f87171;
+    --tv-track: rgba(255, 255, 255, 0.1);
+    --tv-cover-bg: #1e293b;
+    --tv-scrim: rgba(0, 0, 0, 0.55);
+    --tv-shadow: rgba(0, 0, 0, 0.5);
+    color-scheme: dark;
+}
+[data-app-theme="dark"] {
+    --tv-bg: #121212;
+    --tv-bg-card: #292929;
+    --tv-surface: #1e1e1e;
+    --tv-surface-float: rgba(30, 30, 30, 0.9);
+    --tv-surface-popup: #1e1e1e;
+    --tv-input-bg: #1a1a1a;
+    --tv-text: #f1f5f9;
+    --tv-text-dim: #a0a0a0;
+    --tv-border: #333333;
+    --tv-accent: #38bdf8;
+    --tv-accent-text: #7dd3fc;
+    --tv-accent-fill: #38bdf8;
+    --tv-accent-contrast: #020617;
+    --tv-accent-soft: rgba(56, 189, 248, 0.16);
+    --tv-focus: #38bdf8;
+    --tv-focus-halo: rgba(56, 189, 248, 0.35);
+    --tv-glow: rgba(56, 189, 248, 0.08);
+    --tv-error: #f87171;
+    --tv-track: rgba(255, 255, 255, 0.14);
+    --tv-cover-bg: #343434;
+    --tv-scrim: rgba(0, 0, 0, 0.6);
+    --tv-shadow: rgba(0, 0, 0, 0.6);
+    color-scheme: dark;
+}
+[data-app-theme="light"] {
+    --tv-bg: #e9eef5;
+    --tv-bg-card: #ffffff;
+    --tv-surface: #ffffff;
+    --tv-surface-float: rgba(255, 255, 255, 0.92);
+    --tv-surface-popup: #ffffff;
+    --tv-input-bg: #f8fafc;
+    --tv-text: #0f172a;
+    --tv-text-dim: #475569;
+    --tv-border: #cbd5e1;
+    --tv-accent: #5054ef;
+    --tv-accent-text: #4338ca;
+    --tv-accent-fill: #5054ef;
+    --tv-accent-contrast: #ffffff;
+    --tv-accent-soft: rgba(80, 84, 239, 0.12);
+    --tv-focus: #5054ef;
+    --tv-focus-halo: rgba(80, 84, 239, 0.3);
+    --tv-glow: rgba(80, 84, 239, 0.08);
+    --tv-error: #b91c1c;
+    --tv-track: rgba(15, 23, 42, 0.12);
+    --tv-cover-bg: #e2e8f0;
+    --tv-scrim: rgba(15, 23, 42, 0.35);
+    --tv-shadow: rgba(15, 23, 42, 0.18);
+    color-scheme: light;
+}
+[data-app-theme="sepia"] {
+    --tv-bg: #eee2ca;
+    --tv-bg-card: #fff7e8;
+    --tv-surface: #fff7e8;
+    --tv-surface-float: rgba(255, 247, 232, 0.92);
+    --tv-surface-popup: #fff7e8;
+    --tv-input-bg: #fdf7eb;
+    --tv-text: #3b2a1a;
+    --tv-text-dim: #6b5744;
+    --tv-border: #ccb78e;
+    --tv-accent: #b45309;
+    --tv-accent-text: #92400e;
+    --tv-accent-fill: #b45309;
+    --tv-accent-contrast: #ffffff;
+    --tv-accent-soft: rgba(180, 83, 9, 0.12);
+    --tv-focus: #b45309;
+    --tv-focus-halo: rgba(180, 83, 9, 0.3);
+    --tv-glow: rgba(180, 83, 9, 0.08);
+    --tv-error: #b91c1c;
+    --tv-track: rgba(59, 42, 26, 0.14);
+    --tv-cover-bg: #f6e9d0;
+    --tv-scrim: rgba(59, 42, 26, 0.35);
+    --tv-shadow: rgba(59, 42, 26, 0.2);
+    color-scheme: light;
+}
+[data-app-theme="blue"] {
+    --tv-bg: #08192d;
+    --tv-bg-card: #173253;
+    --tv-surface: #071426;
+    --tv-surface-float: rgba(7, 20, 38, 0.9);
+    --tv-surface-popup: #173253;
+    --tv-input-bg: #071324;
+    --tv-text: #e6f1ff;
+    --tv-text-dim: #a8b2cf;
+    --tv-border: rgba(100, 255, 218, 0.2);
+    --tv-accent: #64ffda;
+    --tv-accent-text: #a5f3fc;
+    --tv-accent-fill: #64ffda;
+    --tv-accent-contrast: #0a192f;
+    --tv-accent-soft: rgba(100, 255, 218, 0.14);
+    --tv-focus: #64ffda;
+    --tv-focus-halo: rgba(100, 255, 218, 0.3);
+    --tv-glow: rgba(100, 255, 218, 0.08);
+    --tv-error: #fca5a5;
+    --tv-track: rgba(230, 241, 255, 0.16);
+    --tv-cover-bg: #214369;
+    --tv-scrim: rgba(2, 12, 27, 0.6);
+    --tv-shadow: rgba(0, 0, 0, 0.5);
+    color-scheme: dark;
+}
+[data-app-theme="aquamarine"] {
+    --tv-bg: #12313e;
+    --tv-bg-card: #20495a;
+    --tv-surface: #0d2530;
+    --tv-surface-float: rgba(13, 37, 48, 0.9);
+    --tv-surface-popup: #20495a;
+    --tv-input-bg: #0f2c38;
+    --tv-text: #f8f8f2;
+    --tv-text-dim: #c0ced8;
+    --tv-border: rgba(228, 125, 13, 0.3);
+    --tv-accent: #e47d0d;
+    --tv-accent-text: #ffc078;
+    --tv-accent-fill: #e47d0d;
+    --tv-accent-contrast: #04161d;
+    --tv-accent-soft: rgba(228, 125, 13, 0.18);
+    --tv-focus: #ffb454;
+    --tv-focus-halo: rgba(255, 180, 84, 0.35);
+    --tv-glow: rgba(228, 125, 13, 0.1);
+    --tv-error: #fca5a5;
+    --tv-track: rgba(248, 248, 242, 0.16);
+    --tv-cover-bg: #2a596b;
+    --tv-scrim: rgba(4, 22, 29, 0.6);
+    --tv-shadow: rgba(0, 0, 0, 0.5);
+    color-scheme: dark;
+}
+[data-app-theme="ironman"] {
+    --tv-bg: #0f0f12;
+    --tv-bg-card: #2b2424;
+    --tv-surface: #18181b;
+    --tv-surface-float: rgba(24, 24, 27, 0.9);
+    --tv-surface-popup: #2b2424;
+    --tv-input-bg: #1c1c20;
+    --tv-text: #f4f4f5;
+    --tv-text-dim: #a1a1aa;
+    --tv-border: rgba(220, 38, 38, 0.35);
+    --tv-accent: #dc2626;
+    --tv-accent-text: #f87171;
+    --tv-accent-fill: #dc2626;
+    --tv-accent-contrast: #ffffff;
+    --tv-accent-soft: rgba(220, 38, 38, 0.18);
+    --tv-focus: #f87171;
+    --tv-focus-halo: rgba(248, 113, 113, 0.35);
+    --tv-glow: rgba(220, 38, 38, 0.1);
+    --tv-error: #fca5a5;
+    --tv-track: rgba(244, 244, 245, 0.14);
+    --tv-cover-bg: #3a2d2b;
+    --tv-scrim: rgba(0, 0, 0, 0.6);
+    --tv-shadow: rgba(0, 0, 0, 0.6);
+    color-scheme: dark;
+}
+[data-app-theme="epaper"] {
+    --tv-bg: #e5e5e5;
+    --tv-bg-card: #ffffff;
+    --tv-surface: #ffffff;
+    --tv-surface-float: #ffffff;
+    --tv-surface-popup: #ffffff;
+    --tv-input-bg: #ffffff;
+    --tv-text: #000000;
+    --tv-text-dim: #000000;
+    --tv-border: #000000;
+    --tv-accent: #000000;
+    --tv-accent-text: #333333;
+    --tv-accent-fill: #000000;
+    --tv-accent-contrast: #ffffff;
+    --tv-accent-soft: #e5e5e5;
+    --tv-focus: #000000;
+    --tv-focus-halo: transparent;
+    --tv-glow: transparent;
+    --tv-error: #000000;
+    --tv-track: #bdbdbd;
+    --tv-cover-bg: #e8e8e8;
+    --tv-scrim: rgba(0, 0, 0, 0.35);
+    --tv-shadow: transparent;
+    color-scheme: light;
+}
+
+:root {
     --tv-drawer-expanded: 320px;
 }
 
@@ -13,16 +214,16 @@
 /* 리모컨/키보드 포커스가 TV 시청 거리에서도 뚜렷하게 보이도록 공통 포커스 링 적용 */
 button:focus-visible,
 .tv-card:focus-visible {
-    outline: 6px solid var(--tv-accent);
+    outline: 6px solid var(--tv-focus);
     outline-offset: 3px;
-    box-shadow: 0 0 0 6px rgba(168, 85, 247, 0.35);
+    box-shadow: 0 0 0 6px var(--tv-focus-halo);
 }
 
 html, body {
     margin: 0;
     height: 100%;
     background-color: var(--tv-bg);
-    background-image: radial-gradient(circle at 15% 20%, rgba(168, 85, 247, 0.12), transparent 30%);
+    background-image: radial-gradient(circle at 15% 20%, var(--tv-glow), transparent 30%);
     color: var(--tv-text);
     font-family: 'Pretendard', 'Noto Sans KR', system-ui, sans-serif;
     overflow: hidden;
@@ -43,7 +244,7 @@ button {
     width: 52px;
     height: 52px;
     border-radius: 50%;
-    background: rgba(10, 14, 24, 0.8);
+    background: var(--tv-surface-float);
     backdrop-filter: blur(10px);
     border: 1px solid var(--tv-border);
     color: var(--tv-text);
@@ -56,7 +257,7 @@ button {
 
 .tv-drawer-toggle:hover,
 .tv-drawer-toggle:focus-visible {
-    color: var(--tv-accent);
+    color: var(--tv-accent-text);
     border-color: var(--tv-accent);
 }
 
@@ -74,7 +275,7 @@ button {
     bottom: 0;
     width: var(--tv-drawer-expanded);
     max-width: 82vw;
-    background: rgba(10, 14, 24, 0.96);
+    background: var(--tv-surface);
     backdrop-filter: blur(14px);
     border-right: 1px solid var(--tv-border);
     z-index: 35;
@@ -82,7 +283,7 @@ button {
     flex-direction: column;
     transform: translateX(-100%);
     transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
-    box-shadow: 8px 0 40px rgba(0, 0, 0, 0.5);
+    box-shadow: 8px 0 40px var(--tv-shadow);
 }
 
 .tv-drawer.expanded {
@@ -106,7 +307,7 @@ button {
     font-weight: 700;
 }
 
-.tv-drawer-header-title i { color: var(--tv-accent); }
+.tv-drawer-header-title i { color: var(--tv-accent-text); }
 
 .tv-drawer-close {
     background: none;
@@ -123,8 +324,8 @@ button {
 
 .tv-drawer-close:hover,
 .tv-drawer-close:focus-visible {
-    color: var(--tv-accent);
-    background: rgba(168, 85, 247, 0.12);
+    color: var(--tv-accent-text);
+    background: var(--tv-accent-soft);
 }
 
 .tv-drawer-body {
@@ -182,8 +383,8 @@ button {
 .tv-drawer-item:hover,
 .tv-drawer-item:focus-visible,
 .tv-drawer-item.active {
-    background: rgba(168, 85, 247, 0.16);
-    color: var(--tv-accent);
+    background: var(--tv-accent-soft);
+    color: var(--tv-accent-text);
 }
 
 #tv-drawer-home {
@@ -196,7 +397,7 @@ button {
 .tv-drawer-scrim {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--tv-scrim);
     z-index: 30;
     opacity: 0;
     pointer-events: none;
@@ -217,7 +418,7 @@ button {
     height: 52px;
     padding: 0 1.2rem 0 1rem;
     border-radius: 999px;
-    background: rgba(10, 14, 24, 0.8);
+    background: var(--tv-surface-float);
     backdrop-filter: blur(10px);
     border: 1px solid var(--tv-border);
     color: var(--tv-text);
@@ -230,7 +431,7 @@ button {
 
 .tv-account-badge:hover,
 .tv-account-badge:focus-visible {
-    color: var(--tv-accent);
+    color: var(--tv-accent-text);
     border-color: var(--tv-accent);
 }
 
@@ -248,11 +449,11 @@ button {
     right: 1.4rem;
     z-index: 45;
     width: 260px;
-    background: rgba(15, 20, 32, 0.98);
+    background: var(--tv-surface-popup);
     backdrop-filter: blur(14px);
     border: 1px solid var(--tv-border);
     border-radius: 14px;
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 12px 40px var(--tv-shadow);
     padding: 1.2rem;
 }
 
@@ -275,9 +476,15 @@ button {
     padding: 0.8rem 1rem;
     border-radius: 10px;
     border: 1px solid var(--tv-border);
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--tv-input-bg);
     color: var(--tv-text);
     font-size: 1rem;
+}
+
+/* 브라우저 기본 자리표시자 색은 어두운 테마 입력 칸에서 4.5:1이 안 된다. */
+.tv-login-input::placeholder {
+    color: var(--tv-text-dim);
+    opacity: 1;
 }
 
 .tv-login-input:focus {
@@ -286,7 +493,7 @@ button {
 }
 
 .tv-login-error {
-    color: #f87171;
+    color: var(--tv-error);
     font-size: 0.9rem;
 }
 
@@ -295,7 +502,7 @@ button {
     padding: 0.8rem 1rem;
     border-radius: 10px;
     border: 1px solid var(--tv-border);
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--tv-bg-card);
     color: var(--tv-text);
     font-size: 1rem;
     display: flex;
@@ -304,15 +511,15 @@ button {
     gap: 0.6rem;
 }
 
-.tv-popup-btn:hover { border-color: var(--tv-accent); color: var(--tv-accent); }
+.tv-popup-btn:hover { border-color: var(--tv-accent); color: var(--tv-accent-text); }
 
 .tv-popup-btn-primary {
-    background: var(--tv-accent);
-    border-color: var(--tv-accent);
-    color: #fff;
+    background: var(--tv-accent-fill);
+    border-color: var(--tv-accent-fill);
+    color: var(--tv-accent-contrast);
 }
 
-.tv-popup-btn-primary:hover { color: #fff; opacity: 0.9; }
+.tv-popup-btn-primary:hover { color: var(--tv-accent-contrast); opacity: 0.9; }
 
 /* ---------- 메인 콘텐츠 (드로어가 오버레이라 항상 전체 폭 사용) ---------- */
 .tv-main {
@@ -333,7 +540,7 @@ button {
     margin: 0 0 1.1rem;
 }
 
-.tv-row-title i { color: var(--tv-accent); }
+.tv-row-title i { color: var(--tv-accent-text); }
 
 .tv-category-header {
     display: flex;
@@ -361,7 +568,7 @@ button {
 .tv-sort-toggle:hover,
 .tv-sort-toggle:focus-visible {
     border-color: var(--tv-accent);
-    color: var(--tv-accent);
+    color: var(--tv-accent-text);
 }
 
 .tv-row-track {
@@ -408,7 +615,7 @@ button {
     width: 100%;
     aspect-ratio: 3 / 4;
     object-fit: cover;
-    background: #1e293b;
+    background: var(--tv-cover-bg);
     display: block;
 }
 
@@ -430,13 +637,13 @@ button {
     margin-top: 0.5rem;
     height: 4px;
     border-radius: 2px;
-    background: rgba(255, 255, 255, 0.1);
+    background: var(--tv-track);
     overflow: hidden;
 }
 
 .tv-card-progress-fill {
     height: 100%;
-    background: var(--tv-accent);
+    background: var(--tv-accent-text);
 }
 
 .tv-load-more {
@@ -450,8 +657,24 @@ button {
     font-size: 1rem;
 }
 
-.tv-load-more:hover { border-color: var(--tv-accent); color: var(--tv-accent); }
+.tv-load-more:hover { border-color: var(--tv-accent); color: var(--tv-accent-text); }
 
 @media (max-width: 900px) {
     .tv-main { padding: 1.6rem 1.4rem 3rem; padding-top: 5rem; }
+}
+
+/* 전자잉크: 주 화면(style.css)처럼 흑백으로 그리고 그림자·흐림·움직임을 뺀다. filter는 뿌리 요소에만 건다(고정 위치 요소의 기준 상자를 만들지 않는다). */
+:root[data-app-theme="epaper"] {
+    filter: grayscale(1);
+}
+
+[data-app-theme="epaper"] * {
+    backdrop-filter: none !important;
+    box-shadow: none !important;
+    transition: none !important;
+}
+
+[data-app-theme="epaper"] .tv-card:hover,
+[data-app-theme="epaper"] .tv-card:focus-visible {
+    transform: none;
 }

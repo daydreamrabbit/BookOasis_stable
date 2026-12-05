@@ -21,6 +21,73 @@ function getSidebarElements() {
   return { content, btn, mobileHeaderBtn, mobileCloseBtn, mobileBackdrop, desktopBtn, infoBtnMobile, infoBtnDesktop, brandHome, btnIcon };
 }
 
+function translateSidebarLabel(key, fallback) {
+  const value = window.i18n?.t?.(key, fallback);
+  return value && value !== key ? value : fallback;
+}
+
+function setControlLabel(control, label) {
+  if (!control?.setAttribute) return;
+  control.setAttribute('aria-label', label);
+  if (control.hasAttribute?.('title')) control.setAttribute('title', label);
+}
+
+// 모바일 메뉴 버튼, 서랍의 닫기 버튼, 배경 버튼의 이름을 현재 언어와 열림 상태에 맞춘다.
+function syncMobileMenuLabels(isOpen) {
+  const { mobileHeaderBtn, mobileCloseBtn, mobileBackdrop } = getSidebarElements();
+  const closeLabel = translateSidebarLabel('sidebar.menu_close', '메뉴 닫기');
+  setControlLabel(mobileHeaderBtn, isOpen ? closeLabel : translateSidebarLabel('sidebar.menu_open', '메뉴 열기'));
+  setControlLabel(mobileCloseBtn, closeLabel);
+  setControlLabel(mobileBackdrop, closeLabel);
+}
+
+// 모바일 서랍이 열려 있는 동안에만 포커스를 서랍 안에 가둔다(utils/focus_trap.js가 만든 전역).
+// 열면 닫기 버튼으로 포커스가 가고, Escape로 닫히며, 닫히면 메뉴 버튼으로 돌아간다.
+// 이 모듈은 테스트에서 단독으로 로드되므로 정적 import 대신 window 전역을 쓴다.
+function syncDrawerFocusTrap(isOpen, initialFocus = null) {
+  const focusManager = window.bookOasisFocus;
+  if (!focusManager) return;
+  const { content, mobileHeaderBtn, mobileBackdrop } = getSidebarElements();
+  if (!content) return;
+  if (!isOpen || !isMobileLayout()) {
+    focusManager.deactivate(content);
+    return;
+  }
+  focusManager.activate(content, {
+    label: translateSidebarLabel('sidebar.menu_title', '메뉴'),
+    initialFocus: initialFocus || '#btn-mobile-sidebar-close',
+    returnFocus: mobileHeaderBtn,
+    keepInteractive: [mobileBackdrop],
+    onEscape: () => setSidebarMenuOpen(false),
+    // 서랍 안의 버튼이 대화상자를 열면 대화상자가 서랍 밑에 깔리므로 서랍을 먼저 닫는다.
+    // 대화상자가 닫히면(Escape·취소·저장) 서랍을 다시 열고 그 버튼으로 포커스를 돌려준다.
+    onCovered: ({ opener } = {}) => {
+      const selector = opener && content.contains(opener) ? describeDrawerControl(opener) : null;
+      setSidebarMenuOpen(false);
+      if (!selector) return undefined;
+      return () => {
+        if (isMobileLayout()) setSidebarMenuOpen(true, { initialFocus: selector });
+      };
+    },
+  });
+}
+
+// 서랍 안 조작을 다시 찾을 선택자. 저장 뒤 목록이 다시 그려져 요소가 바뀌어도 같은 버튼을 찾는다.
+function describeDrawerControl(el) {
+  const escape = value => (window.CSS?.escape ? window.CSS.escape(value) : String(value).replace(/["\\]/g, '\\$&'));
+  if (el.id) return `#${escape(el.id)}`;
+  const marks = ['data-role', 'data-id', 'data-category-id']
+    .filter(name => el.hasAttribute(name))
+    .map(name => `[${name}="${escape(el.getAttribute(name))}"]`);
+  return marks.length ? el.localName + marks.join('') : null;
+}
+
+// 모바일 머리글의 BookOasis 제목은 홈으로 가는 버튼 역할을 한다. 이름은 화면 언어를 따른다.
+function syncBrandHomeLabel() {
+  const { brandHome } = getSidebarElements();
+  if (brandHome) brandHome.setAttribute('aria-label', translateSidebarLabel('sidebar.brand_home', 'BookOasis 홈으로 이동'));
+}
+
 export function syncSidebarResponsiveControls() {
   const { content, btn, mobileHeaderBtn, mobileBackdrop, desktopBtn, infoBtnMobile, infoBtnDesktop, brandHome } = getSidebarElements();
   const mobile = isMobileLayout();
@@ -43,7 +110,7 @@ export function syncSidebarResponsiveControls() {
   if (brandHome) {
     brandHome.setAttribute('role', 'button');
     brandHome.setAttribute('tabindex', '0');
-    brandHome.setAttribute('aria-label', 'BookOasis 홈으로 이동');
+    syncBrandHomeLabel();
   }
   if (!mobile) {
     document.body?.classList?.remove('mobile-sidebar-open');
@@ -53,6 +120,7 @@ export function syncSidebarResponsiveControls() {
       content.classList.remove('show');
       content.dataset.open = '0';
     }
+    syncDrawerFocusTrap(false);
   }
 }
 
@@ -63,7 +131,7 @@ function scheduleSidebarResponsiveSync() {
 }
 
 function setSidebarMenuOpen(isOpen, options = {}) {
-  const { resetScrollTop = false } = options;
+  const { resetScrollTop = false, initialFocus = null } = options;
   const { content, btn, mobileHeaderBtn, mobileBackdrop, btnIcon } = getSidebarElements();
   if (!content) return false;
 
@@ -77,12 +145,13 @@ function setSidebarMenuOpen(isOpen, options = {}) {
     if (btn) btn.setAttribute('aria-expanded', 'true');
     if (mobileHeaderBtn) {
       mobileHeaderBtn.setAttribute('aria-expanded', 'true');
-      mobileHeaderBtn.setAttribute('aria-label', '메뉴 닫기');
       mobileHeaderBtn.querySelector('i')?.classList.replace('fa-bars', 'fa-xmark');
     }
     if (mobileBackdrop) mobileBackdrop.hidden = false;
     document.body?.classList?.add('mobile-sidebar-open');
     content.dataset.open = '1';
+    syncMobileMenuLabels(true);
+    syncDrawerFocusTrap(true, initialFocus);
     return true;
   }
 
@@ -92,12 +161,13 @@ function setSidebarMenuOpen(isOpen, options = {}) {
   if (btn) btn.setAttribute('aria-expanded', 'false');
   if (mobileHeaderBtn) {
     mobileHeaderBtn.setAttribute('aria-expanded', 'false');
-    mobileHeaderBtn.setAttribute('aria-label', '메뉴 열기');
     mobileHeaderBtn.querySelector('i')?.classList.replace('fa-xmark', 'fa-bars');
   }
   if (mobileBackdrop) mobileBackdrop.hidden = true;
   document.body?.classList?.remove('mobile-sidebar-open');
   content.dataset.open = '0';
+  syncMobileMenuLabels(false);
+  syncDrawerFocusTrap(false);
   return true;
 }
 
@@ -155,6 +225,8 @@ export function syncSidebarMenuState() {
     if (mobileBackdrop) mobileBackdrop.hidden = true;
     if (btn) btn.setAttribute('aria-expanded', 'false');
     if (mobileHeaderBtn) mobileHeaderBtn.setAttribute('aria-expanded', 'false');
+    syncMobileMenuLabels(false);
+    syncDrawerFocusTrap(false);
     return;
   }
 
@@ -163,7 +235,6 @@ export function syncSidebarMenuState() {
   if (btnIcon) btnIcon.className = isOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-bars';
   if (mobileHeaderBtn) {
     mobileHeaderBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-    mobileHeaderBtn.setAttribute('aria-label', isOpen ? '메뉴 닫기' : '메뉴 열기');
     const icon = mobileHeaderBtn.querySelector('i');
     if (icon) icon.className = isOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-bars';
   }
@@ -171,6 +242,8 @@ export function syncSidebarMenuState() {
   document.body?.classList?.toggle('mobile-sidebar-open', isOpen && isMobileLayout());
   content.dataset.open = isOpen ? '1' : '0';
   content.hidden = !isOpen;
+  syncMobileMenuLabels(isOpen);
+  syncDrawerFocusTrap(isOpen);
 }
 
 // category/index.js가 그리는 항목들은 라벨이 <span>으로 감싸여 있지 않고 아이콘 뒤에 맨
@@ -181,6 +254,76 @@ function extractMenuItemLabel(item) {
   const clone = item.cloneNode(true);
   clone.querySelectorAll('i, button, small, div').forEach((el) => el.remove());
   return clone.textContent.replace(/\s+/g, ' ').trim();
+}
+
+// 사이드바 목적지(li.menu-item)는 클릭 delegation으로만 동작한다. 마크업과 클릭 처리는 그대로 두고
+// Tab으로 닿을 수 있게 하고(tabindex), 링크로 읽히게 하며(role), 현재 위치를 aria-current로 알린다.
+// 항목은 category/index.js가 수시로 다시 그리므로 목록이 바뀔 때마다 다시 붙인다.
+function syncSidebarItemSemantics(list) {
+  const setAttribute = (el, name, value) => {
+    if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  };
+  // <li>가 링크 역할을 가지면 목록 구조가 맞지 않으므로, 목록 역할은 걷어 내고 내비게이션 영역으로 묶는다.
+  const wrapper = list.closest('.sidebar-menu-wrapper');
+  if (wrapper) {
+    setAttribute(wrapper, 'role', 'navigation');
+    setAttribute(wrapper, 'aria-label', translateSidebarLabel('sidebar.menu_title', '메뉴'));
+  }
+  setAttribute(list, 'role', 'none');
+  list.querySelectorAll('ul, li:not(.menu-item)').forEach(el => setAttribute(el, 'role', 'none'));
+
+  list.querySelectorAll('li.menu-item').forEach((item) => {
+    const isAction = item.dataset.role === 'sidebar-show-more';
+    setAttribute(item, 'role', isAction ? 'button' : 'link');
+    setAttribute(item, 'tabindex', '0');
+    if (!isAction && item.classList.contains('active')) setAttribute(item, 'aria-current', 'page');
+    else item.removeAttribute('aria-current');
+    // 항목 안에 버튼(고정, 추가, 휴지통)이 있으면 그 이름까지 섞여 읽히므로 라벨만 이름으로 준다.
+    if (item.querySelector('button')) {
+      const label = extractMenuItemLabel(item);
+      if (label) {
+        setAttribute(item, 'aria-label', label);
+        item.dataset.navLabel = '1';
+      }
+    } else if (item.dataset.navLabel === '1') {
+      item.removeAttribute('aria-label');
+      delete item.dataset.navLabel;
+    }
+  });
+}
+
+function handleSidebarItemKeydown(event) {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  if (event.defaultPrevented || event.repeat || event.isComposing
+    || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  // 항목 안의 버튼은 각자 처리하므로, 항목 자신에 포커스가 있을 때만 클릭으로 바꾼다.
+  const item = event.target;
+  if (!item?.matches?.('.sidebar-menu li.menu-item')) return;
+  // 뷰어와 오디오 플레이어가 열려 있으면 Space/Enter는 그쪽 단축키다.
+  if (document.getElementById('media-viewer-modal')?.style.display === 'flex'
+    || document.getElementById('audio-player-modal')?.style.display === 'block') return;
+  event.preventDefault();
+  event.stopPropagation();
+  item.click();
+}
+
+function initSidebarItemKeyboardAccess() {
+  const list = document.getElementById('sidebar-categories');
+  if (!list || list.dataset.keyboardAccessBound === '1') return;
+  list.dataset.keyboardAccessBound = '1';
+  syncSidebarItemSemantics(list);
+  if (typeof MutationObserver === 'function') {
+    new MutationObserver(() => syncSidebarItemSemantics(list))
+      .observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+  }
+  // 캡처 단계에서 받는다: 모바일 서랍이 열려 있을 때 서랍 밖으로는 keydown이 올라가지 않는다.
+  document.addEventListener('keydown', handleSidebarItemKeydown, true);
+  window.addEventListener('bookoasis_language_changed', () => {
+    syncSidebarItemSemantics(list);
+    syncSidebarMenuState();
+    syncBrandHomeLabel();
+  });
+  document.addEventListener('i18nReady', syncBrandHomeLabel);
 }
 
 // 접힘(아이콘 전용) 모드에서는 텍스트 라벨이 사라지므로, 남은 아이콘에 네이티브 title
@@ -370,6 +513,7 @@ export function initSidebarInteractions() {
   initSidebarToggleButton();
   initSidebarAutoClose();
   initSidebarCategorySync();
+  initSidebarItemKeyboardAccess();
   initSidebarViewportRecovery();
   // 최초 로드 시에도(백그라운드 복귀 경로와 무관하게) 계산된 display 값과 실제 화면에
   // 그려지는 것이 어긋나는 iOS WebKit 리페인트 버그가 재현됐다(로그상 display는 전부

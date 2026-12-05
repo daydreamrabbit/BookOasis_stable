@@ -2,14 +2,18 @@
 import os
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+
+def _history_path():
+    import database
+    return Path(os.environ.get('BOOKOASIS_METADATA_HISTORY_DB') or os.path.join(database.DB_DIR, 'metadata_collection_history.db'))
 
 
 @contextmanager
 def connection():
-    import database
-    path = os.environ.get('BOOKOASIS_METADATA_HISTORY_DB') or os.path.join(database.DB_DIR, 'metadata_collection_history.db')
-    db = sqlite3.connect(path, timeout=10)
+    db = sqlite3.connect(_history_path(), timeout=10)
     db.row_factory = sqlite3.Row
     try:
         db.executescript('''
@@ -69,11 +73,63 @@ def record_event(run_id, db_type, library_id, library_name, event, details):
                         int(details.get('matched',0)), int(details.get('updated',0)), run_id))
 
 
-def get_history(run_id='', page=1, query='', status='', library_id=None, db_type=''):
+@contextmanager
+def _read_connection():
+    path = _history_path()
+    if not path.is_file():
+        yield None
+        return
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=10)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute('BEGIN')
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('runs','entries')")}
+        if tables and tables != {'runs', 'entries'}:
+            raise sqlite3.DatabaseError('Incomplete collection history schema')
+        yield db if tables else None
+
+
+# Apply the same retention and interrupted-run rules as the writer as a read
+# projection. An administrator opening settings cannot initialize or prune storage.
+_READ_VIEW = """
+WITH cutoff(stale,expired) AS (VALUES (?,?)),
+normalized AS (
+    SELECT id,db_type,library_id,library_name,started,updated,
+           CASE WHEN status='running' AND updated<stale THEN 'interrupted' ELSE status END status,
+           total,processed,matched,applied,
+           CASE WHEN status='running' AND updated<stale THEN '' ELSE current_title END current_title
+    FROM main.runs JOIN cutoff
+),
+runs AS (
+    SELECT n.* FROM normalized n JOIN cutoff
+    WHERE status='running' OR (started>=expired AND id IN
+        (SELECT id FROM normalized WHERE status!='running' ORDER BY started DESC LIMIT 1000))
+),
+entries AS (
+    SELECT e.run_id,e.book_id,e.title,
+           CASE WHEN e.status='searching' AND r.status='interrupted' THEN 'interrupted' ELSE e.status END status,
+           e.sources,
+           CASE WHEN e.status='searching' AND r.status='interrupted' THEN '수집이 중단되어 결과를 확인할 수 없습니다.'
+                ELSE e.reason END reason,e.updated
+    FROM main.entries e JOIN runs r ON r.id=e.run_id
+)
+"""
+
+
+def get_history(run_id='', page=1, query='', status='', library_id=None, db_type='', *, scope_type=False):
+    """Read a retained snapshot and optionally scope details and options by type."""
     page = max(1, int(page)); query = str(query)[:200]; status = str(status)[:32]
-    with connection() as db:
+    with _read_connection() as db:
+        if db is None:
+            return None if run_id else dict(items=[], total=0, page=page, page_size=50, libraries=[])
+        now = time.time()
+        def select(query, params=()):
+            return db.execute(_READ_VIEW + query, (now - 86400, now - 30*86400, *params))
         if run_id:
-            run = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
+            if scope_type and db_type:
+                run = select('SELECT * FROM runs WHERE id=? AND db_type=?', (run_id, db_type)).fetchone()
+            else:
+                run = select('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
             if not run:
                 return None
             clauses, args = ['run_id=?'], [run_id]
@@ -82,8 +138,8 @@ def get_history(run_id='', page=1, query='', status='', library_id=None, db_type
             if status:
                 clauses.append('status=?'); args.append(status)
             where = ' AND '.join(clauses)
-            count = db.execute('SELECT count(*) FROM entries WHERE '+where, args).fetchone()[0]
-            rows = db.execute('SELECT * FROM entries WHERE '+where+' ORDER BY updated DESC,book_id LIMIT 50 OFFSET ?', args+[(page-1)*50]).fetchall()
+            count = select('SELECT count(*) FROM entries WHERE '+where, args).fetchone()[0]
+            rows = select('SELECT * FROM entries WHERE '+where+' ORDER BY updated DESC,book_id LIMIT 50 OFFSET ?', args+[(page-1)*50]).fetchall()
             return dict(run=dict(run), items=[dict(r) for r in rows], total=count, page=page, page_size=50)
         clauses, args = ['1=1'], []
         if query:
@@ -95,8 +151,18 @@ def get_history(run_id='', page=1, query='', status='', library_id=None, db_type
         if db_type:
             clauses.append('r.db_type=?'); args.append(db_type)
         where = ' AND '.join(clauses)
-        count = db.execute('SELECT count(*) FROM runs r WHERE '+where, args).fetchone()[0]
-        rows = db.execute('SELECT r.* FROM runs r WHERE '+where+' ORDER BY started DESC,id LIMIT 50 OFFSET ?', args+[(page-1)*50]).fetchall()
-        libraries = db.execute('SELECT DISTINCT db_type,library_id,library_name FROM runs WHERE library_id IS NOT NULL ORDER BY db_type,library_id').fetchall()
+        count = select('SELECT count(*) FROM runs r WHERE '+where, args).fetchone()[0]
+        rows = select('SELECT r.* FROM runs r WHERE '+where+' ORDER BY started DESC,id LIMIT 50 OFFSET ?', args+[(page-1)*50]).fetchall()
+        libraries = select("""
+            SELECT db_type, library_id, library_name
+            FROM (
+                SELECT db_type, library_id, library_name,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY db_type, library_id ORDER BY started DESC, id DESC
+                       ) AS newest
+                FROM runs WHERE library_id IS NOT NULL
+            )
+            WHERE newest = 1 AND (?='' OR db_type=?) ORDER BY db_type, library_id
+        """, (db_type if scope_type else '', db_type)).fetchall()
         return dict(items=[dict(r) for r in rows], total=count, page=page, page_size=50,
                     libraries=[dict(r) for r in libraries])

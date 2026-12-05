@@ -1,0 +1,113 @@
+/* 설정 > 내 설정 탭 전용. 넓은 화면의 모양은 예전 인라인 스타일과 같다.
+   좁은 화면에서는 겹친 카드의 안쪽 여백을 줄여 라벨이 줄 너비를 쓰게 한다(일반 설정의 settings_narrow.css와 같은 폭). */
+.my-settings-card {
+    padding: 1.5rem;
+    border: 1px solid rgba(var(--app-panel-border-rgb), 0.05);
+    border-radius: 8px;
+    background: rgba(var(--app-panel-rgb), 0.25);
+    backdrop-filter: blur(10px);
+    color: var(--app-text-muted);
+}
+.my-settings-group {
+    padding: 1.25rem;
+    border: 1px solid color-mix(in srgb, var(--app-accent) 20%, transparent);
+    border-radius: 8px;
+    background: rgba(var(--app-panel-rgb), 0.4);
+}
+#settings-tab-my .library-form-group,
+#settings-tab-my .my-settings-check > span { min-width: 0; }
+/* 체크박스가 라벨 글자에 밀려 18px보다 작아지지 않게 한다. */
+#settings-tab-my input[type="checkbox"] { flex: none; }
+#settings-tab-my .my-settings-check-desc {
+    margin: 0.3rem 0 0 1.8rem;
+    color: var(--app-text-muted);
+    font-size: 0.78rem;
+}
+
+/* 저장 결과. 실패하면 번역된 안내와 문의 번호를 한 번씩 보여 준다. 비어 있으면 자리를 차지하지 않는다. */
+.my-settings-save-status {
+    margin: 0;
+    color: var(--app-text-secondary);
+    font-size: 0.85rem;
+    line-height: 1.5;
+}
+.my-settings-save-status:empty { display: none; }
+.my-settings-save-status p { margin: 0; }
+.my-settings-save-status[data-state="error"] {
+    padding-left: 0.6rem;
+    border-left: 3px solid #f59e0b;
+    color: var(--app-text-primary);
+}
+.library-form-group > .my-settings-save-status { margin-top: 0.4rem; }
+#settings-tab-my .my-settings-actions {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+}
+#settings-tab-my .my-settings-actions > .my-settings-save-status { flex: 1 1 14rem; }
+
+/* 화면 언어(이 브라우저에 저장). 목록은 i18n.js가 그리고 모양은 여기서 준다. */
+.my-settings-language { max-width: 480px; margin-bottom: 1rem; }
+/* .library-form-group label(흐린 글자)보다 앞서도록 탭 id로 묶는다. 다른 항목 라벨의 인라인 모양과 같다. */
+#settings-tab-my .my-settings-field-label {
+    display: block;
+    margin-bottom: 0.4rem;
+    color: var(--app-text-primary);
+    font-size: 0.9rem;
+    font-weight: 700;
+}
+#settings-tab-my .my-settings-field-label > i { margin-right: 0.3rem; color: var(--app-accent); }
+.my-settings-language .i18n-language-select {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 40px;
+    padding: 0.6rem 0.8rem;
+    border: 1px solid rgba(var(--app-panel-border-rgb), 0.1);
+    border-radius: 6px;
+    background: rgba(var(--app-panel-rgb), 0.6);
+    color: var(--app-text-primary);
+    font-size: 0.9rem;
+    cursor: pointer;
+}
+.my-settings-language-desc {
+    margin: 0.4rem 0 0;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    color: var(--app-text-secondary);
+    font-size: 0.8rem;
+    line-height: 1.5;
+}
+
+@media (max-width: 768px) {
+    /* 한글은 낱말 사이에서만 줄을 바꾸고, 공백 없는 긴 주소는 필요한 곳에서 끊는다. */
+    #settings-tab-my { word-break: keep-all; overflow-wrap: anywhere; }
+
+    /* 손가락으로 누르는 컨트롤과 체크박스 줄은 44px 이상. */
+    #settings-tab-my :is(button, select, input:not([type="checkbox"]):not([type="radio"])) {
+        box-sizing: border-box;
+        min-height: 44px;
+    }
+    #settings-tab-my .settings-checkbox-row,
+    #settings-tab-my .my-settings-check { min-height: 44px; }
+    #settings-tab-my .settings-checkbox-row label {
+        display: flex;
+        flex: 1;
+        align-items: center;
+        align-self: stretch;
+    }
+}
+
+@media (max-width: 480px) {
+    #settings-tab-my > .dashboard-section { padding: .75rem .6rem; }
+    /* 바깥 카드는 테두리 없이 묶음만 남기고, 안쪽 카드의 여백을 줄인다. */
+    .my-settings-card {
+        padding: .25rem 0 0;
+        border: 0;
+        background: none;
+        backdrop-filter: none;
+    }
+    .my-settings-group { padding: .9rem .7rem; }
+    #settings-tab-my .my-settings-check-desc { margin-left: 0; }
+    /* 꾸밈 아이콘(aria-hidden)을 빼서 라벨 글자가 다른 체크박스 줄과 같은 폭을 쓴다. */
+    #settings-tab-my .my-settings-check > i { display: none; }
+}

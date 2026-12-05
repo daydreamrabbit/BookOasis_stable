@@ -2,22 +2,27 @@
 """
 library_routes.py – 라이브러리(카테고리) CRUD 및 스케줄 관리 라우터
 """
-from api.helpers.route_helpers import error_response
-import sqlite3
 import threading
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, abort, current_app, request, jsonify
 from apscheduler.triggers.cron import CronTrigger
-from services.category_service import COVER_ASPECT_RATIOS, CategoryService, apply_running_scan_status
-from services.scheduler_service import run_scan_job, SchedulerService
-from api.auth import admin_required
+from services.category_service import COVER_ASPECT_RATIOS, CategoryService, LibraryFormError, apply_running_scan_status
+from services.scheduler_service import run_scan_job, SchedulerService, normalize_cron_expression
+from api.auth import admin_api_error, admin_mutation_json, admin_required, parse_account_access_flag
+from api.query_errors import database_busy, query_failure
+from utils.http_errors import failure_response, protect_reference, request_rejection
+from utils.request_reference import request_reference
+from utils.time_helper import library_scan_time_iso
 from utils.i18n import _t
-from api.helpers.validation import validate_library_paths, validate_library_media_compatibility, detect_library_media_mismatch, parse_remote_flag, normalize_rclone_url
+from utils.media_types import MEDIA_DB_TYPES
+from api.helpers.validation import validate_library_paths, detect_library_media_mismatch, parse_remote_flag, normalize_rclone_url
 from repositories.category_repository import CategoryRepository
+from repositories.library_group_errors import LibraryGroupNotFound
 import database
 
 library_bp = Blueprint('library', __name__)
 MAX_LIBRARY_NAME_LENGTH = 25
 MAX_LIBRARY_GROUP_NAME_LENGTH = 25
+_library_schedule_updates = threading.Lock()
 
 
 @library_bp.route('/api/media/libraries/<int:library_id>/watch', methods=['GET', 'POST'])
@@ -27,22 +32,29 @@ def library_watch(library_id):
     from services import folder_watch_store as store
     db_type = request.args.get('type', 'general')
     if db_type not in ('general', 'adult'):
-        return jsonify(success=False, error='폴더 감시는 일반/성인 도서 라이브러리에서 지원합니다.'), 400
-    lib = CategoryRepository.get_library_by_id(db_type, library_id)
-    if not lib:
-        return jsonify(success=False, error='라이브러리를 찾을 수 없습니다.'), 404
-    key = f'{db_type}:{library_id}'
-    if request.method == 'POST':
-        try:
-            data = request.get_json(silent=True)
-            if not isinstance(data, dict):
-                raise ValueError('JSON 설정이 필요합니다.')
-            store.configure(key, validate_config(data, lib))
-        except (ValueError, TypeError) as error:
-            return jsonify(success=False, error=str(error)), 400
-    response = jsonify(success=True, watch=status(key))
-    response.headers['Cache-Control'] = 'no-store'
-    return response
+        return jsonify(success=False, error_code='invalid_media_type',
+                       error='폴더 감시는 일반/성인 도서 라이브러리에서 지원합니다.'), 400
+    try:
+        lib = CategoryRepository.get_library_by_id(db_type, library_id)
+        if not lib:
+            return jsonify(success=False, error_code='library_not_found',
+                           error='라이브러리를 찾을 수 없습니다.'), 404
+        key = f'{db_type}:{library_id}'
+        if request.method == 'POST':
+            try:
+                data = request.get_json(silent=True)
+                if not isinstance(data, dict):
+                    raise ValueError('JSON 설정이 필요합니다.')
+                config = validate_config(data, lib)
+            except (ValueError, TypeError) as error:
+                return jsonify(success=False, error_code='invalid_watch_config', error=str(error)), 400
+            store.configure(key, config)
+        response = jsonify(success=True, watch=status(key))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    except Exception as error:
+        operation = 'read' if request.method == 'GET' else 'save'
+        return failure_response(error, 500, f'folder_watch_{operation}_failed', 'api.err_internal')
 
 
 def _parse_group_id(raw_value):
@@ -54,145 +66,233 @@ def _parse_group_id(raw_value):
         raise ValueError('올바르지 않은 그룹입니다.')
 
 
+def _form_media_type():
+    db_type = request.form.get('type', 'general')
+    if db_type not in MEDIA_DB_TYPES:
+        abort(admin_api_error('invalid_media_type', _t('api.library_group.invalid_type'), 400))
+    return db_type
+
+
+def _required_group_id():
+    try:
+        value = _parse_group_id(request.form.get('id'))
+    except ValueError:
+        value = None
+    if value is None or not 0 < value <= 2**63 - 1:
+        abort(admin_api_error('invalid_group_id', _t('api.library_group.invalid_id'), 400))
+    return value
+
+
+def _required_group_name():
+    name = request.form.get('name', '').strip()
+    if not name or len(name) > MAX_LIBRARY_GROUP_NAME_LENGTH:
+        abort(admin_api_error('invalid_group_name', _t('api.library_group.invalid_name'), 400))
+    return name
+
+
+def _group_write_failure(error, code, message_key):
+    if isinstance(error, LibraryGroupNotFound):
+        return admin_api_error('library_group_not_found', _t('api.library_group.not_found'), 400)
+    if database.is_unique_constraint_error(error):
+        return admin_api_error('library_group_name_exists', _t('api.library_group.name_exists'), 400)
+    return failure_response(error, 500, code, message_key)
+
+
 @library_bp.route('/api/media/library-groups/add', methods=['POST'])
 @admin_required
 def add_library_group():
-    db_type = request.form.get('type', 'general')
-    name = request.form.get('name', '').strip()
-    if not name or len(name) > MAX_LIBRARY_GROUP_NAME_LENGTH:
-        return jsonify({'success': False, 'error': '그룹 이름은 1~25자로 입력해 주세요.'}), 400
+    db_type, name = _form_media_type(), _required_group_name()
     try:
         group_id = CategoryService.add_library_group(db_type, name)
-        return jsonify({'success': True, 'group_id': group_id, 'message': '그룹을 추가했습니다.'})
     except Exception as error:
-        error_text = str(error)
-        if 'UNIQUE' in error_text or 'Duplicate' in error_text or '1062' in error_text:
-            error_text = '같은 이름의 그룹이 이미 있습니다.'
-        return jsonify({'success': False, 'error': error_text}), 400
+        return _group_write_failure(error, 'library_group_add_failed', 'category.group_add_failed')
+    return jsonify(success=True, group_id=group_id, message=_t('api.library_group.added'))
 
 
 @library_bp.route('/api/media/library-groups/edit', methods=['POST'])
 @admin_required
 def edit_library_group():
-    db_type = request.form.get('type', 'general')
-    name = request.form.get('name', '').strip()
+    db_type, group_id, name = _form_media_type(), _required_group_id(), _required_group_name()
     try:
-        group_id = int(request.form.get('id', ''))
         CategoryService.edit_library_group(db_type, group_id, name)
-        return jsonify({'success': True, 'message': '그룹 이름을 변경했습니다.'})
     except Exception as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+        return _group_write_failure(error, 'library_group_edit_failed', 'category.group_rename_failed')
+    return jsonify(success=True, message=_t('api.library_group.renamed'))
 
 
 @library_bp.route('/api/media/library-groups/delete', methods=['POST'])
 @admin_required
 def delete_library_group():
-    db_type = request.form.get('type', 'general')
+    db_type, group_id = _form_media_type(), _required_group_id()
     try:
-        group_id = int(request.form.get('id', ''))
         CategoryService.delete_library_group(db_type, group_id)
-        return jsonify({'success': True, 'message': '그룹을 삭제하고 하위 카테고리를 미분류로 이동했습니다.'})
     except Exception as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+        return _group_write_failure(error, 'library_group_delete_failed', 'category.group_delete_failed')
+    return jsonify(success=True, message=_t('api.library_group.deleted'))
+
+
+def _library_kind_write_failure(error, operation):
+    if database_busy(error):
+        return query_failure(error)
+    return failure_response(error, 500, f'library_kind_{operation}_failed', f'api.library_kind.{operation}_failed')
 
 
 @library_bp.route('/api/media/library-kinds/add', methods=['POST'])
 @admin_required
 def add_library_kind():
     """카테고리 속성(만화/도서/잡지 등) 종류 추가 (관리자 전용)"""
-    db_type = request.form.get('type', 'general')
+    db_type = _form_media_type()
     try:
         code = CategoryService.add_library_kind(
             db_type, request.form.get('code', ''), request.form.get('name', '')
         )
-        return jsonify({'success': True, 'code': code, 'message': '속성을 추가했습니다.'})
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+        return jsonify({'success': True, 'code': code, 'message': _t('api.library_kind.added')})
+    except LibraryFormError as error:
+        return request_rejection(400, error.code, error.key, **error.values)
     except Exception as error:
-        error_text = str(error)
-        if 'UNIQUE' in error_text or 'Duplicate' in error_text or '1062' in error_text:
-            return jsonify({'success': False, 'error': '같은 코드 또는 이름의 속성이 이미 있습니다.'}), 400
-        return error_response(error)
+        return _library_kind_write_failure(error, 'add')
 
 
 @library_bp.route('/api/media/library-kinds/edit', methods=['POST'])
 @admin_required
 def edit_library_kind():
     """속성 이름 변경 (코드는 바꿀 수 없다)"""
-    db_type = request.form.get('type', 'general')
+    db_type = _form_media_type()
     try:
         CategoryService.edit_library_kind(db_type, request.form.get('code', ''), request.form.get('name', ''))
-        return jsonify({'success': True, 'message': '속성 이름을 변경했습니다.'})
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+        return jsonify({'success': True, 'message': _t('api.library_kind.edited')})
+    except LibraryFormError as error:
+        return request_rejection(400, error.code, error.key, **error.values)
     except Exception as error:
-        return error_response(error)
+        return _library_kind_write_failure(error, 'edit')
 
 
 @library_bp.route('/api/media/library-kinds/delete', methods=['POST'])
 @admin_required
 def delete_library_kind():
     """속성 삭제 - 기본 속성과 사용 중인 속성은 삭제할 수 없다"""
-    db_type = request.form.get('type', 'general')
+    db_type = _form_media_type()
     try:
         CategoryService.delete_library_kind(db_type, request.form.get('code', ''))
-        return jsonify({'success': True, 'message': '속성을 삭제했습니다.'})
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+        return jsonify({'success': True, 'message': _t('api.library_kind.deleted')})
+    except LibraryFormError as error:
+        return request_rejection(400, error.code, error.key, **error.values)
     except Exception as error:
-        return error_response(error)
+        return _library_kind_write_failure(error, 'delete')
 
 
 @library_bp.route('/api/media/library-groups/move', methods=['POST'])
 @admin_required
 def move_library_groups():
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return request_rejection(400, 'invalid_group_order', 'api.library_mutation.group_order_invalid')
     db_type = payload.get('type', 'general')
+    if db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'invalid_media_type', 'api.library_group.invalid_type')
     try:
         CategoryService.move_library_groups(db_type, payload.get('items'))
-        return jsonify({'success': True, 'message': '그룹 순서를 저장했습니다.'})
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+    except ValueError:
+        return request_rejection(400, 'invalid_group_order', 'api.library_mutation.group_order_invalid')
     except Exception as error:
-        return error_response(error)
+        return failure_response(error, 500, 'group_order_failed', 'api.library_mutation.group_order_failed')
+    return jsonify(success=True, message=_t('api.library_mutation.group_order_saved'))
 
 
 @library_bp.route('/api/media/plugin-groups/assign', methods=['POST'])
 @admin_required
 def assign_plugin_groups():
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return request_rejection(400, 'expected_json_object', 'api.expected_json_object')
     db_type = payload.get('type', 'general')
+    if db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'invalid_media_type', 'api.library_group.invalid_type')
     try:
         CategoryService.assign_plugin_groups(db_type, payload.get('items'))
-        return jsonify({'success': True, 'message': '플러그인 그룹을 저장했습니다.'})
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+    except LibraryFormError as error:
+        return request_rejection(400, error.code, error.key, **error.values)
     except Exception as error:
-        return error_response(error)
+        return failure_response(error, 500, 'plugin_group_assign_failed', 'api.library_kind.plugin_group_save_failed')
+    return jsonify(success=True, message=_t('api.library_kind.plugin_group_saved'))
 
 
 @library_bp.route('/api/media/libraries/move', methods=['POST'])
 @admin_required
 def move_media_libraries():
-    payload = request.get_json(silent=True) or {}
+    # The older transfer form shares this URL with JSON ordering requests.
+    if request.mimetype in ('application/x-www-form-urlencoded', 'multipart/form-data') and (
+        {'id', 'from_type', 'to_type'} <= request.form.keys()
+    ):
+        return request_rejection(409, 'library_transfer_unavailable', 'api.err_library_transfer_unavailable')
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return request_rejection(400, 'invalid_library_order', 'api.err_library_order_input')
     db_type = payload.get('type', 'general')
+    if db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'invalid_media_type', 'api.library_group.invalid_type')
     try:
         CategoryService.move_libraries(db_type, payload.get('items'))
-        return jsonify({'success': True, 'message': '카테고리 위치를 저장했습니다.'})
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+    except ValueError:
+        return request_rejection(400, 'invalid_library_order', 'api.err_library_order_input')
     except Exception as error:
-        return error_response(error)
+        return failure_response(error, 500, 'library_order_failed', 'api.err_library_order_failed')
+    return jsonify(success=True, message=_t('api.msg_library_order_saved'))
+
 
 def get_db_path_for_scan(db_type):
     """db_type에 대응하는 스캔 대상 데이터베이스 경로/식별자 반환 (MariaDB 모드 대응)"""
     return database.get_db_path(db_type)
 
+def _library_confirmation(mismatch):
+    reference = request_reference()
+    response = jsonify(
+        success=False, needs_confirmation=True, error=mismatch['message'],
+        confirm_message=mismatch['confirm_message'], mismatch_kind=mismatch['kind'],
+        error_code='library_media_mismatch', error_id=reference,
+    )
+    response.status_code = 409
+    return protect_reference(response, reference)
+
+
+def _library_form_rejection(code, message, status=400):
+    reference = request_reference()
+    current_app.logger.warning('%s [%s] at %s', code, reference, request.endpoint)
+    response = jsonify(success=False, error=message, error_code=code, error_id=reference)
+    response.status_code = status
+    return protect_reference(response, reference)
+
+
+def _library_id_from_form():
+    raw_id = request.form.get('id')
+    if raw_id in (None, ''):
+        abort(_library_form_rejection('library_id_required', _t('api.err_library_id_required')))
+    try:
+        library_id = int(raw_id)
+    except ValueError:
+        library_id = 0
+    if not 0 < library_id <= 2**63 - 1:
+        abort(_library_form_rejection('invalid_library_id', _t('api.library_mutation.invalid_id')))
+    return library_id
+
+
+def _library_write_failure(error, operation):
+    if isinstance(error, LibraryFormError):
+        return _library_form_rejection(error.code, str(error))
+    if isinstance(error, ValueError):
+        return _library_form_rejection('invalid_library_settings', _t('api.library_mutation.invalid_form'))
+    if operation != 'delete' and database.is_unique_constraint_error(error):
+        return _library_form_rejection('library_name_exists', _t('api.err_library_name_exists'))
+    if database_busy(error):
+        return query_failure(error)
+    return failure_response(error, 500, f'library_{operation}_failed', f'api.library_mutation.{operation}_failed')
+
+
 @library_bp.route('/api/media/libraries/add', methods=['POST'])
 @admin_required
 def add_media_library():
     """신규 라이브러리 카테고리 추가 및 즉시 스캔"""
-    db_type = request.form.get('type', 'general')
+    db_type = _form_media_type()
     name = request.form.get('name', '').strip()
     physical_path = request.form.get('physical_path', '').strip()
 
@@ -202,23 +302,17 @@ def add_media_library():
 
     target_paths, error = validate_library_paths(physical_path, is_remote=is_remote)
     if error:
-        return jsonify({'success': False, 'error': error}), 400
+        return _library_form_rejection('invalid_library_path', error)
 
     mismatch = detect_library_media_mismatch(db_type, target_paths, is_remote=is_remote)
     confirm_override = request.form.get('confirm_media_mismatch', '0') in ('1', 'true', 'True', 'on')
     if mismatch and not confirm_override:
-        return jsonify({
-            'success': False,
-            'error': mismatch['message'],
-            'needs_confirmation': True,
-            'confirm_message': mismatch['confirm_message'],
-            'mismatch_kind': mismatch['kind']
-        }), 409
+        return _library_confirmation(mismatch)
 
     if not name:
-        return jsonify({'success': False, 'error': _t('api.err_name_required')}), 400
+        return _library_form_rejection('library_name_required', _t('api.err_name_required'))
     if len(name) > MAX_LIBRARY_NAME_LENGTH:
-        return jsonify({'success': False, 'error': f'카테고리 이름은 최대 {MAX_LIBRARY_NAME_LENGTH}자까지 허용됩니다.'}), 400
+        return _library_form_rejection('library_name_too_long', _t('api.library_mutation.name_too_long', limit=MAX_LIBRARY_NAME_LENGTH))
 
     is_remote_val = request.form.get('is_remote')
     is_remote = parse_remote_flag(is_remote_val, target_paths)
@@ -237,8 +331,8 @@ def add_media_library():
     content_kind = request.form.get('content_kind')
     try:
         group_id = _parse_group_id(request.form.get('group_id'))
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+    except ValueError:
+        return _library_form_rejection('invalid_group_id', _t('api.library_group.invalid_id'))
 
     try:
         library_id = CategoryService.add_library(
@@ -248,15 +342,8 @@ def add_media_library():
             use_folder_cover=use_folder_cover,
             grant_existing_users=True,
         )
-    except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
-    except sqlite3.IntegrityError:
-        return jsonify({'success': False, 'error': _t('api.err_library_name_exists')}), 400
-    except Exception as e:
-        err_str = str(e)
-        if 'Duplicate entry' in err_str or 'UNIQUE constraint' in err_str or '1062' in err_str:
-            return jsonify({'success': False, 'error': _t('api.err_library_name_exists')}), 400
-        return error_response(e)
+    except Exception as error:
+        return _library_write_failure(error, 'add')
     
     # 즉시 스캔 비동기 수행
     scan_queued = False
@@ -277,8 +364,8 @@ def add_media_library():
 @admin_required
 def edit_media_library():
     """라이브러리 카테고리 정보 수정 및 재스캔"""
-    db_type = request.form.get('type', 'general')
-    library_id = request.form.get('id')
+    db_type = _form_media_type()
+    library_id = _library_id_from_form()
     name = request.form.get('name', '').strip()
     physical_path = request.form.get('physical_path', '').strip()
 
@@ -288,23 +375,17 @@ def edit_media_library():
 
     target_paths, error = validate_library_paths(physical_path, is_remote=is_remote)
     if error:
-        return jsonify({'success': False, 'error': error}), 400
+        return _library_form_rejection('invalid_library_path', error)
     
     mismatch = detect_library_media_mismatch(db_type, target_paths, is_remote=is_remote)
     confirm_override = request.form.get('confirm_media_mismatch', '0') in ('1', 'true', 'True', 'on')
     if mismatch and not confirm_override:
-        return jsonify({
-            'success': False,
-            'error': mismatch['message'],
-            'needs_confirmation': True,
-            'confirm_message': mismatch['confirm_message'],
-            'mismatch_kind': mismatch['kind']
-        }), 409
+        return _library_confirmation(mismatch)
     
-    if not library_id or not name:
-        return jsonify({'success': False, 'error': '필수 매개변수가 누락되었습니다.'}), 400
+    if not name:
+        return _library_form_rejection('library_name_required', _t('api.err_name_required'))
     if len(name) > MAX_LIBRARY_NAME_LENGTH:
-        return jsonify({'success': False, 'error': f'카테고리 이름은 최대 {MAX_LIBRARY_NAME_LENGTH}자까지 허용됩니다.'}), 400
+        return _library_form_rejection('library_name_too_long', _t('api.library_mutation.name_too_long', limit=MAX_LIBRARY_NAME_LENGTH))
     
     hide_cover = 1 if request.form.get('hide_cover', '0') in ('1', 'true', 'True', 'on') else 0
     hide_title = 1 if request.form.get('hide_title', '0') in ('1', 'true', 'True', 'on') else 0
@@ -316,47 +397,47 @@ def edit_media_library():
     rclone_rc_url = normalize_rclone_url(request.form.get('rclone_rc_url'))
     icon = request.form.get('icon', 'fa-book').strip() or 'fa-book'
     color = request.form.get('color', '#94a3b8').strip() or '#94a3b8'
-    gdrive_copy_remote = request.form.get('gdrive_copy_remote', '').strip() or None
-    gdrive_view_local_mirror_path = request.form.get('gdrive_view_local_mirror_path', '').strip() or None
     raw_content_kind = request.form.get('content_kind')
     try:
         group_id = _parse_group_id(request.form.get('group_id'))
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+    except ValueError:
+        return _library_form_rejection('invalid_group_id', _t('api.library_group.invalid_id'))
 
     # 기존 라이브러리 정보 가져오기 (경로 변경 여부 판단용)
     try:
-        old_library = CategoryRepository.get_library_by_id(db_type, int(library_id))
-    except Exception as e:
-        old_library = None
-        print(f"[API Warning] Failed to fetch old library: {e}")
+        old_library = CategoryRepository.get_library_by_id(db_type, library_id)
+    except Exception as error:
+        return failure_response(error, 500, 'library_read_failed', 'api.err_internal')
+    if not old_library:
+        return _library_form_rejection('library_not_found', _t('api.err_library_not_found'), 404)
+
+    # The Drive controls are absent when developer mode is off. An explicit
+    # empty value still disconnects the remote when the controls are available.
+    gdrive_copy_remote = request.form.get(
+        'gdrive_copy_remote', old_library.get('gdrive_copy_remote') or '').strip() or None
+    gdrive_view_local_mirror_path = request.form.get(
+        'gdrive_view_local_mirror_path', old_library.get('gdrive_view_local_mirror_path') or '').strip() or None
+    old_folder_cover_value = int(old_library.get('use_folder_cover') or 0)
 
     if raw_content_kind is None:
-        content_kind = (old_library or {}).get('content_kind') or 'unspecified'
+        content_kind = old_library.get('content_kind') or 'unspecified'
     else:
         content_kind = raw_content_kind.strip().lower()
-    if old_library and not use_folder_cover_provided:
+    if not use_folder_cover_provided:
         # Older clients do not send the optional folder-cover field. Preserve
         # the existing setting during an otherwise unrelated library edit.
-        use_folder_cover = int(old_library.get('use_folder_cover') or 0)
+        use_folder_cover = old_folder_cover_value
 
     try:
         # content_kind 필드를 보내지 않으면(None) 기존 속성을 유지한다.
-        CategoryService.edit_library(db_type, int(library_id), name, physical_path, is_remote, rclone_rc_url, icon, color, hide_cover, group_id, gdrive_copy_remote, gdrive_view_local_mirror_path, cover_aspect_ratio, hide_title, content_kind, use_folder_cover=use_folder_cover)
-    except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
-    except sqlite3.IntegrityError:
-        return jsonify({'success': False, 'error': _t('api.err_library_name_exists')}), 400
-    except Exception as e:
-        err_str = str(e)
-        if 'Duplicate entry' in err_str or 'UNIQUE constraint' in err_str or '1062' in err_str:
-            return jsonify({'success': False, 'error': _t('api.err_library_name_exists')}), 400
-        return error_response(e)
+        CategoryService.edit_library(db_type, library_id, name, physical_path, is_remote, rclone_rc_url, icon, color, hide_cover, group_id, gdrive_copy_remote, gdrive_view_local_mirror_path, cover_aspect_ratio, hide_title, content_kind, use_folder_cover=use_folder_cover)
+    except Exception as error:
+        return _library_write_failure(error, 'edit')
     
-    # 즉시 스캔 비동기 수행 (경로가 변경된 경우에만)
-    is_path_changed = False
+    # 경로 변경 또는 폴더 표지 활성화 시 스캔을 등록한다.
+    scan_enqueued = False
     try:
-        old_path = CategoryService._clean_physical_path(old_library['physical_path']) if old_library else ""
+        old_path = CategoryService._clean_physical_path(old_library['physical_path'])
         new_path = CategoryService._clean_physical_path(physical_path)
         is_path_changed = (old_path != new_path)
         
@@ -364,9 +445,11 @@ def edit_media_library():
         if is_path_changed or folder_cover_just_enabled:
             db_path = get_db_path_for_scan(db_type)
             from services.scanner_queue import scanner_queue
-            scanner_queue.enqueue('library_scan', db_type=db_type, db_path=db_path, 
-                                 library_id=int(library_id), physical_path=physical_path, force=False, trigger_type='manual', is_cron=False)
-            print(f"[API] Category {library_id} path changed. Enqueued scan job.")
+            scan_enqueued = scanner_queue.enqueue(
+                'library_scan', db_type=db_type, db_path=db_path, library_id=library_id,
+                physical_path=physical_path, force=False, trigger_type='manual', is_cron=False)
+            if scan_enqueued:
+                print(f"[API] Category {library_id} scan enqueued.")
         else:
             print(f"[API] Category {library_id} meta updated (no path change). Scan skipped.")
             
@@ -374,109 +457,139 @@ def edit_media_library():
     except Exception as e:
         print(f"[API Warning] Conditional background scan triggering failed: {e}")
     
-    msg_key = 'api.msg_library_edited_with_scan' if is_path_changed else 'api.msg_library_edited_meta_only'
-    return jsonify({'success': True, 'message': _t(msg_key)})
+    msg_key = 'api.msg_library_edited_with_scan' if scan_enqueued else 'api.msg_library_edited_meta_only'
+    return jsonify(success=True, message=_t(msg_key), scan_queued=scan_enqueued)
 
 @library_bp.route('/api/media/libraries/delete', methods=['POST'])
 @admin_required
 def delete_media_library():
     """라이브러리 카테고리 및 도서 연쇄 삭제"""
-    db_type = request.form.get('type', 'general')
-    library_id = request.form.get('id')
+    db_type = _form_media_type()
+    library_id = _library_id_from_form()
     
     if not library_id:
         return jsonify({'success': False, 'error': _t('api.err_library_id_required')}), 400
     
     try:
-        CategoryService.delete_library(db_type, int(library_id))
-        SchedulerService.remove_job(db_type, int(library_id))
+        CategoryService.delete_library(db_type, library_id)
+        SchedulerService.remove_job(db_type, library_id)
         return jsonify({'success': True, 'message': _t('api.msg_library_deleted')})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return _library_write_failure(error, 'delete')
 
 @library_bp.route('/api/media/libraries/schedules', methods=['GET'])
 @admin_required
 def get_libraries_schedules():
-    """모든 카테고리의 스케줄 및 상태 목록 조회"""
+    """Return scheduler status for libraries in the selected media store."""
     db_type = request.args.get('type', 'general')
+    if db_type not in MEDIA_DB_TYPES:
+        return admin_api_error('invalid_media_type', _t('api.err_invalid_media_type'), 400)
     try:
         rows = CategoryRepository.get_all_libraries(db_type)
-        libraries = [_format_library_row(r) for r in rows]
+        libraries = [_format_library_row(row) for row in rows]
         if db_type in ('general', 'adult'):
             from services.folder_watch_service import status
-            for lib in libraries:
-                lib['watch'] = status(f"{db_type}:{lib['id']}")
+            for library in libraries:
+                library['watch'] = status(f"{db_type}:{library['id']}")
         from services.scanner_queue import scanner_queue
         libraries = apply_running_scan_status(libraries, db_type, scanner_queue.get_queue_status())
-        return jsonify({'success': True, 'libraries': libraries})
-    except Exception as e:
-        return error_response(e)
+        response = jsonify(success=True, libraries=libraries)
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+        return response
+    except Exception as error:
+        return failure_response(error, 500, 'library_query_failed', 'api.err_internal')
+
+
+def _cron_validation_error(cron):
+    try:
+        CronTrigger.from_crontab(normalize_cron_expression(cron))
+    except ValueError as error:
+        return admin_api_error('invalid_cron', _t('api.err_invalid_cron', error=str(error)), 400)
+    return None
+
+
+def _sync_saved_library_schedule(db_type, library_id, message_code, **fields):
+    """Read back the stored schedule and reconcile the current worker's timer."""
+    try:
+        row = CategoryRepository.get_library_by_id(db_type, library_id)
+        if not row:
+            return admin_api_error('library_not_found', _t('api.err_library_not_found'), 404)
+        cron = row['cron_schedule']
+        enabled = row['schedule_enabled'] == 1
+        if cron and enabled:
+            db_path = get_db_path_for_scan(db_type)
+            if not SchedulerService.register_job(db_type, db_path, library_id, row['physical_path'], cron):
+                raise RuntimeError('Stored cron could not be registered')
+        else:
+            SchedulerService.remove_job(db_type, library_id, raise_on_error=True)
+        return jsonify(success=True, message_code=message_code, schedule_enabled=int(enabled), **fields)
+    except Exception as error:
+        return failure_response(error, 503, 'library_schedule_apply_failed', 'api.err_internal')
+
 
 @library_bp.route('/api/media/libraries/<int:library_id>/schedule', methods=['POST'])
 @admin_required
 def update_library_schedule(library_id):
-    """지정된 라이브러리 카테고리의 크론 스케줄 주기 업데이트"""
-    db_type = request.form.get('type', 'general')
-    cron_schedule = request.form.get('cron_schedule', '').strip()
-    vfs_refresh_val = request.form.get('vfs_refresh_before_scan')
-    rclone_rc_url = normalize_rclone_url(request.form.get('rclone_rc_url'))
-    
-    if len(cron_schedule) > 50:
-        return jsonify({'success': False, 'error': _t('api.err_cron_too_long')}), 400
-    
-    cron_val = cron_schedule if cron_schedule else None
-    
-    if cron_val:
+    """Save a cron expression and its VFS and rclone settings."""
+    data = admin_mutation_json() if request.is_json else request.form
+    db_type = data.get('type', 'general')
+    if db_type not in MEDIA_DB_TYPES:
+        return admin_api_error('invalid_media_type', _t('api.err_invalid_media_type'), 400)
+    cron = data.get('cron_schedule')
+    if cron is not None and not isinstance(cron, str):
+        return admin_api_error('invalid_cron', _t('api.err_invalid_cron_general'), 400)
+    cron = (cron or '').strip() or None
+    if cron and len(cron) > 50:
+        return admin_api_error('cron_too_long', _t('api.err_cron_too_long'), 400)
+    if cron:
+        invalid = _cron_validation_error(cron)
+        if invalid is not None:
+            return invalid
+    rclone_url = data.get('rclone_rc_url')
+    if rclone_url is not None and not isinstance(rclone_url, str):
+        return admin_api_error('invalid_rclone_url', _t('api.err_invalid_rclone_url'), 400)
+    rclone_url = normalize_rclone_url(rclone_url)
+    vfs_refresh = parse_account_access_flag(data.get('vfs_refresh_before_scan'))
+
+    with _library_schedule_updates:
         try:
-            CronTrigger.from_crontab(cron_val)
-        except ValueError as e:
-            return jsonify({'success': False, 'error': _t('api.err_invalid_cron', error=str(e))}), 400
-    
-    vfs_refresh = 1 if vfs_refresh_val in ('1', 'true', 'on') else 0
-    
-    try:
-        CategoryRepository.update_schedule(db_type, library_id, cron_val, vfs_refresh, rclone_rc_url)
-        row = CategoryRepository.get_library_by_id(db_type, library_id)
-        
-        if not row:
-            return jsonify({'success': False, 'error': _t('api.err_library_not_found')}), 404
-        
-        db_path = get_db_path_for_scan(db_type)
-        
-        if cron_val:
-            success = SchedulerService.register_job(db_type, db_path, library_id, row['physical_path'], cron_val)
-            if not success:
-                return jsonify({'success': False, 'error': _t('api.err_invalid_cron_general')}), 400
-        else:
-            SchedulerService.remove_job(db_type, library_id)
-        
-        return jsonify({'success': True, 'message': _t('api.msg_schedule_updated')})
-    except Exception as e:
-        return error_response(e)
+            if not CategoryRepository.get_library_by_id(db_type, library_id):
+                return admin_api_error('library_not_found', _t('api.err_library_not_found'), 404)
+            CategoryRepository.update_schedule(db_type, library_id, cron, vfs_refresh, rclone_url)
+        except Exception as error:
+            return failure_response(error, 503, 'library_schedule_save_failed', 'api.err_internal')
+        return _sync_saved_library_schedule(db_type, library_id, 'library_schedule_updated',
+                                            message=_t('api.msg_schedule_updated'))
+
 
 @library_bp.route('/api/media/libraries/<int:library_id>/schedule-enabled', methods=['POST'])
 @admin_required
 def update_library_schedule_enabled(library_id):
-    """라이브러리 스케줄 ON/OFF - 크론 표현식은 유지한 채 자동 실행만 켜고 끔(수동 스캔은 영향 없음)"""
-    db_type = request.form.get('type', 'general')
-    enabled = request.form.get('enabled') in ('1', 'true', 'on')
+    """Change automatic scheduling while preserving the stored cron expression."""
+    data = admin_mutation_json() if request.is_json else request.form
+    db_type = data.get('type', 'general')
+    if db_type not in MEDIA_DB_TYPES:
+        return admin_api_error('invalid_media_type', _t('api.err_invalid_media_type'), 400)
+    if request.is_json and 'enabled' not in data:
+        return admin_api_error('invalid_access_flag', _t('api.invalid_access_flag'), 400)
+    enabled = bool(parse_account_access_flag(data.get('enabled')))
 
-    try:
-        CategoryRepository.update_schedule_enabled(db_type, library_id, enabled)
-        row = CategoryRepository.get_library_by_id(db_type, library_id)
-        if not row:
-            return jsonify({'success': False, 'error': _t('api.err_library_not_found')}), 404
+    with _library_schedule_updates:
+        try:
+            row = CategoryRepository.get_library_by_id(db_type, library_id)
+            if not row:
+                return admin_api_error('library_not_found', _t('api.err_library_not_found'), 404)
+            if enabled and row['cron_schedule']:
+                invalid = _cron_validation_error(row['cron_schedule'])
+                if invalid is not None:
+                    return invalid
+            CategoryRepository.update_schedule_enabled(db_type, library_id, enabled)
+        except Exception as error:
+            return failure_response(error, 503, 'library_schedule_save_failed', 'api.err_internal')
+        return _sync_saved_library_schedule(db_type, library_id, 'library_schedule_enabled_updated')
 
-        cron_val = row['cron_schedule']
-        if enabled and cron_val:
-            db_path = get_db_path_for_scan(db_type)
-            SchedulerService.register_job(db_type, db_path, library_id, row['physical_path'], cron_val)
-        else:
-            SchedulerService.remove_job(db_type, library_id)
-
-        return jsonify({'success': True})
-    except Exception as e:
-        return error_response(e)
 
 def _format_library_row(r):
     """DB 행을 JSON 형식으로 변환"""
@@ -487,34 +600,9 @@ def _format_library_row(r):
         'cron_schedule': r['cron_schedule'] or '',
         'schedule_enabled': int(r['schedule_enabled']) if r['schedule_enabled'] is not None else 1,
         'last_scanned_at': r['last_scanned_at'] or '-',
+        'last_scanned_at_iso': library_scan_time_iso(r['last_scanned_at'], r.get('last_scanned_at_iso')),
         'scan_status': r['scan_status'] or 'ready',
         'is_remote': r['is_remote'] or 0,
         'vfs_refresh_before_scan': r['vfs_refresh_before_scan'] or 0,
         'rclone_rc_url': r['rclone_rc_url'] or ''
     }
-
-@library_bp.route('/api/media/libraries/move', methods=['POST'])
-@admin_required
-def move_media_library():
-    """라이브러리 카테고리를 다른 타입의 DB(일반 <-> 성인)로 완전히 이동시킵니다."""
-    library_id = request.form.get('id')
-    from_type = request.form.get('from_type', 'general')
-    to_type = request.form.get('to_type', 'adult')
-    
-    if not library_id:
-        return jsonify({'success': False, 'error': '필수 매개변수(id)가 누락되었습니다.'}), 400
-        
-    try:
-        # 스케줄러에서 해당 카테고리 스캔 작업 제거
-        SchedulerService.remove_job(from_type, int(library_id))
-        
-        # 카테고리 이전 수행 (동시성 락 & 트랜잭션 보장)
-        CategoryService.move_library(from_type, to_type, int(library_id))
-        
-        # 스케줄러 리로드
-        SchedulerService.reload_all_jobs()
-        
-        return jsonify({'success': True, 'message': '카테고리가 안전하게 이동되었습니다.'})
-    except Exception as e:
-        print(f"[API ERROR] 카테고리 이관 실패: {e}")
-        return error_response(e)

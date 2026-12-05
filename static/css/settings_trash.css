@@ -62,7 +62,7 @@
 #settings-tab-trash .trash-button-danger-outline:hover { background: color-mix(in srgb, var(--trash-danger) 12%, var(--app-bg-card)); border-color: var(--trash-danger); }
 #settings-tab-trash .trash-button-danger { background: var(--trash-danger); border-color: var(--trash-danger); color: #fff; }
 #settings-tab-trash .trash-button-danger:hover { background: #ab2632; border-color: #ab2632; }
-#settings-tab-trash :is(button,select,input,.trash-table-scroll):focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+#settings-tab-trash :is(button,select,input,.trash-table-scroll):focus-visible { outline: 2px solid var(--app-focus-ring, var(--app-accent)); outline-offset: 2px; }
 #settings-tab-trash #trash-library-filter { align-self: flex-start; max-width: 100%; white-space: normal; text-align: left; }
 #settings-tab-trash #trash-library-filter[hidden] { display: none !important; }
 #settings-tab-trash .trash-table-scroll {
@@ -135,4 +135,67 @@
     #settings-tab-trash .trash-header-buttons .trash-button { min-height: 42px; padding: .45rem .25rem; gap: .25rem; font-size: .75rem; }
     #settings-tab-trash .trash-row-actions .trash-button { min-height: 40px; }
     #settings-tab-trash .trash-table-scroll { max-height: 58vh; }
+}
+/* 체크박스를 감싼 label은 넓은 화면에서는 배치에 영향이 없고, 카드 배치에서 누르는 영역(44px)이 된다. */
+#settings-tab-trash .trash-select-all-text { display: none; }
+/* 좁은 화면: 표를 도서별 카드로 쌓아 복구·삭제 버튼이 가로 스크롤 없이 화면 안에 오게 한다.
+   머리글은 전체 선택만 남기고 화면에서만 숨긴다. 목록은 페이지와 함께 스크롤한다. */
+@media (max-width: 768px) {
+    #settings-tab-trash { word-break: keep-all; overflow-wrap: anywhere; }
+    #settings-tab-trash #trash-db-type,
+    #settings-tab-trash #trash-library-filter,
+    #settings-tab-trash .trash-header-buttons .trash-button { min-height: 44px; }
+    #settings-tab-trash .trash-header-buttons .trash-button { white-space: normal; }
+    /* 목록이 화면보다 길어지므로, 키보드 초점이 목록에 올 때 맨 위가 고정 머리글 아래에 가려지지 않게 여유를 둔다. */
+    #settings-tab-trash .trash-table-scroll { max-height: none; overflow: visible; scroll-margin-top: 9.5rem; }
+    #settings-tab-trash .trash-table { display: block; min-width: 0; }
+    #settings-tab-trash .trash-table colgroup { display: none; }
+    #settings-tab-trash .trash-table :is(thead, tbody, thead tr) { display: block; }
+    #settings-tab-trash .trash-table thead th {
+        display: block;
+        position: static;
+        padding: 0 .5rem !important;
+        border-radius: 8px 8px 0 0;
+        text-align: left;
+    }
+    #settings-tab-trash .trash-table thead th:not(.trash-select-cell) {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0 !important;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+    #settings-tab-trash .trash-select-hit {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: .6rem;
+        min-width: 44px;
+        min-height: 44px;
+        cursor: pointer;
+    }
+    #settings-tab-trash .trash-select-all-text { display: inline; }
+    #settings-tab-trash .trash-table tbody tr {
+        display: grid;
+        grid-template-columns: 44px minmax(0, 1fr);
+        gap: .35rem .25rem;
+        padding: .45rem .75rem .8rem .5rem;
+        border-bottom: 1px solid var(--app-border-light);
+    }
+    #settings-tab-trash .trash-table tbody tr:last-child { border-bottom: 0; }
+    #settings-tab-trash .trash-table tbody td {
+        display: block;
+        grid-column: 2;
+        padding: 0 !important;
+        border-bottom: 0;
+        text-align: left;
+    }
+    #settings-tab-trash .trash-table tbody td.trash-select-cell { grid-column: 1; grid-row: 1 / span 5; }
+    #settings-tab-trash .trash-table tbody td[colspan] { grid-column: 1 / -1; padding: 2rem 1rem !important; }
+    #settings-tab-trash .trash-title-cell { display: flex !important; align-items: center; min-height: 44px; }
+    #settings-tab-trash .trash-date-cell[data-label]::before { content: attr(data-label) " "; color: var(--app-text-secondary); }
+    #settings-tab-trash .trash-row-actions { justify-content: flex-start; gap: .5rem; margin-top: .3rem; }
+    #settings-tab-trash .trash-row-actions .trash-button { flex: 1 1 0; min-height: 44px; font-size: .8rem; }
 }

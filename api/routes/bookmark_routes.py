@@ -1,69 +1,57 @@
-# -*- coding: utf-8 -*-
-from flask import Blueprint, request, jsonify, session
+from flask import Blueprint, g, jsonify, request
+
+from api.helpers.reader_notes import (
+    prepare_reader_notes_request, private_reader_notes, reject_reader_note,
+)
+from api.query_errors import query_failure
+from utils.http_errors import request_rejection
+from utils.reader_note_errors import ReaderNoteInputError
 from services.bookmark_service import BookmarkService
 
+
 bookmark_bp = Blueprint('bookmarks', __name__)
+bookmark_bp.before_request(prepare_reader_notes_request)
+bookmark_bp.after_request(private_reader_notes)
 
-def _get_current_user_info():
-    user_id = session.get('user_id')
-    role = session.get('role')
-    if not user_id:
-        user_dict = session.get('user')
-        if isinstance(user_dict, dict):
-            user_id = user_dict.get('id')
-            role = user_dict.get('role')
-    return user_id, role
-
-def _get_target_db():
-    raw_type = request.args.get('db_type', 'general')
-    if raw_type not in ('general', 'adult'):
-        return 'general'
-    return raw_type
 
 @bookmark_bp.route('/api/v1/books/<int:book_id>/bookmarks', methods=['GET'])
 def get_book_bookmarks(book_id):
-    user_id, role = _get_current_user_info()
-    if not user_id:
-        return jsonify({'error': '로그인이 필요합니다.'}), 401
-
-    db_type = _get_target_db()
+    db_type, user_id = g.reader_note_access
     try:
         bookmarks = BookmarkService.get_book_bookmarks(db_type, book_id, user_id)
-        return jsonify({'success': True, 'bookmarks': bookmarks})
-    except Exception as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify(success=True, bookmarks=bookmarks)
+    except Exception as error:
+        return query_failure(error)
+
 
 @bookmark_bp.route('/api/v1/books/<int:book_id>/bookmarks', methods=['POST'])
 def create_bookmark(book_id):
-    user_id, role = _get_current_user_info()
-    if not user_id:
-        return jsonify({'error': '로그인이 필요합니다.'}), 401
-
-    db_type = _get_target_db()
-    data = request.get_json() or {}
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return request_rejection(400, 'expected_json_object', 'api.expected_json_object')
+    db_type, user_id = g.reader_note_access
     try:
         bookmark_id = BookmarkService.create_bookmark(
             db_type, book_id, user_id,
-            format=data.get('format'),
-            chapter_idx=data.get('chapter_idx'),
-            percent=data.get('percent'),
-            label=data.get('label'),
+            format=payload.get('format'),
+            chapter_idx=payload.get('chapter_idx'),
+            percent=payload.get('percent'),
+            label=payload.get('label'),
         )
-        return jsonify({'success': True, 'bookmark_id': bookmark_id})
-    except ValueError as e:
-        return jsonify({'error': str(e)}), 400
-    except Exception as e:
-        return jsonify({'error': str(e)}), 400
+        if bookmark_id is None:
+            return request_rejection(404, 'reader_note_book_not_found', 'api.err_book_not_found')
+        return jsonify(success=True, bookmark_id=bookmark_id)
+    except ReaderNoteInputError as error:
+        return reject_reader_note(error)
+    except Exception as error:
+        return query_failure(error)
+
 
 @bookmark_bp.route('/api/v1/bookmarks/<int:bookmark_id>', methods=['DELETE'])
 def delete_bookmark(bookmark_id):
-    user_id, role = _get_current_user_info()
-    if not user_id:
-        return jsonify({'error': '로그인이 필요합니다.'}), 401
-
-    db_type = _get_target_db()
+    db_type, user_id = g.reader_note_access
     try:
         success = BookmarkService.delete_bookmark(db_type, bookmark_id, user_id)
-        return jsonify({'success': success})
-    except Exception as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify(success=success)
+    except Exception as error:
+        return query_failure(error)

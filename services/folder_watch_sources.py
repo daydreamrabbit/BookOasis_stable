@@ -137,8 +137,17 @@ def drive_listing(root):
 
 def mounted_remote(root, mountinfo_path='/proc/self/mountinfo'):
     """Resolve each container path, including bind-mount subroots, independently."""
+    import posixpath
     from utils.drive_helper import _decode_mount_token
-    target = os.path.realpath(root)
+    if os.name == 'nt':
+        if mountinfo_path == '/proc/self/mountinfo':
+            return None
+        # An explicit mount table describes Linux paths even on a Windows host.
+        target = posixpath.normpath(root)
+        if not posixpath.isabs(target):
+            return None
+    else:
+        target = os.path.realpath(root)
     candidates = []
     with open(mountinfo_path, encoding='utf-8') as stream:
         for line in stream:
@@ -147,7 +156,7 @@ def mounted_remote(root, mountinfo_path='/proc/self/mountinfo'):
             if not separator or len(fields) < 5 or len(filesystem) < 2:
                 continue
             mount = _decode_mount_token(fields[4])
-            if os.path.commonpath([target, mount]) != mount:
+            if posixpath.commonpath([target, mount]) != mount:
                 continue
             candidates.append((len(mount), mount, fields[3], filesystem))
     if not candidates:
@@ -158,7 +167,7 @@ def mounted_remote(root, mountinfo_path='/proc/self/mountinfo'):
     source = _decode_mount_token(filesystem[1])
     if not re.match(r'^[\w .-]+:', source) or source.startswith('-'):
         raise ValueError('rclone 원격 경로 자동 연결 실패. 수동 rclone 경로를 설정하세요.')
-    suffix = os.path.relpath(target, mount)
+    suffix = posixpath.relpath(target, mount)
     parts = [source.split(':', 1)[1].strip('/'), _decode_mount_token(subroot).strip('/')]
     if suffix != '.':
         parts.append(suffix)
