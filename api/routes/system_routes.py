@@ -241,6 +241,11 @@ def get_system_status():
             metadata_activities = list_metadata_scan_activities()
         except Exception:
             metadata_activities = []
+        if session.get('role') != 'admin':
+            metadata_activities = [
+                {key: value for key, value in activity.items() if key != 'current_title'}
+                for activity in metadata_activities
+            ]
         status['metadata_activities'] = metadata_activities
         if status.get('running'):
             running = status['running']

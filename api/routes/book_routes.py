@@ -155,6 +155,11 @@ def edit_media_detail():
         )
         if success:
             try:
+                from services.advanced_search_service import invalidate_options_cache
+                invalidate_options_cache(db_type)
+            except Exception:
+                pass
+            try:
                 from utils.redis_helper import redis_delete_pattern
                 redis_delete_pattern(f"cache:history*:{db_type}:*")
                 redis_delete_pattern(f"cache:recent_added*:{db_type}:*")

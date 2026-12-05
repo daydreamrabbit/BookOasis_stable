@@ -305,17 +305,17 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
     import uuid
     history_run_id = uuid.uuid4().hex
     suppressed = False
+    progress_state = {'completed': 0, 'total': 0, 'matched': 0, 'updated': 0}
+    current_title = ''
 
     def report(event, **details):
-        nonlocal suppressed
+        nonlocal suppressed, current_title
         if not suppressed:
             try:
                 from services.metadata_collection_history import record_event
                 record_event(history_run_id, db_type, library_id, library_name, event, details)
             except Exception as history_error:
                 print(f'[Scanner-PluginHook] metadata history write failed: {history_error}')
-        if event in ('item_started', 'item_result'):
-            return  # Detailed titles belong only in the admin history page.
         if event == 'clear':
             suppressed = True
             try:
@@ -326,6 +326,19 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
             return
         if suppressed:
             return
+        if event == 'progress':
+            for key, source in (('completed', 'completed'), ('total', 'total'),
+                                ('matched', 'matched'), ('updated', 'updated')):
+                if source in details:
+                    try:
+                        progress_state[key] = max(0, int(details[source] or 0))
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+        elif event == 'item_started':
+            current_title = str(details.get('title') or '').strip()[:240]
+        elif event in ('item_result', 'completed', 'failed'):
+            current_title = ''
+
         status = 'running'
         if event == 'completed':
             status = 'completed'
@@ -338,12 +351,12 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
         elif event == 'failed':
             status = 'failed'
             message = '자동 메타데이터 수집 실패'
-        elif event == 'progress':
+        elif event in ('progress', 'item_started', 'item_result'):
             message = (
                 '자동 메타데이터 검색 '
-                f"{int(details.get('completed') or 0)}/{int(details.get('total') or 0)}개 · "
-                f"매칭 {int(details.get('matched') or 0)}개 · "
-                f"적용 {int(details.get('updated') or 0)}개"
+                f"{progress_state['completed']}/{progress_state['total']}개 · "
+                f"매칭 {progress_state['matched']}개 · "
+                f"적용 {progress_state['updated']}개"
             )
         else:
             message = '자동 메타데이터 수집 준비 중'
@@ -360,6 +373,8 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
             'started_at': started_at,
             'updated_at': time.strftime('%Y-%m-%d %H:%M:%S'),
         }
+        if current_title:
+            activity['current_title'] = current_title
         if status != 'running':
             activity['finished_at'] = activity['updated_at']
         try:

@@ -1,8 +1,10 @@
 """Permission-scoped series search. Filter after computing the maximum series rating."""
+import hashlib
 import json
 import re
 import threading
 import time
+import uuid
 import database
 from services.series_coverage import coverage_sql, missing_sql
 from repositories import rated_series_page as rated
@@ -10,8 +12,11 @@ from repositories import rated_series_page as rated
 FIELDS = ('publisher', 'publication_status', 'genre', 'tags', 'rating')
 _OPTIONS_CACHE = {}
 _OPTIONS_CACHE_LOCK = threading.Lock()
-_OPTIONS_CACHE_TTL = 60.0
+_OPTIONS_CACHE_TTL = 3600.0
+_OPTIONS_LOCAL_CACHE_TTL = 300.0
 _OPTIONS_CACHE_LIMIT = 128
+_OPTIONS_INFLIGHT = {}
+_OPTIONS_REDIS_KEY_PREFIX = 'cache:advanced_search_options:v2:'
 
 
 def normalize(raw):
@@ -188,8 +193,112 @@ def entries(db_type, rows, include_metadata=False):
     return result
 
 
+def _books_cache_epoch(db_type):
+    try:
+        from utils.redis_helper import redis_get
+        value = redis_get(f'cache:books_epoch:{db_type}')
+        if value is not None:
+            return str(value)
+    except Exception:
+        pass
+    try:
+        from services.settings_service import SettingsService
+        return str(SettingsService.get(f'BOOKS_CACHE_EPOCH_{db_type}', '') or '')
+    except Exception:
+        return ''
+
+
+def _options_cache_epoch(db_type):
+    try:
+        from utils.redis_helper import redis_get
+        value = redis_get(f'cache:advanced_search_options_epoch:{db_type}')
+        if value is not None:
+            return str(value)
+    except Exception:
+        pass
+    try:
+        from services.settings_service import SettingsService
+        return str(SettingsService.get(f'ADVANCED_SEARCH_OPTIONS_EPOCH_{db_type}', '') or '')
+    except Exception:
+        return ''
+
+
+def _redis_options_key(cache_key):
+    payload = json.dumps(cache_key, ensure_ascii=False, separators=(',', ':'), default=str)
+    digest = hashlib.sha256(payload.encode('utf-8')).hexdigest()
+    return f'{_OPTIONS_REDIS_KEY_PREFIX}{cache_key[0]}:{digest}'
+
+
+def _copy_options(value):
+    if not isinstance(value, dict) or any(not isinstance(value.get(field), list) for field in FIELDS):
+        return None
+    return {field: [str(item) for item in value[field]] for field in FIELDS}
+
+
+def _read_options_cache(cache_key, redis_key):
+    now = time.monotonic()
+    with _OPTIONS_CACHE_LOCK:
+        cached = _OPTIONS_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            return {field: list(values) for field, values in cached[1].items()}
+        _OPTIONS_CACHE.pop(cache_key, None)
+
+    try:
+        from utils.redis_helper import redis_get
+        raw = redis_get(redis_key)
+        value = _copy_options(json.loads(raw)) if raw else None
+    except Exception:
+        value = None
+    if value is not None:
+        _remember_options_cache(cache_key, value)
+    return value
+
+
+def _remember_options_cache(cache_key, value):
+    frozen = {field: tuple(value[field]) for field in FIELDS}
+    with _OPTIONS_CACHE_LOCK:
+        _OPTIONS_CACHE[cache_key] = (time.monotonic() + _OPTIONS_LOCAL_CACHE_TTL, frozen)
+        if len(_OPTIONS_CACHE) > _OPTIONS_CACHE_LIMIT:
+            expired = [key for key, (expiry, _) in _OPTIONS_CACHE.items()
+                       if expiry <= time.monotonic()]
+            for key in expired:
+                _OPTIONS_CACHE.pop(key, None)
+            while len(_OPTIONS_CACHE) > _OPTIONS_CACHE_LIMIT:
+                _OPTIONS_CACHE.pop(next(iter(_OPTIONS_CACHE)))
+
+
+def _store_options_cache(cache_key, value):
+    _remember_options_cache(cache_key, value)
+    try:
+        from utils.redis_helper import redis_set
+        redis_set(_redis_options_key(cache_key), json.dumps(value, ensure_ascii=False), ex=int(_OPTIONS_CACHE_TTL))
+    except Exception:
+        pass
+
+
+def invalidate_options_cache(db_type=None):
+    """Invalidate the local and shared facet cache after library metadata changes."""
+    with _OPTIONS_CACHE_LOCK:
+        for cache_key in list(_OPTIONS_CACHE):
+            if db_type is None or cache_key[0] == str(db_type):
+                _OPTIONS_CACHE.pop(cache_key, None)
+    targets = [str(db_type)] if db_type else ['general', 'adult']
+    epoch = uuid.uuid4().hex
+    for target in targets:
+        try:
+            from utils.redis_helper import redis_set
+            redis_set(f'cache:advanced_search_options_epoch:{target}', epoch, ex=86400)
+        except Exception:
+            pass
+        try:
+            from services.settings_service import SettingsService
+            SettingsService.set(f'ADVANCED_SEARCH_OPTIONS_EPOCH_{target}', epoch)
+        except Exception:
+            pass
+
+
 def options(db_type, user_id, rating, categories):
-    """Return short-lived, permission-scoped facets to avoid rescanning all books on every open."""
+    """Return permission-scoped facets from a shared cache before scanning book rows."""
     filters = normalize({'categories': categories})
     try:
         conn = database.get_connection(db_type)
@@ -200,35 +309,59 @@ def options(db_type, user_id, rating, categories):
                 (user_id,)
             )
             permitted = tuple(str(row['library_id']) for row in cur.fetchall())
+            excluded = excluded_terms(conn, db_type)
         finally:
             conn.close()
     except Exception:
         # Do not use cached facets when the permission scope cannot be verified.
         return _compute_options(db_type, user_id, rating, filters['categories'])
 
-    key = (str(db_type), str(user_id), min(20, int(rating)), tuple(filters['categories']), permitted)
-    now = time.monotonic()
-    with _OPTIONS_CACHE_LOCK:
-        cached = _OPTIONS_CACHE.get(key)
-        if cached and cached[0] > now:
-            return {field: list(values) for field, values in cached[1].items()}
-        _OPTIONS_CACHE.pop(key, None)
+    normalized_excluded = tuple(
+        tuple(sorted(excluded[field])) for field in ('genre', 'tags')
+    )
+    key = (
+        str(db_type), str(user_id), min(20, int(rating)), tuple(filters['categories']),
+        permitted, normalized_excluded,
+        (_books_cache_epoch(db_type), _options_cache_epoch(db_type)),
+    )
+    redis_key = _redis_options_key(key)
+    cached = _read_options_cache(key, redis_key)
+    if cached is not None:
+        return cached
 
-    result = _compute_options(db_type, user_id, rating, filters['categories'])
-    with _OPTIONS_CACHE_LOCK:
-        _OPTIONS_CACHE[key] = (time.monotonic() + _OPTIONS_CACHE_TTL,
-                               {field: tuple(values) for field, values in result.items()})
-        if len(_OPTIONS_CACHE) > _OPTIONS_CACHE_LIMIT:
-            expired = [cache_key for cache_key, (expiry, _) in _OPTIONS_CACHE.items()
-                       if expiry <= time.monotonic()]
-            for cache_key in expired:
-                _OPTIONS_CACHE.pop(cache_key, None)
-            while len(_OPTIONS_CACHE) > _OPTIONS_CACHE_LIMIT:
-                _OPTIONS_CACHE.pop(next(iter(_OPTIONS_CACHE)))
-    return {field: list(values) for field, values in result.items()}
+    while True:
+        with _OPTIONS_CACHE_LOCK:
+            flight = _OPTIONS_INFLIGHT.get(key)
+            if flight is None:
+                flight = threading.Event()
+                _OPTIONS_INFLIGHT[key] = flight
+                owner = True
+            else:
+                owner = False
+        if owner:
+            break
+        flight.wait(timeout=120.0)
+        cached = _read_options_cache(key, redis_key)
+        if cached is not None:
+            return cached
+
+    try:
+        # Another request may have populated Redis while this request waited
+        # to become the single worker for this scope.
+        cached = _read_options_cache(key, redis_key)
+        if cached is not None:
+            return cached
+        result = _compute_options(db_type, user_id, rating, filters['categories'], excluded=excluded)
+        _store_options_cache(key, result)
+        return result
+    finally:
+        with _OPTIONS_CACHE_LOCK:
+            if _OPTIONS_INFLIGHT.get(key) is flight:
+                _OPTIONS_INFLIGHT.pop(key, None)
+            flight.set()
 
 
-def _compute_options(db_type, user_id, rating, categories):
+def _compute_options(db_type, user_id, rating, categories, excluded=None):
     filters = normalize({'categories': categories})
     conn = database.get_connection(db_type)
     try:
@@ -267,7 +400,8 @@ def _compute_options(db_type, user_id, rating, categories):
             FROM scoped GROUP BY library_id,group_name,group_dir HAVING MAX(series_level)<=?
         ), filtered AS (SELECT g.* FROM grouped g) '''
         sql = status_query(sql)
-        excluded = excluded_terms(conn, db_type)
+        if excluded is None:
+            excluded = excluded_terms(conn, db_type)
         join = ' FROM filtered g JOIN scoped s ON s.library_id=g.library_id AND s.group_name=g.group_name AND s.group_dir=g.group_dir JOIN books m ON m.id=s.id'
         result = {field:set() for field in FIELDS}
         cur = conn.cursor()

@@ -41,6 +41,8 @@ class TrashService:
                 SystemHealthService.rebuild_series_summary(db_type)
                 from services.series_service import SeriesService
                 SeriesService.invalidate_all_books_cache()
+                from services.advanced_search_service import invalidate_options_cache
+                invalidate_options_cache(db_type)
             return restored
         except Exception as e:
             print(f"[TrashService ERROR] Failed to restore books: {e}")
@@ -105,6 +107,9 @@ class TrashService:
                             redis_release_lock(f"lock:db_write:{db_type}", gate_token)
                         except Exception:
                             pass
+            if db_type in ('general', 'adult'):
+                from services.advanced_search_service import invalidate_options_cache
+                invalidate_options_cache(db_type)
             print(f"[TrashService] Successfully hard deleted {len(target_ids)} books from DB and storage.")
             return True
         except Exception as e:

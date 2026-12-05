@@ -215,6 +215,10 @@ function getScanActivityTaskInfo(task, isPending = false, isRecent = false) {
       || (Array.isArray(kwargs.book_ids) && kwargs.book_ids.length ? `선택 도서 ${kwargs.book_ids.length}권` : '');
     if (target && !detail.includes(target)) detail += ` · ${target}`;
   }
+  if (taskType === 'metadata_auto_collect' && !isRecent && window.currentUser?.role === 'admin') {
+    const currentTitle = String(task?.current_title || '').trim();
+    if (currentTitle) detail += ` · 현재 처리: ${currentTitle}`;
+  }
   return { title, detail };
 }
 
