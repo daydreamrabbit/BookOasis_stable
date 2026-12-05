@@ -261,6 +261,7 @@ class SeriesRepository:
                                WHERE uf.book_id = b.id AND uf.user_id = %s
                            ) AS is_favorite,
                            b.created_at, b.genre, b.tags, b.books_lv, b.publication_status, b.library_id,
+                           b.document_volume_index, b.document_volume_count, b.document_number,
                            COALESCE(b.metadata_locked, 0) AS metadata_locked,
                            {book_metadata_select_expr('b', include_has_metadata)} AS has_metadata,
                            s.series_book_count, s.latest_added AS series_latest_added
@@ -575,7 +576,9 @@ class SeriesRepository:
                            b.cover_image, b.cover_updated_at, COALESCE(b.cover_align, 'center') AS cover_align,
                            0 AS is_favorite,
                            b.created_at,
-                           b.genre, b.tags, b.books_lv, b.publication_status, b.library_id, COALESCE(b.metadata_locked, 0) AS metadata_locked,
+                           b.genre, b.tags, b.books_lv, b.publication_status, b.library_id,
+                           b.document_volume_index, b.document_volume_count, b.document_number,
+                           COALESCE(b.metadata_locked, 0) AS metadata_locked,
                            {book_metadata_select_expr('b', include_has_metadata)} AS has_metadata,
                            1 AS series_book_count, b.created_at AS series_latest_added
                     FROM books b
@@ -596,7 +599,9 @@ class SeriesRepository:
                            b.cover_image, b.cover_updated_at, COALESCE(b.cover_align, 'center') AS cover_align,
                            0 AS is_favorite,
                            b.created_at,
-                           b.genre, b.tags, b.books_lv, b.publication_status, b.library_id, COALESCE(b.metadata_locked, 0) AS metadata_locked,
+                           b.genre, b.tags, b.books_lv, b.publication_status, b.library_id,
+                           b.document_volume_index, b.document_volume_count, b.document_number,
+                           COALESCE(b.metadata_locked, 0) AS metadata_locked,
                            {book_metadata_select_expr('b', include_has_metadata)} AS has_metadata,
                            rep.series_book_count AS series_book_count, rep.series_latest_added AS series_latest_added
                 """

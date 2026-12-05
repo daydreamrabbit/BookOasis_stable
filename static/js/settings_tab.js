@@ -308,6 +308,7 @@ async function loadAboutInfo() {
           );
         }
       }
+      await refreshGithubUpdateInfo(data);
     } else {
       if (dbmsEl) dbmsEl.textContent = '확인 필요';
       setAboutVersionLoadError(dashEl, latestEl, stateEl, 'settings.about_load_failed', '불러오기 실패');
@@ -318,6 +319,7 @@ async function loadAboutInfo() {
     if (dbmsEl) dbmsEl.textContent = '확인 필요';
     setAboutVersionLoadError(dashEl, latestEl, stateEl, 'settings.about_connection_error', '연결 오류');
     setAboutUpdateStatus(versionInfoEl, 'settings.about_update_status_failed', '업데이트 상태 확인 실패', '#f43f5e');
+    await refreshGithubUpdateInfo();
   }
 }
 
@@ -326,16 +328,17 @@ async function loadChangelog() {
   const contentEl = document.getElementById('changelog-content');
   const loadingEl = document.getElementById('changelog-loading');
   if (!contentEl || !loadingEl) return;
-  refreshGithubUpdateInfo();
   if (contentEl.innerHTML.trim() !== '') return; // 이미 로딩됨
 
   loadingEl.style.display = 'block';
   contentEl.style.display = 'none';
 
   try {
-    const res = await fetch('https://raw.githubusercontent.com/daydreamrabbit/BookOasis_stable/main/CHANGELOG.md', {cache: 'no-cache'});
+    const res = await fetch('/api/media/changelog', {cache: 'no-store'});
     if (res.ok) {
-      const text = await res.text();
+      const data = await res.json();
+      if (!data.success || typeof data.content !== 'string') throw new Error(data.error || '패치 노트를 불러오지 못했습니다.');
+      const text = data.content;
       // marked.js를 통해 렌더링
       if (typeof marked !== 'undefined') {
         contentEl.innerHTML = marked.parse(text);
@@ -355,7 +358,7 @@ async function loadChangelog() {
   }
 }
 
-async function refreshGithubUpdateInfo() {
+async function refreshGithubUpdateInfo(loadedData = null) {
   const panel = document.getElementById('github-update-panel');
   const currentEl = document.getElementById('github-update-current');
   const latestEl = document.getElementById('github-update-latest');
@@ -374,9 +377,13 @@ async function refreshGithubUpdateInfo() {
   }
 
   try {
-    const response = await fetch('/api/media/about', {cache: 'no-store'});
-    const data = await response.json();
-    if (!response.ok || !data.success) throw new Error(data.error || '버전 정보를 불러오지 못했습니다.');
+    let data = loadedData;
+    if (!data) {
+      const response = await fetch('/api/media/about', {cache: 'no-store'});
+      data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || '버전 정보를 불러오지 못했습니다.');
+    }
+    if (!data.success) throw new Error(data.error || '버전 정보를 불러오지 못했습니다.');
     currentEl.textContent = `v${data.version?.dashboard || '?'}`;
     latestEl.textContent = data.github_version?.dashboard ? `v${data.github_version.dashboard}` : '확인 실패';
     githubUpdateInfo = data.update?.can_update && data.github_version?.commit

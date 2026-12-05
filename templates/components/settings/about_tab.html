@@ -29,9 +29,25 @@
                     </div>
                     <div style="display: flex; justify-content: space-between; font-size: 0.88rem; align-items: center;">
                         <span style="color: var(--app-text-muted);" data-i18n="settings.about_col_github">GitHub 배포처 (Stable)</span>
-                        <a href="https://github.com/leeyj/BookOasis_stable" target="_blank" style="color: #38bdf8; text-decoration: underline; font-weight: 600;">
+                        <a href="https://github.com/daydreamrabbit/BookOasis_stable" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline; font-weight: 600;">
                             BookOasis_stable <i class="fa-solid fa-arrow-up-right-from-square" style="font-size: 0.75rem; margin-left: 0.2rem;"></i>
                         </a>
+                    </div>
+                </div>
+
+                <div id="github-update-panel" style="display:none; width:100%; max-width:500px; box-sizing:border-box; background:rgba(var(--app-panel-rgb),0.4); border:1px solid rgba(var(--app-panel-border-rgb),0.12); border-radius:8px; padding:1rem; margin-bottom:1.5rem; text-align:left;">
+                    <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.65rem 1.25rem; margin-bottom:0.75rem;">
+                        <span><span style="color:var(--app-text-muted);" data-i18n="settings.update_current">현재 서버</span> <strong id="github-update-current">확인 중...</strong></span>
+                        <span><span style="color:var(--app-text-muted);" data-i18n="settings.update_latest">GitHub 최신</span> <strong id="github-update-latest">확인 중...</strong></span>
+                        <span id="github-update-status" role="status" aria-live="polite" style="color:var(--app-text-muted);" data-i18n="settings.update_checking">GitHub 업데이트 확인 중...</span>
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; gap:0.6rem;">
+                        <button type="button" data-role="github-update-check" class="btn-toggle" style="padding:0.55rem 0.85rem; border-radius:6px; cursor:pointer;">
+                            <i class="fa-solid fa-rotate"></i> <span data-i18n="settings.update_check_button">GitHub 업데이트 확인</span>
+                        </button>
+                        <button type="button" data-role="github-update-start" disabled style="display:none; padding:0.55rem 0.85rem; border:0; border-radius:6px; background:#0ea5e9; color:white; font-weight:700; cursor:pointer;">
+                            <i class="fa-solid fa-cloud-arrow-down"></i> <span data-i18n="settings.update_apply_button">이 서버 업데이트</span>
+                        </button>
                     </div>
                 </div>
 

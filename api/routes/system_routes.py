@@ -577,6 +577,25 @@ def get_about_info():
     return response
 
 
+@system_bp.route('/api/media/changelog', methods=['GET'])
+@login_required
+def get_custom_changelog():
+    """Return this fork's own changelog instead of the upstream main branch."""
+    changelog_path = os.path.join(current_app.root_path, 'CHANGELOG.md')
+    try:
+        with open(changelog_path, 'r', encoding='utf-8-sig') as changelog_file:
+            content = changelog_file.read(512 * 1024 + 1)
+        if len(content) > 512 * 1024:
+            return jsonify(success=False, error='업데이트 내역 파일이 너무 큽니다.'), 413
+    except FileNotFoundError:
+        return jsonify(success=False, error='커스텀 업데이트 내역을 찾을 수 없습니다.'), 404
+    except OSError:
+        return jsonify(success=False, error='커스텀 업데이트 내역을 읽지 못했습니다.'), 503
+    response = jsonify(success=True, content=content)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @system_bp.route('/api/media/update', methods=['POST'])
 @admin_required
 def request_github_update():
@@ -793,6 +812,8 @@ def trigger_scan_via_webhook():
                 'success': True,
                 'message': f'"{lib_name} ({db_type})" 내 "{rel_path}" 경로의 스캔 및 등록이 완료되었습니다.'
             })
+
+
         except FileNotFoundError as e:
             return jsonify({'success': False, 'error': str(e)}), 404
         except Exception as e:

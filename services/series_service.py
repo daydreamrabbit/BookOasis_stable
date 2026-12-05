@@ -11,6 +11,7 @@ from utils.cover_helper import get_cover_image_with_t, resolve_series_cover
 from repositories.series_repository import SeriesRepository
 from repositories import rated_series_page
 from services import series_read_filter
+from services.series_coverage import resolve_status_label
 from utils.bounded_cache import BoundedCache
 
 _CHOSEONG = [
@@ -423,7 +424,10 @@ def _build_series_entries(db_type, rows, user_id=None):
         genre = next((b['genre'] for b in books if b['genre']), '')
         tags = next((b['tags'] for b in books if b['tags']), '')
         books_lv = next((b.get('books_lv') for b in books if b.get('books_lv')), '')
-        publication_status = next((b.get('publication_status') for b in books if b.get('publication_status')), '')
+        publication_status = next((
+            b.get('publication_status') for b in books
+            if b.get('publication_status') not in (None, '')
+        ), '')
         series_alias = next((b['series_alias'] for b in books if b.get('series_alias')), '')
         total_tracks = 0
         is_completed = 0
@@ -433,6 +437,11 @@ def _build_series_entries(db_type, rows, user_id=None):
         series_key = hashlib.md5(f"{lib_id}|{series_name}|{comp_dir}".encode('utf-8')).hexdigest()[:16]
 
         book_count = sum(int(b.get('series_book_count') or b.get('book_count') or 1) for b in books)
+        status_rows = books
+        if book_count > len(books):
+            # 대표 행만 읽는 요약 목록으로는 Count 전체 권의 보유 여부를 판정할 수 없다.
+            # 이때 Count로 완결을 추론하지 않고, 저장 상태·단편 표기·번호 정보만 사용한다.
+            status_rows = [dict(book, document_volume_count=None) for book in books]
 
         entries.append({
             'series_key': f"{lib_id}:{series_key}",
@@ -460,7 +469,11 @@ def _build_series_entries(db_type, rows, user_id=None):
             'books_lv': books_lv,
             'content_rating_level': max((int(b['series_level']) if b.get('series_level') is not None else ContentRatingService.compute_effective_level(b.get('books_lv'), b.get('genre'), b.get('tags'), adult_keywords) for b in books), default=0) if db_type in ('general', 'adult') else 0,
             'publication_status': publication_status,
-            'publication_status_label': {'0': '연재', '1': '휴재', '2': '완결'}.get(publication_status, '알 수 없음'),
+            'publication_status_label': (
+                resolve_status_label(status_rows, publication_status, book_count=book_count)
+                if db_type in ('general', 'adult')
+                else {'0': '연재', '1': '휴재', '2': '완결'}.get(str(publication_status), '알 수 없음')
+            ),
             'anchor_dir': (str(comp_dir or '').replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]),
             '_source_series_name': representative.get('series_name') or '',
         })
