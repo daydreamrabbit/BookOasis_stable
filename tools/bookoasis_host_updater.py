@@ -512,6 +512,16 @@ print(json.dumps({'files':result,'unsafe':unsafe}))
             if current_hash == expected or current_hash == target_hash:
                 continue
             if not isinstance(current, dict) or current_hash == 'unsupported':
+                if (
+                    path == 'tools/bookoasis_host_updater.py'
+                    and current is None
+                    and target_bytes is not None
+                ):
+                    # The host worker runs outside the app image. Keep a server-side
+                    # deletion of its in-image source while still refreshing the worker
+                    # directly from the downloaded GitHub archive after validation.
+                    merged[path] = {'preserve_deletion': True}
+                    continue
                 conflicts.append(path)
                 continue
 
@@ -570,6 +580,8 @@ print(json.dumps({'files':result,'unsafe':unsafe}))
         for change in changes:
             rel = pathlib.PurePosixPath(change['path'])
             override = merged_overrides.get(rel.as_posix())
+            if override is not None and override.get('preserve_deletion'):
+                continue
             effective_change = dict(change)
             if override is not None:
                 effective_change['status'] = 'modified'
@@ -648,7 +660,6 @@ for item in changes:
             "text=pathlib.Path('/app/VERSION').read_text(encoding='utf-8-sig'); "
             "match=re.search(r'\\\"dashboard\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"',text); "
             "assert match and match.group(1)==sys.argv[1], 'candidate version mismatch'; "
-            "assert pathlib.Path('/app/tools/bookoasis_host_updater.py').is_file(), 'host updater source missing'; "
             "print(match.group(1))"
         )
         result = command(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python3', image, '-c', code, expected_version], timeout=120)
