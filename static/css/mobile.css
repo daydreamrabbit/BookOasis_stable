@@ -701,6 +701,14 @@ body {
         grid-template-columns: minmax(0, 1fr);
     }
 
+    /* 위젯은 모바일에서 한 열로 배치하므로 데스크톱의 2·3열 크기 지정도
+       한 열 전체를 차지하게 되돌린다. span을 남기면 암시적 열이 생겨
+       위젯 폭이 튀거나 화면 밖으로 밀릴 수 있다. */
+    #home-widget-stack > .home-widget-slot--span-2,
+    #home-widget-stack > .home-widget-slot--span-3 {
+        grid-column: 1 / -1;
+    }
+
     .home-widget-slot,
     .dashboard-section,
     .plugin-card {

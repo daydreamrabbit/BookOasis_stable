@@ -99,6 +99,10 @@
   .home-shortcut { padding: 12px; gap: 9px; }
   .home-shortcut small { font-size: 9px; }
 }
+@media (max-width: 900px) {
+  .bookoasis-home .insights-grid { grid-template-columns: repeat(2,minmax(0,1fr)) !important; }
+  .bookoasis-home .insight-card { min-height: 132px; padding: 12px !important; }
+}
 @media (max-width: 700px) {
   .home-welcome { min-height: 220px; padding: 22px; border-radius: 11px; flex-wrap:wrap; gap:12px; }
   .home-welcome-background { background-position:61% center; }
@@ -112,8 +116,9 @@
   .home-shortcuts { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .home-shortcut { min-height: 78px; }
   .home-shortcut-icon { width: 32px; height: 32px; flex-basis: 32px; font-size: 15px; }
-  .bookoasis-home .insights-grid { grid-template-columns: repeat(2,minmax(0,1fr)) !important; }
-  .bookoasis-home .insight-card { min-height: 132px; padding: 12px !important; }
+}
+@media (max-width: 480px) {
+  .bookoasis-home .insights-grid { grid-template-columns: minmax(0,1fr) !important; }
 }
 @media (prefers-reduced-motion: reduce) {
   .home-shortcut { transition: none; }
