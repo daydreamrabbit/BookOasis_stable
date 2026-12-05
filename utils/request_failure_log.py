@@ -10,6 +10,8 @@
 - 이 훅 자체가 실패해도 응답은 그대로 나간다.
 """
 from flask import request, session
+from utils.legacy_settings_http import is_legacy_settings_request
+from utils.request_reference import request_reference
 
 WRITE_METHODS = ('POST', 'PUT', 'PATCH', 'DELETE')
 _SKIP_STATUS = (401,)
@@ -50,14 +52,18 @@ def log_failed_write_request(response):
         if not failed:
             return response
         parts = [f"[API-FAIL] {request.method} {request.path} -> {response.status_code}",
+                 f"request_id={request_reference()}",
                  f"user={session.get('username') or session.get('user_id') or '-'}"]
-        for name in ('type', 'source'):
-            value = _request_field(name)
-            if value:
-                parts.append(f"{name}={value}")
-        detail = ' '.join(detail.split())[:_MAX_ERROR_LEN]
-        if detail:
-            parts.append(f"error={detail}")
+        # Settings writes can carry credentials. The path and status identify
+        # the failing operation without recording fields from its request.
+        if not is_legacy_settings_request():
+            for name in ('type', 'source'):
+                value = _request_field(name)
+                if value:
+                    parts.append(f"{name}={value}")
+            detail = ' '.join(detail.split())[:_MAX_ERROR_LEN]
+            if detail:
+                parts.append(f"error={detail}")
         print(' '.join(parts))
     except Exception as e:
         print(f"[API-FAIL] logging failed for {getattr(request, 'path', '?')}: {e}")

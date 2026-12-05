@@ -1,6 +1,20 @@
 // book_actions.js – 도서/시리즈 즐겨찾기 토글 및 재스캔 액션 핸들러
 import { state } from '../state.js';
 import * as api from '../api.js';
+import { showFavoriteFailure } from '../favorite_toggle.js';
+
+// 언어 팩 문구. 사전을 아직 못 읽었으면(키가 그대로 오면) 한국어 기본 문구를 쓴다.
+function feedbackText(key, fallback, vars = {}) {
+  const text = window.i18n?.t?.(key, vars);
+  if (text && text !== key) return text;
+  return String(fallback).replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
+}
+
+// 서버 실패(error·error_id)나 api.js의 네트워크 오류면 그 번역된 까닭을, 그 밖의 예외면 빈 글을 돌려준다.
+function failureReason(error) {
+  if (error?.failure) return String(error.failure.error || '').trim();
+  return error?.error_code ? String(error.message || '').trim() : '';
+}
 
 export async function markSeriesUnread(event, seriesName, libraryId) {
   event?.stopPropagation();
@@ -13,7 +27,9 @@ export async function markSeriesUnread(event, seriesName, libraryId) {
   const id = audiobook ? collectDetailAudiobookContext().audiobookId
     : (state.detailRepresentativeBookId || ids[0]);
   if (!id || (!audiobook && (!seriesName || !libraryId))) return;
-  if (!window.confirm(audiobook ? '이 작품의 청취 기록과 트랙 완료 표시를 모두 초기화할까요?' : '이 시리즈 전체를 미독 상태로 되돌릴까요?')) return;
+  if (!window.confirm(audiobook
+    ? feedbackText('detail.reset_listening_confirm', '이 작품의 청취 기록과 트랙 완료 표시를 모두 초기화할까요?')
+    : feedbackText('detail.mark_unread_confirm', '이 시리즈 전체를 미독 상태로 되돌릴까요?'))) return;
   const representative = state.detailRepresentativeBookId;
   const currentView = document.getElementById('book-detail-view');
   const currentRoot = currentView?.firstElementChild;
@@ -21,7 +37,7 @@ export async function markSeriesUnread(event, seriesName, libraryId) {
   try {
     const result = await api.markBookAsUnread(type, id, audiobook ? { scope: 'book' }
       : { scope: 'series', seriesName, libraryId });
-    if (!result?.success) throw new Error(result?.error || '미독 처리에 실패했습니다.');
+    if (!result?.success) throw Object.assign(new Error(String(result?.error || 'unread failed')), { failure: result || {} });
     for (const bookId of audiobook ? [] : new Set([id, ...ids])) {
       try {
         localStorage.removeItem(`viewer_last_pos_${bookId}`);
@@ -31,20 +47,28 @@ export async function markSeriesUnread(event, seriesName, libraryId) {
       type, id, scope: audiobook ? 'book' : 'series', seriesName, libraryId
     } }));
     window.dispatchEvent(new CustomEvent('bookoasis:reading-reset', { detail: { type } }));
-    window.showToast?.(audiobook ? '청취 기록을 초기화했습니다.' : `${result.affected_count || 0}권을 미독 처리했습니다.`, 'success');
-    if (currentView?.firstElementChild === currentRoot && state.detailRepresentativeBookId === representative
+    window.showToast?.(audiobook
+      ? feedbackText('detail.reset_listening_done', '청취 기록을 초기화했습니다.')
+      : feedbackText('detail.mark_unread_done', '{count}권을 미독 처리했습니다.', { count: result.affected_count || 0 }), 'success');
+    // 기록은 이미 바뀌었다. 상세 화면을 다시 그리다 실패해도 '되돌리지 못했습니다'로 알리지 않는다.
+    if (currentView && currentView.firstElementChild === currentRoot && state.detailRepresentativeBookId === representative
         && state.currentLibraryType === type && !currentView.querySelector('.ds')) {
-      await window.openBookDetail?.(null, seriesName, libraryId, representative, state.detailDisplayTitle);
+      await Promise.resolve(window.openBookDetail?.(null, seriesName, libraryId, representative, state.detailDisplayTitle))
+        .catch(refreshError => console.error('[markSeriesUnread] detail refresh failed:', refreshError));
     }
   } catch (error) {
-    window.showToast?.(error.message || '미독 처리에 실패했습니다.', 'error');
+    const what = audiobook
+      ? feedbackText('detail.reset_listening_failed', '청취 기록을 초기화하지 못했습니다.')
+      : feedbackText('detail.mark_unread_failed', '미독으로 되돌리지 못했습니다.');
+    window.showToast?.([what, failureReason(error)].filter(Boolean).join(' '), 'error',
+      { reference: String((error?.failure || error)?.error_id || '') });
   } finally {
     if (button?.isConnected) button.disabled = false;
   }
 }
 
 // 전역 작업 차단 로딩 오버레이 헬퍼 (대량 삭제/긴 비동기 작업용)
-export function showGlobalLoadingSpinner(message = '처리 중입니다. 잠시만 기다려 주세요...') {
+export function showGlobalLoadingSpinner(message = feedbackText('common.processing_wait', '처리 중입니다. 잠시만 기다려 주세요...')) {
   let overlay = document.getElementById('global-loading-overlay');
   if (!overlay) {
     overlay = document.createElement('div');
@@ -126,11 +150,8 @@ export async function toggleBookFavorite(event, bookId, nextStatus, seriesName, 
       window.openBookDetail(null, seriesName, libraryId, state.detailRepresentativeBookId, state.detailDisplayTitle);
     }
   } else {
-    if (typeof window.showToast === 'function') {
-      window.showToast(i18n.t('modal.fav_fail'), 'error');
-    } else {
-      alert(i18n.t('modal.fav_fail'));
-    }
+    // 서버가 보낸 이유와 문의 번호, 연결 실패·DB 바쁨(503) 안내를 카드 별과 같은 규칙으로 보인다.
+    showFavoriteFailure(res, 'modal.fav_fail');
   }
 }
 
@@ -151,19 +172,11 @@ export async function toggleSeriesFavorite(event, seriesName, currentStatus, lib
         window.openBookDetail(null, seriesName, libraryId, state.detailRepresentativeBookId, state.detailDisplayTitle);
       }
     } else {
-      if (typeof window.showToast === 'function') {
-        window.showToast(i18n.t('modal.series_fav_fail'), 'error');
-      } else {
-        alert(i18n.t('modal.series_fav_fail'));
-      }
+      showFavoriteFailure(data, 'modal.series_fav_fail');
     }
   } catch (err) {
     console.error('시리즈 즐겨찾기 토글 실패:', err);
-    if (typeof window.showToast === 'function') {
-      window.showToast(i18n.t('modal.series_fav_fail'), 'error');
-    } else {
-      alert(i18n.t('modal.series_fav_fail'));
-    }
+    showFavoriteFailure({ error_code: 'network_error' }, 'modal.series_fav_fail');
   }
 }
 
@@ -214,7 +227,7 @@ export async function rescanBook(event, bookId, seriesName, libraryId) {
     btn.disabled = false;
     btn.innerHTML = originalHtml;
     if (typeof window.showToast === 'function') {
-      window.showToast('서버 통신 중 오류가 발생했습니다.', 'error');
+      window.showToast(feedbackText('modal.server_error', '서버 통신 중 오류가 발생했습니다.'), 'error');
     }
   }
 }
@@ -281,7 +294,7 @@ export async function rescanMissingBooks(event, seriesName, libraryId) {
     btn.disabled = false;
     btn.innerHTML = originalHtml;
     if (typeof window.showToast === 'function') {
-      window.showToast('서버 통신 중 오류가 발생했습니다.', 'error');
+      window.showToast(feedbackText('modal.server_error', '서버 통신 중 오류가 발생했습니다.'), 'error');
     }
   }
 }
@@ -302,7 +315,7 @@ export async function rescanSeries(event, seriesName, libraryId) {
 
     if (bookIds.length === 0) {
       if (typeof window.showToast === 'function') {
-        window.showToast('재스캔할 도서가 없습니다.', 'info');
+        window.showToast(feedbackText('detail.no_rescan_books', '다시 스캔할 도서가 없습니다.'), 'info');
       }
       btn.disabled = false;
       btn.innerHTML = originalHtml;
@@ -345,7 +358,7 @@ export async function rescanSeries(event, seriesName, libraryId) {
     btn.disabled = false;
     btn.innerHTML = originalHtml;
     if (typeof window.showToast === 'function') {
-      window.showToast('서버 통신 중 오류가 발생했습니다.', 'error');
+      window.showToast(feedbackText('modal.server_error', '서버 통신 중 오류가 발생했습니다.'), 'error');
     }
   }
 }

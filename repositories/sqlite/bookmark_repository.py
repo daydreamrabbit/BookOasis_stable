@@ -10,6 +10,26 @@ class BookmarkRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
+            cursor.execute("BEGIN IMMEDIATE")
+            cursor.execute("SELECT id FROM books WHERE id = ? AND COALESCE(is_deleted, 0) = 0", (book_id,))
+            if not cursor.fetchone():
+                conn.rollback()
+                return None
+
+            cursor.execute(
+                """
+                SELECT id FROM epub_bookmarks
+                WHERE book_id = ? AND user_id = ? AND format = ?
+                  AND chapter_idx = ? AND percent = ? AND label IS ?
+                ORDER BY id LIMIT 1
+                """,
+                (book_id, user_id, format, chapter_idx, percent, label),
+            )
+            existing = cursor.fetchone()
+            if existing:
+                conn.commit()
+                return existing['id']
+
             cursor.execute(
                 """
                 INSERT INTO epub_bookmarks (book_id, user_id, format, chapter_idx, percent, label)

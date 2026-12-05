@@ -1,0 +1,354 @@
+{#
+  라이브러리 설정의 메타데이터 수집 / 표지 / 작품 정보 / 유지보수 탭.
+  값은 static/js/settings/metadata_settings.js가 /api/settings/metadata 에서 읽어 채운다.
+  - data-meta-field="<설정 키>": 설정 묶음의 한 항목. data-meta-shared가 붙은 항목은 일반 도서 설정에서만 바꾼다.
+  - form[data-meta-section]: 구역별 저장 단위. 바뀐 항목만 저장한다.
+  - data-meta-op: 관리 작업 실행 버튼 (static/js/settings/metadata_operations.js).
+#}
+{% macro panel_head(icon, title_key, title, subtitle_key, subtitle) %}
+<div class="section-header meta-panel-head">
+    <h3 class="section-title">
+        <i class="fa-solid {{ icon }}" aria-hidden="true"></i> <span data-i18n="metadata_settings.{{ title_key }}">{{ title }}</span>
+    </h3>
+    <p class="meta-panel-subtitle" data-i18n="metadata_settings.{{ subtitle_key }}">{{ subtitle }}</p>
+    <p class="meta-scope" data-meta-scope role="status" aria-live="polite"></p>
+    <div class="meta-load-error" data-meta-load-error hidden>
+        <div class="meta-load-error-message" role="alert"><span data-i18n="settings.advanced_load_error">설정을 불러오지 못했습니다.</span> <span data-meta-load-error-detail></span></div>
+        <button type="button" class="meta-button" data-meta-reload data-i18n="settings.advanced_retry">다시 시도</button>
+    </div>
+    <div class="meta-note meta-note--warning" data-meta-disabled-note hidden>
+        <span data-i18n="metadata_settings.disabled_note">메타데이터 기능이 꺼져 있어 자동 수집과 관리 작업이 실행되지 않습니다.</span>
+        <button type="button" class="meta-button meta-button--small" data-meta-open-tab="metadata-works" data-i18n="metadata_settings.disabled_note_action">작품 정보에서 켜기</button>
+    </div>
+</div>
+{% endmacro %}
+
+{% macro section(name, icon, title_key, title, open=False) %}
+<details class="general-settings-section meta-section"{% if open %} open{% endif %}>
+    <summary><i class="fa-solid {{ icon }}" aria-hidden="true"></i> <span data-i18n="metadata_settings.{{ title_key }}">{{ title }}</span></summary>
+    <form data-meta-section="{{ name }}" novalidate>
+        <fieldset disabled>
+            {{ caller() }}
+            <div class="general-section-actions">
+                <button type="submit" class="btn-submit" data-i18n="settings.advanced_save_section">변경 사항 저장</button>
+                <span data-meta-save-status role="status" aria-live="polite"></span>
+            </div>
+        </fieldset>
+    </form>
+</details>
+{% endmacro %}
+
+{# 켜고 끄는 항목. shared=True 이면 일반 도서 설정에서만 바꿀 수 있게 fieldset으로 감싼다. #}
+{% macro toggle(key, label, desc, shared=False) %}
+<{{ 'fieldset' if shared else 'div' }} class="meta-field meta-toggle" data-meta-field="{{ key }}"{% if shared %} data-meta-shared role="none"{% endif %}>
+    <div class="settings-checkbox-row">
+        <input type="checkbox" id="meta-{{ key }}" name="{{ key }}" aria-describedby="meta-{{ key }}-desc">
+        <label for="meta-{{ key }}" data-i18n="metadata_settings.f_{{ key }}">{{ label }}</label>
+    </div>
+    <p class="settings-checkbox-desc" id="meta-{{ key }}-desc" data-i18n="metadata_settings.f_{{ key }}_desc">{{ desc }}</p>
+</{{ 'fieldset' if shared else 'div' }}>
+{% endmacro %}
+
+{% macro text(key, label, desc, type='text', placeholder_key='', placeholder='', shared=False, rows=0) %}
+<{{ 'fieldset' if shared else 'div' }} class="meta-field library-form-group" data-meta-field="{{ key }}"{% if shared %} data-meta-shared role="none"{% endif %}>
+    <label for="meta-{{ key }}" data-i18n="metadata_settings.f_{{ key }}">{{ label }}</label>
+    {% if rows %}
+    <textarea id="meta-{{ key }}" name="{{ key }}" rows="{{ rows }}" spellcheck="false" aria-describedby="meta-{{ key }}-desc"{% if placeholder %} placeholder="{{ placeholder }}"{% endif %}{% if placeholder_key %} data-i18n-placeholder="metadata_settings.{{ placeholder_key }}"{% endif %}></textarea>
+    {% else %}
+    <input type="{{ type }}" id="meta-{{ key }}" name="{{ key }}" spellcheck="false" autocomplete="off" aria-describedby="meta-{{ key }}-desc"{% if placeholder %} placeholder="{{ placeholder }}"{% endif %}{% if placeholder_key %} data-i18n-placeholder="metadata_settings.{{ placeholder_key }}"{% endif %}>
+    {% endif %}
+    <p class="meta-desc" id="meta-{{ key }}-desc" data-i18n="metadata_settings.f_{{ key }}_desc">{{ desc }}</p>
+</{{ 'fieldset' if shared else 'div' }}>
+{% endmacro %}
+
+{# 라이브러리 유형 선택. 목록은 현재 보관함의 라이브러리 유형에서 채운다. #}
+{% macro kinds(key, toggle_key, label, desc) %}
+<div class="meta-field meta-kinds" data-meta-field="{{ key }}" data-meta-kinds-toggle="{{ toggle_key }}">
+    <span class="meta-label" id="meta-{{ key }}-label" data-i18n="metadata_settings.f_{{ key }}">{{ label }}</span>
+    <div class="meta-choices" data-meta-kinds role="group" aria-labelledby="meta-{{ key }}-label" aria-describedby="meta-{{ key }}-desc"></div>
+    <p class="meta-desc" id="meta-{{ key }}-desc" data-i18n="metadata_settings.f_{{ key }}_desc">{{ desc }}</p>
+</div>
+{% endmacro %}
+
+{% macro conversions(key, subject, label, add_label) %}
+<div class="meta-field" data-meta-field="{{ key }}">
+    <span class="meta-label" id="meta-{{ key }}-label" data-i18n="metadata_settings.f_{{ key }}">{{ label }}</span>
+    <div class="meta-conversions" data-meta-conversions="{{ subject }}" role="group" aria-labelledby="meta-{{ key }}-label" aria-describedby="meta-conversion-desc"></div>
+    <button type="button" class="meta-button" data-meta-add-conversion>
+        <i class="fa-solid fa-plus" aria-hidden="true"></i> <span data-i18n="metadata_settings.conversion_add_{{ subject }}">{{ add_label }}</span>
+    </button>
+</div>
+{% endmacro %}
+
+{% macro home_sections(key, type, label, add_label) %}
+<fieldset class="meta-field meta-group" data-meta-field="{{ key }}" data-meta-shared data-meta-home-type="{{ type }}">
+    <legend data-i18n="metadata_settings.f_{{ key }}">{{ label }}</legend>
+    <div class="meta-home-rows" data-meta-home-rows></div>
+    <button type="button" class="meta-button" data-meta-home-add>
+        <i class="fa-solid fa-plus" aria-hidden="true"></i> <span data-i18n="metadata_settings.home_add_{{ type }}">{{ add_label }}</span>
+    </button>
+</fieldset>
+{% endmacro %}
+
+<link rel="stylesheet" href="{{ static_asset_url('css/settings_metadata.css') }}">
+
+<!-- 메타데이터 수집 -->
+<div id="settings-tab-metadata-collection" class="settings-tab-content meta-panel" data-meta-panel="metadata-collection" style="display: none; flex-direction: column; gap: 1.5rem;">
+    <div class="dashboard-section">
+        {{ panel_head('fa-cloud-arrow-down', 'collection_title', '메타데이터 수집', 'collection_subtitle', '스캔한 도서의 정보를 어느 제공처에서, 어떤 항목까지 가져올지 정합니다.') }}
+        <div class="meta-sections">
+            {% call section('auto', 'fa-rotate', 'sec_auto', '자동 수집과 재시도', open=True) %}
+                {{ toggle('metadata_auto_enabled', '스캔 후 메타데이터 자동 수집', '메타데이터가 비어 있는 새 도서를 스캔 뒤 백그라운드에서 검색합니다. 일반 도서와 성인 도서에서만 동작하며 처음에는 꺼져 있습니다. 파일명에 ‘연재’가 있으면 리디의 만화 연재 탭을 사용합니다.') }}
+                <div class="meta-field library-form-group" data-meta-field="metadata_deferred_minutes">
+                    <label for="meta-metadata_deferred_minutes" data-i18n="metadata_settings.f_metadata_deferred_minutes">자동 재시도 / 같은 작품 처리 대기 시간 (분)</label>
+                    <input type="number" id="meta-metadata_deferred_minutes" name="metadata_deferred_minutes" min="0" max="10080" step="1" required inputmode="numeric" aria-describedby="meta-metadata_deferred_minutes-desc">
+                    <p class="meta-desc" id="meta-metadata_deferred_minutes-desc" data-i18n="metadata_settings.f_metadata_deferred_minutes_desc">0은 사용 안 함입니다(최대 10080분). 자동 수집을 켜면 조회에 실패한 작품을 이 시간 뒤 다시 조회하고, 서로 다른 제공처의 단일 후보로 보류된 작품은 같은 작품으로 자동 적용합니다. 같은 제공처에 후보가 여럿이면 계속 보류합니다.</p>
+                </div>
+            {% endcall %}
+
+            {% call section('sources', 'fa-list-ol', 'sec_sources', '제공처 순서와 API 키') %}
+                <div class="meta-field" data-meta-field="metadata_sources">
+                    <span class="meta-label" id="meta-metadata_sources-label" data-i18n="metadata_settings.f_metadata_sources">검색 제공처와 우선순위</span>
+                    <ol class="meta-sources" data-meta-sources aria-labelledby="meta-metadata_sources-label" aria-describedby="meta-metadata_sources-desc"></ol>
+                    <span class="sr-only" data-meta-sources-live aria-live="polite"></span>
+                    <p class="meta-desc" id="meta-metadata_sources-desc" data-i18n="metadata_settings.f_metadata_sources_desc">체크한 제공처만 검색하고, 위에 있을수록 먼저 씁니다. 위·아래 버튼이나 손잡이 끌기로 순서를 바꿉니다. 네이버시리즈·네이버웹툰, 카카오페이지·카카오웹툰은 각각 한 묶음으로 움직입니다. 정확히 맞는 후보만 고르며 빈 항목은 우선순위대로 보완합니다.</p>
+                </div>
+                {# 예스24 키는 보관함별로 저장·지우기·일반 설정 따르기가 된다(서버가 보관함별 값을 읽는다). #}
+                <div class="meta-field library-form-group" data-meta-field="yes24_api_key">
+                    <label for="meta-yes24_api_key" data-i18n="metadata_settings.f_yes24_api_key">예스24 Open API 키</label>
+                    <p class="meta-secret-state" id="meta-yes24_api_key-state" data-meta-secret-state="yes24_api_key"></p>
+                    <div class="meta-inline">
+                        <input type="password" id="meta-yes24_api_key" name="yes24_api_key" autocomplete="new-password" spellcheck="false" aria-describedby="meta-yes24_api_key-state meta-yes24_api_key-desc">
+                        <button type="button" class="meta-button meta-button--danger" data-meta-secret-delete="yes24_api_key" hidden data-i18n="metadata_settings.secret_delete">저장된 키 삭제</button>
+                    </div>
+                    <p class="meta-desc" id="meta-yes24_api_key-desc">
+                        <span data-i18n="metadata_settings.f_yes24_api_key_desc">저장된 키는 다시 보여 주지 않습니다. 새 키를 입력해 저장하면 교체되고, 비워 두면 그대로 유지됩니다. 키가 없으면 예스24 검색을 건너뜁니다.</span>
+                        <a class="meta-link" href="https://developers.yes24.com/docs/apikey" target="_blank" rel="noopener noreferrer" data-i18n="metadata_settings.yes24_key_link">예스24 개발자센터에서 API 키 발급</a>
+                    </p>
+                </div>
+                {{ text('novelpia_author_search_url', '노벨피아 작가 보조 검색 URL (선택)', '기본 보조 검색은 설정 없이 공개 검색을 사용합니다. 별도의 SearXNG JSON 검색을 추가할 때만 입력하세요.', type='url', placeholder='https://search.example/search') }}
+            {% endcall %}
+
+            {% call section('fields', 'fa-table-list', 'sec_fields', '가져올 필드') %}
+                <div class="meta-field" data-meta-field="metadata_fields" role="group" aria-labelledby="meta-metadata_fields-label" aria-describedby="meta-metadata_fields-desc">
+                    <span class="meta-label" id="meta-metadata_fields-label" data-i18n="metadata_settings.f_metadata_fields">자동으로 가져올 필드</span>
+                    <div class="meta-choices">
+                        {% for token, name in [
+                            ('summary', '작품 소개'), ('publication_status', '연재상태'), ('books_lv', '연령등급'),
+                            ('publication_start_date', '연재시작일'), ('publication_end_date', '연재종료일'),
+                            ('title', '제목'), ('localized_series', '원제'), ('author', '글작가'), ('cover_artist', '그림작가'),
+                            ('translator', '번역가'), ('publisher', '출판사'), ('genre', '장르'), ('tags', '태그'),
+                            ('release_date', '발매일'), ('isbn', 'ISBN'), ('link', '관련 링크')] %}
+                        <label class="meta-choice"><input type="checkbox" data-meta-token="{{ token }}"> <span data-i18n="metadata_settings.field_{{ token }}">{{ name }}</span></label>
+                        {% endfor %}
+                    </div>
+                    <p class="meta-desc" id="meta-metadata_fields-desc" data-i18n="metadata_settings.f_metadata_fields_desc">고른 항목 중 제공처에서 확인된 값만 저장합니다. 연재일은 시작권·완결권을 식별할 수 있을 때만 반영합니다. 표지는 ‘표지’ 탭에서 정합니다.</p>
+                </div>
+            {% endcall %}
+
+            {% call section('overwrite', 'fa-pen-to-square', 'sec_overwrite', '덮어쓰기') %}
+                {{ toggle('metadata_manual_overwrite', '수동 적용 시 기존 값 덮어쓰기', '메타데이터 검색에서 직접 고른 결과를 적용할 때만 씁니다. 자동 수집의 덮어쓰기와는 별개이며 관련 링크도 고른 결과로 바뀝니다. 표지는 ‘표지’ 탭의 덮어쓰기 설정을 따릅니다.') }}
+                {{ toggle('metadata_overwrite', '자동 수집이 기존 값 덮어쓰기', '켜면 아래에서 고른 작품 유형의 서재에서 이미 채워진 값도 검색 결과로 바꿉니다.') }}
+                {{ kinds('metadata_overwrite_kinds', 'metadata_overwrite', '기존 값을 덮어쓸 작품 유형', '‘자동 수집이 기존 값 덮어쓰기’를 켠 경우에만 적용됩니다. Kavita.yaml·ComicInfo.xml 등 내부 메타데이터로 채워진 값도 바꿉니다. 전체 선택과 Shift 범위 선택을 지원합니다.') }}
+            {% endcall %}
+
+            {% call section('convert', 'fa-arrow-right-arrow-left', 'sec_convert', '값 변환과 검색어 정리') %}
+                <p class="meta-desc" id="meta-conversion-desc" data-i18n="metadata_settings.conversion_desc">들어오는 값을 왼쪽에, 저장할 값을 오른쪽에 입력합니다. 한 줄에 규칙 하나입니다.</p>
+                {{ conversions('metadata_genre_map', 'genre', '장르 변환', '장르 규칙 추가') }}
+                {{ conversions('metadata_publisher_map', 'publisher', '출판사 변환', '출판사 규칙 추가') }}
+                {{ text('metadata_search_remove_keywords', '검색에서 제거할 키워드', '메타데이터 검색어를 만들 때만 제거합니다. 쉼표, 세미콜론 또는 줄바꿈으로 구분하세요.', rows=3, placeholder='(리디), [미즈], 한정판') }}
+                {{ text('metadata_search_keep_keywords', '검색에서 특별 제외할 키워드', '입력한 문자열도 검색어에서 제외합니다. 괄호 안 제목은 자동으로 제거하지 않습니다.', rows=3, placeholder='THE POOL, Coda') }}
+            {% endcall %}
+        </div>
+    </div>
+</div>
+
+<!-- 표지 -->
+<div id="settings-tab-metadata-covers" class="settings-tab-content meta-panel" data-meta-panel="metadata-covers" style="display: none; flex-direction: column; gap: 1.5rem;">
+    <div class="dashboard-section">
+        {{ panel_head('fa-image', 'covers_title', '표지', 'covers_subtitle', '검색 결과의 표지를 어디에 저장하고, 이미 있는 표지를 바꿀지 정합니다.') }}
+        <div class="meta-sections">
+            {% call section('cover', 'fa-image', 'sec_cover', '표지 소스와 적용 범위', open=True) %}
+                {{ toggle('metadata_collect_cover', '메타데이터 표지 가져오기', '내부 이미지가 있는 EPUB·압축 만화·PDF는 내부 표지를 유지합니다. 웹툰은 Series 데이터의 표지를 먼저 쓰고, 없으면 외부 표지를 한 번 저장해 모든 회차가 함께 씁니다. 끄면 어떤 유형에서도 표지를 가져오지 않습니다.') }}
+                {{ kinds('metadata_cover_kinds', 'metadata_collect_cover', '표지를 가져올 작품 유형', '‘메타데이터 표지 가져오기’를 켠 경우 고른 작품 유형에만 검색 결과 표지를 저장합니다. 전체 선택과 Shift 범위 선택을 지원합니다.') }}
+                {{ toggle('metadata_cover_overwrite', '기존 표지 덮어쓰기', '켜면 아래에서 고른 작품 유형의 서재에서 이미 있는 표지도 검색 결과 표지로 바꿉니다. 잠긴 자료도 이 설정을 따릅니다.') }}
+                {{ kinds('metadata_cover_overwrite_kinds', 'metadata_cover_overwrite', '기존 표지를 덮어쓸 작품 유형', '‘기존 표지 덮어쓰기’를 켠 경우에만 적용됩니다. 원격 스캐너가 나중에 Kavita.yaml·cover.jpg 표지를 되돌려도 고른 외부 표지를 최종값으로 유지합니다.') }}
+            {% endcall %}
+
+            <details class="general-settings-section meta-section" data-meta-op-block="cover" data-meta-ops-scoped>
+                <summary><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> <span data-i18n="metadata_settings.sec_cover_restore">외부 표지 다시 적용</span></summary>
+                <div class="meta-op-body">
+                    <p class="meta-desc" data-i18n="metadata_settings.cover_restore_desc">원격 스캐너가 나중에 내부 표지로 되돌린 도서에, 이미 저장해 둔 외부 표지를 다시 적용합니다. 새 표지를 내려받지는 않으며 ‘메타데이터 표지 가져오기’가 켜져 있어야 합니다.</p>
+                    <p class="meta-note" data-meta-ops-unsupported hidden data-i18n="metadata_settings.ops_unsupported">이 작업은 일반 도서와 성인 도서 보관함에서만 쓸 수 있습니다. 화면 위에서 보관함 종류를 바꿔 주세요.</p>
+                    <div class="meta-op-actions" data-meta-ops-body>
+                        <button type="button" class="meta-button" data-meta-op="cover-restore">
+                            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> <span data-i18n="metadata_settings.cover_restore_button">외부 표지 다시 적용</span> (<span data-meta-ops-scope-name></span>)
+                        </button>
+                        <span data-meta-op-status="cover" role="status" aria-live="polite"></span>
+                    </div>
+                </div>
+            </details>
+        </div>
+    </div>
+</div>
+
+<!-- 작품 정보 -->
+<div id="settings-tab-metadata-works" class="settings-tab-content meta-panel" data-meta-panel="metadata-works" style="display: none; flex-direction: column; gap: 1.5rem;">
+    <div class="dashboard-section">
+        {{ panel_head('fa-book-open', 'works_title', '작품 정보', 'works_subtitle', '작품 상세 화면에 무엇을 보여 줄지, 어떤 태그와 장르를 숨길지 정합니다.') }}
+        <div class="meta-sections">
+            {% call section('runtime', 'fa-power-off', 'sec_runtime', '기능 사용과 상세 화면', open=True) %}
+                <p class="meta-note" data-meta-runtime-note hidden data-i18n="metadata_settings.runtime_general_only">기능 사용 여부와 네 보관함의 상세 화면은 일반 도서에서 함께 정합니다. 화면 위에서 보관함 종류를 일반 도서로 바꾼 뒤 변경하세요.</p>
+                <fieldset class="meta-group" data-meta-runtime>
+                    <legend class="sr-only" data-i18n="metadata_settings.sec_runtime">기능 사용과 상세 화면</legend>
+                    <div class="meta-toggle">
+                        <div class="settings-checkbox-row">
+                            <input type="checkbox" id="meta-enabled" data-meta-enabled aria-describedby="meta-enabled-desc">
+                            <label for="meta-enabled" data-i18n="metadata_settings.f_enabled">메타데이터 수집과 통합 상세 화면 사용</label>
+                        </div>
+                        <p class="settings-checkbox-desc" id="meta-enabled-desc" data-i18n="metadata_settings.f_enabled_desc">끄면 자동 수집, 통합 상세 화면, 관리 작업이 모두 멈춥니다. 저장해 둔 설정은 그대로 남습니다.</p>
+                    </div>
+                    <div class="meta-renderers">
+                        {% for type, key, name in [
+                            ('general', 'header.general_books', '일반도서'), ('adult', 'header.adult_books', '성인도서'),
+                            ('audiobook', 'header.audiobooks', '오디오북'), ('video', 'header.videos', '영상강좌')] %}
+                        <div class="library-form-group">
+                            <label for="meta-renderer-{{ type }}"><span data-i18n="{{ key }}">{{ name }}</span> <span data-i18n="metadata_settings.renderer_suffix">상세 화면</span></label>
+                            <select id="meta-renderer-{{ type }}" data-meta-renderer="{{ type }}" aria-describedby="meta-renderer-desc">
+                                <option value="integrated" data-i18n="metadata_settings.renderer_integrated">통합 상세 (관계도·추천 포함)</option>
+                                <option value="classic" data-i18n="metadata_settings.renderer_classic">기본 상세</option>
+                            </select>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    <p class="meta-desc" id="meta-renderer-desc" data-i18n="metadata_settings.renderer_desc">보관함마다 작품 상세 화면을 고릅니다. 외부 플러그인의 상세 화면은 ‘고급 › 플러그인 설정’에서 고르며, 이미 고른 플러그인은 여기에서 그대로 유지하거나 앱 화면으로 되돌릴 수 있습니다.</p>
+                </fieldset>
+            {% endcall %}
+
+            {% call section('exclude', 'fa-filter', 'sec_exclude', '제외할 태그·장르') %}
+                {{ text('exclude_tags', '제외할 태그', '쉼표(,)로 구분해 입력한 태그는 상세 정보에서 숨깁니다.', placeholder_key='ph_exclude_tags', placeholder='성장, 요괴') }}
+                {{ text('exclude_genres', '제외할 장르', '쉼표(,)로 구분해 입력한 장르는 상세 정보에서 숨깁니다.', placeholder_key='ph_exclude_genres', placeholder='판타지, 액션') }}
+            {% endcall %}
+
+            {% call section('display', 'fa-diagram-project', 'sec_display', '상세 화면 표시') %}
+                {{ toggle('support_summary_html', 'ComicInfo 소개에 포함된 이미지 표시', '켜면 CBZ/ZIP의 ComicInfo.xml Summary에 있는 이미지를 소개에 표시합니다. 끄면 이미지와 태그 문구를 표시하지 않습니다.') }}
+                {{ toggle('relation_graph_enabled', '관계도 표시', '상세 화면의 관계도를 켜거나 끕니다. 관련 작품 목록은 계속 표시합니다.') }}
+                {{ toggle('recommendation_graph_enabled', '추천 관계도 표시', '관련 작품이 없으면 추천작을 무작위로 최대 10개 표시합니다. 관계도 표시와 별도로 켜고 끌 수 있습니다.') }}
+                {{ toggle('relation_graph_mobile_enabled', '모바일에서 관계도 표시', '관계도 표시를 켠 상태에서 이 옵션을 끄면 모바일 화면에서만 관계도를 숨깁니다.') }}
+                {{ toggle('relation_graph_motion_enabled', '관계도 움직임 효과', '끄면 관계도의 움직임 효과를 줄여 고정된 화면으로 보여 줍니다.') }}
+            {% endcall %}
+
+            {% call section('home', 'fa-house', 'sec_home', '홈 화면 신규 도서') %}
+                <p class="meta-desc" data-i18n="metadata_settings.home_desc">고른 서재가 각각 탭으로 표시되고, 탭마다 지정한 수만큼 신규 도서 카드가 나옵니다. ‘내 설정’에서 홈 화면 배치 모드를 켠 뒤 홈 화면의 ‘위젯 추가’에서 ‘라이브러리별 신규 도서’를 추가하세요.</p>
+                {{ home_sections('home_library_sections', 'general', '일반 도서 홈 화면', '일반 도서 서재 추가') }}
+                {{ home_sections('home_adult_library_sections', 'adult', '성인 도서 홈 화면 (별도 설정)', '성인 도서 서재 추가') }}
+            {% endcall %}
+        </div>
+    </div>
+</div>
+
+<!-- 유지보수 -->
+<div id="settings-tab-metadata-maintenance" class="settings-tab-content meta-panel" data-meta-panel="metadata-maintenance" style="display: none; flex-direction: column; gap: 1.5rem;">
+    <div class="dashboard-section">
+        {{ panel_head('fa-screwdriver-wrench', 'maintenance_title', '유지보수', 'maintenance_subtitle', '일반 도서의 Series 데이터 파일을 관리하고, 일반·성인 도서에서 자동 수집이 보류한 작품과 잘못 바뀐 글작가를 정리합니다.') }}
+        <div class="meta-sections">
+            <details class="general-settings-section meta-section" open data-meta-op-block="series">
+                <summary><i class="fa-solid fa-database" aria-hidden="true"></i> <span data-i18n="metadata_settings.sec_series">Series 데이터</span></summary>
+                <form data-meta-section="series" novalidate>
+                    <fieldset disabled>
+                        {{ text('series_db_path', 'Series 데이터 파일 경로', 'BookOasis 서버(컨테이너) 안에서 접근할 수 있는 경로를 입력하세요. 비워 두면 /app/db/series.full.sqlite 를 사용합니다.', placeholder='/app/db/series.full.sqlite', shared=True) }}
+                        {{ toggle('series_auto_update_enabled', 'Series 데이터 매일 자동 갱신', '처음에는 바로 확인하고 이후 매일 12:30(한국 시간)에 새 덤프를 확인합니다. 새 덤프를 받으면 최적화·검증 뒤 같은 폴더의 series.연도.월.일.sqlite 로 교체하고 경로를 자동으로 바꿉니다. 대용량 다운로드와 최적화용 여유 공간이 필요합니다.', shared=True) }}
+                        <div class="general-section-actions">
+                            <button type="submit" class="btn-submit" data-i18n="settings.advanced_save_section">변경 사항 저장</button>
+                            <span data-meta-save-status role="status" aria-live="polite"></span>
+                        </div>
+                    </fieldset>
+                </form>
+                <div class="meta-op-body">
+                    <dl class="meta-facts">
+                        <dt data-i18n="metadata_settings.series_dump_label" hidden>데이터 파일</dt>
+                        <dd data-meta-series-dump hidden></dd>
+                        <dt data-i18n="metadata_settings.series_state_label">갱신 상태</dt>
+                        <dd data-meta-series-state role="status" aria-live="polite"></dd>
+                        <dt data-i18n="metadata_settings.series_path_label">사용 중인 파일</dt>
+                        <dd data-meta-series-path></dd>
+                    </dl>
+                    <div class="meta-op-actions">
+                        <button type="button" class="meta-button" data-meta-op="series-refresh">
+                            <i class="fa-solid fa-cloud-arrow-down" aria-hidden="true"></i> <span data-i18n="metadata_settings.series_refresh_button">지금 새 데이터 확인</span>
+                        </button>
+                        <button type="button" class="meta-button" data-meta-op="series-optimize" aria-describedby="meta-series-optimize-desc">
+                            <i class="fa-solid fa-gauge-high" aria-hidden="true"></i> <span data-i18n="metadata_settings.series_optimize_button">Series 데이터 최적화</span>
+                        </button>
+                        <span data-meta-op-status="series" role="status" aria-live="polite"></span>
+                    </div>
+                    <p class="meta-desc" id="meta-series-optimize-blocked" data-meta-series-optimize-blocked data-i18n="metadata_settings.series_optimize_needs_dump" hidden>Series 데이터 파일을 내려받거나 고친 뒤 최적화할 수 있습니다.</p>
+                    <p class="meta-desc" id="meta-series-optimize-desc" data-i18n="metadata_settings.series_optimize_desc">최적화는 실행 전 자동 백업을 만들며, 이미 최적화된 데이터는 바꾸지 않습니다. Series 데이터 파일은 일반 도서에서 관리합니다.</p>
+                </div>
+            </details>
+
+            <details class="general-settings-section meta-section" open data-meta-op-block="holds">
+                <summary><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> <span data-i18n="metadata_settings.sec_holds">자동 적용 보류 작품</span></summary>
+                <div class="meta-op-body">
+                    <p class="meta-desc" data-i18n="metadata_settings.holds_desc">작가가 다른 동명 후보 때문에 자동 적용이 보류된 작품입니다. 후보 확인을 펼쳐 제공처별 제목과 작가를 비교한 뒤, 같은 작품으로 판단한 항목을 적용하세요. 적용할 때 각 작품을 다시 검색해 후보를 검증합니다. 일반·성인 보관함의 보류를 함께 보여 줍니다.</p>
+                    <div class="meta-op-actions">
+                        <label class="meta-choice meta-choice--plain"><input type="checkbox" data-meta-holds-select-all> <span data-i18n="metadata_settings.holds_select_all">전체 선택</span></label>
+                        <span class="meta-muted" data-meta-holds-count></span>
+                        <button type="button" class="meta-button" data-meta-op="holds-reload">
+                            <i class="fa-solid fa-rotate" aria-hidden="true"></i> <span data-i18n="metadata_settings.reload">새로고침</span>
+                        </button>
+                        <button type="button" class="meta-button meta-button--primary" data-meta-op="holds-apply" data-i18n="metadata_settings.holds_apply_selected">선택 항목에 동일 작품 적용</button>
+                    </div>
+                    <p data-meta-op-status="holds" role="status" aria-live="polite"></p>
+                    <ul class="meta-cards" data-meta-holds aria-labelledby="meta-holds-list-label"></ul>
+                    <span class="sr-only" id="meta-holds-list-label" data-i18n="metadata_settings.sec_holds">자동 적용 보류 작품</span>
+                </div>
+            </details>
+
+            <details class="general-settings-section meta-section" data-meta-op-block="history" data-meta-ops-scoped>
+                <summary><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> <span data-i18n="metadata_settings.sec_history">최근 수집 작업</span></summary>
+                <div class="meta-op-body">
+                    <p class="meta-desc" data-i18n="metadata_settings.history_desc">자동 수집이 실행된 기록입니다. ‘메타데이터 수집 이력’ 탭과 같은 기록이며, 여기에는 현재 보관함의 최근 10건만 보여 줍니다. 작품별 결과와 검색은 수집 이력 탭에서 확인하세요.</p>
+                    <p class="meta-note" data-meta-ops-unsupported hidden data-i18n="metadata_settings.ops_unsupported">이 작업은 일반 도서와 성인 도서 보관함에서만 쓸 수 있습니다. 화면 위에서 보관함 종류를 바꿔 주세요.</p>
+                    <div data-meta-ops-body>
+                        <div class="meta-op-actions">
+                            <button type="button" class="meta-button" data-meta-op="history-reload">
+                                <i class="fa-solid fa-rotate" aria-hidden="true"></i> <span data-i18n="metadata_settings.reload">새로고침</span>
+                            </button>
+                            <button type="button" class="meta-button" data-meta-open-tab="metadata-history" data-i18n="metadata_settings.history_open">수집 이력 탭 열기</button>
+                            <span data-meta-op-status="history" role="status" aria-live="polite"></span>
+                        </div>
+                        <ul class="meta-runs" data-meta-history aria-labelledby="meta-history-list-label"></ul>
+                        <span class="sr-only" id="meta-history-list-label" data-i18n="metadata_settings.sec_history">최근 수집 작업</span>
+                    </div>
+                </div>
+            </details>
+
+            <details class="general-settings-section meta-section" data-meta-op-block="author" data-meta-ops-scoped>
+                <summary><i class="fa-solid fa-user-pen" aria-hidden="true"></i> <span data-i18n="metadata_settings.sec_author">잘못 바뀐 글작가 복구</span></summary>
+                <div class="meta-op-body">
+                    <p class="meta-desc" data-i18n="metadata_settings.author_desc">찾기를 실행하면 파일 내부 메타데이터를 읽어 글작가를 비교합니다. 선택한 작품의 글작가만 복구하며 다른 메타데이터는 그대로 둡니다. 파일을 다시 스캔하지 않습니다.</p>
+                    <p class="meta-note" data-meta-ops-unsupported hidden data-i18n="metadata_settings.ops_unsupported">이 작업은 일반 도서와 성인 도서 보관함에서만 쓸 수 있습니다. 화면 위에서 보관함 종류를 바꿔 주세요.</p>
+                    <div data-meta-ops-body>
+                        <div class="meta-op-actions">
+                            <label class="meta-inline-label" for="meta-author-library"><span data-i18n="metadata_settings.author_library_label">찾을 범위</span> (<span data-meta-ops-scope-name></span>)</label>
+                            <select id="meta-author-library" data-meta-author-library></select>
+                            <button type="button" class="meta-button" data-meta-op="author-scan">
+                                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> <span data-i18n="metadata_settings.author_scan_button">잘못 바뀐 글작가 찾기</span>
+                            </button>
+                            <span class="meta-muted" data-meta-author-count></span>
+                        </div>
+                        <div class="meta-op-actions">
+                            <label class="meta-choice meta-choice--plain"><input type="checkbox" data-meta-author-select-all> <span data-i18n="metadata_settings.author_select_all">복구 가능 항목 전체 선택</span></label>
+                            <button type="button" class="meta-button meta-button--primary" data-meta-op="author-apply" data-i18n="metadata_settings.author_apply_button">선택한 작품 글작가 복구</button>
+                        </div>
+                        <p data-meta-author-progress role="status" aria-live="polite"></p>
+                        <p data-meta-op-status="author" role="status" aria-live="polite"></p>
+                        <ul class="meta-cards" data-meta-author aria-labelledby="meta-author-list-label"></ul>
+                        <span class="sr-only" id="meta-author-list-label" data-i18n="metadata_settings.sec_author">잘못 바뀐 글작가 복구</span>
+                    </div>
+                </div>
+            </details>
+        </div>
+    </div>
+</div>

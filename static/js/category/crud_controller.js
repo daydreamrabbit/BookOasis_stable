@@ -1,19 +1,74 @@
 // crud_controller.js – 카테고리 생성/수정/삭제, 스캔/중단, 보관함 이관 및 폼 UI 조작
 import { state } from '../state.js';
 import * as api from '../api.js';
-import { selectCategory } from '../category_navigation.js?rev=20260920-library-content-kind-v2';
-import { currentTargetLibrary } from './context_menu.js?rev=20260922-library-kinds-v5';
+import { selectCategory } from '../category_navigation.js';
+import { currentTargetLibrary } from './context_menu.js';
 import { updateRemoteWarning, enableVFSCheckForRemote, loadGdriveCopyRemotes, detectGdriveMountRoot } from './path_browser.js';
-import { loadVideoLibraryView } from '../video_library.js';
-import { buildKindOptionsHtml, isSelectableLibraryKind } from './kind_options.js?rev=20260922-library-kinds-v5';
+import { buildKindOptionsHtml, isSelectableLibraryKind } from './kind_options.js';
 import { coverRatioAttr, normalizeCoverAspectRatio } from '../utils/cover_ratio.js';
+import { createErrorReference, errorReference, stripErrorReference } from '../app_state.js';
 
-async function reloadLibrarySidebar() {
-  if (state.currentLibraryType === 'video') {
-    await loadVideoLibraryView();
-  } else if (typeof window.loadLibraries === 'function') {
-    await window.loadLibraries();
+// 사이드바 안에서 초점이 있던 항목을 다시 그린 뒤에도 찾을 수 있는 선택자(서재·그룹은 종류와 번호, 버튼은 역할).
+function sidebarFocusSelector(element) {
+  if (!element?.closest?.('.library-sidebar')) return '';
+  const item = element.closest('[data-type][data-id], [data-role]');
+  if (!item) return '';
+  if (item.dataset.type && item.dataset.id) {
+    return `[data-type="${CSS.escape(item.dataset.type)}"][data-id="${CSS.escape(item.dataset.id)}"]`;
   }
+  return `[data-role="${CSS.escape(item.dataset.role)}"]`;
+}
+
+// 서재 목록을 다시 그리면 초점이 있던 사이드바 항목이 새 항목으로 바뀌어 초점이 사라진다.
+// 같은 항목(지운 서재면 지금 고른 항목)으로 돌려준다. 그사이 사용자가 다른 곳으로 옮겼으면 건드리지 않는다.
+// selector: 요청을 보내기 전에 잡아 둔 선택자(요청 중에 화면이 바뀌어 초점이 먼저 사라질 수 있다).
+async function reloadLibrarySidebar(selector = sidebarFocusSelector(document.activeElement)) {
+  await window.loadLibraries?.();
+  const active = document.activeElement;
+  if (!selector || (active && active !== document.body && active.isConnected)) return;
+  const sidebar = document.querySelector('.library-sidebar');
+  const target = sidebar?.querySelector(selector) || sidebar?.querySelector('.menu-item.active');
+  target?.focus({ preventScroll: true });
+}
+
+// 언어팩이 없거나 키가 빠졌을 때는 우리말 문구를 쓴다.
+function tr(key, fallback, values = {}) {
+  const value = window.i18n?.t?.(key, values, fallback);
+  return value && value !== key ? value : fallback;
+}
+
+// 서버 오류 문구는 "<번역된 안내> [<문의 번호>]" 모양이다(utils/http_errors.py, 번호는 12자리 16진수).
+// api.deleteLibrary처럼 error_id를 넘기지 않는 응답도 문구 끝에서 같은 번호를 찾는다.
+const TRAILING_REFERENCE = /\s\[([0-9a-f]{12})\]$/;
+
+// 연결 실패·시간 초과·읽을 수 없는 응답. api.js가 예외 대신 이런 실패 객체를 돌려줄 수도 있다.
+const CONNECTION_FAILURES = new Set(['network_error', 'timeout', 'invalid_response']);
+
+// 실패 응답에서 보여 줄 안내(번호를 뗀 서버 문구, 없으면 fallbackKey 문구)와 문의 번호를 꺼낸다.
+function failureParts(result, fallbackKey, fallback) {
+  const raw = String(result?.error ?? '').trim();
+  const reference = errorReference(result) || TRAILING_REFERENCE.exec(raw)?.[1] || '';
+  return { reference, message: stripErrorReference(raw, reference) || tr(fallbackKey, fallback) };
+}
+
+// alert/confirm은 글자만 보이므로 문의 번호는 "문의 번호: …" 한 줄로 덧붙인다(scheduler.js와 같은 모양).
+function withReference(text, reference) {
+  return reference ? `${text}\n${tr('common.error_reference_label', '문의 번호')}: ${reference}` : text;
+}
+
+function notify(message, type) {
+  if (typeof window.showToast === 'function') window.showToast(message, type);
+  else alert(message);
+}
+
+// api.js의 safeFetch는 로그인이 풀린 응답(401)이면 로그인 화면으로 옮기면서 이 오류를 던진다.
+// 그때는 연결 오류 창을 띄워 이동을 막지 않는다.
+function isLoginRedirect(error) {
+  return error?.message === 'Unauthorized';
+}
+
+function escapeOptionText(value) {
+  return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function updateCoverRatioRowVisibility() {
@@ -35,18 +90,12 @@ function updateFolderCoverRowVisibility() {
   if (row) row.style.display = isBookSession ? '' : 'none';
 }
 
-function updateContentKindRowVisibility(isEditing = false, libraryType = state.currentLibraryType) {
-  const row = document.getElementById('library-form-content-kind-row');
-  const select = document.getElementById('library-form-content-kind');
-  const legacyOption = select?.querySelector('[data-legacy-content-kind]');
-  const isBookSession = libraryType === 'general' || libraryType === 'adult';
-  if (row) row.style.display = isBookSession ? '' : 'none';
-  if (select) select.required = isBookSession;
-  if (legacyOption) legacyOption.hidden = !isEditing;
-  if (!isBookSession && select) select.value = 'unspecified';
-}
-
 const MAX_LIBRARY_NAME_LENGTH = 25;
+// 서버가 경로와 서재 종류가 맞지 않아 보인다며 확인을 구할 때(needs_confirmation)의 종류별 문구.
+const MEDIA_MISMATCH_CONFIRM_KEYS = {
+  audiobook_in_book_category: 'category.mismatch_audiobook_confirm',
+  book_in_audiobook_category: 'category.mismatch_book_confirm',
+};
 const MAX_LIBRARY_PATHS = 20;
 const MAX_LIBRARY_PATH_LINE_LENGTH = 1024;
 const MAX_LIBRARY_PATH_TEXT_LENGTH = 8192;
@@ -55,7 +104,7 @@ function populateLibraryGroupSelect(selectedGroupId = '') {
   const select = document.getElementById('library-form-group-id');
   if (!select) return;
   const selected = selectedGroupId == null ? '' : String(selectedGroupId);
-  select.innerHTML = '<option value="">미분류</option>' + (state.libraryGroups || []).map((group) => {
+  select.innerHTML = `<option value="" data-i18n="modal.group_none">${escapeOptionText(tr('modal.group_none', '미분류'))}</option>` + (state.libraryGroups || []).map((group) => {
     const groupId = String(group.id);
     const safeName = String(group.name || '')
       .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -71,6 +120,8 @@ function populateContentKindSelect(selectedCode = '') {
   const translated = window.i18n?.t?.('modal.content_kind_unspecified');
   const unspecifiedLabel = translated && translated !== 'modal.content_kind_unspecified' ? translated : '미지정';
   select.innerHTML = buildKindOptionsHtml(state.libraryKinds, selectedCode, unspecifiedLabel);
+  // 첫 항목('미지정')은 언어를 바꾸면 translateDOM이 다시 번역한다.
+  if (select.options[0]) select.options[0].dataset.i18n = 'modal.content_kind_unspecified';
   select.value = !selectedCode || selectedCode === 'unspecified' ? '' : String(selectedCode);
 }
 
@@ -79,51 +130,174 @@ window.addEventListener('library:kinds-changed', () => {
   populateContentKindSelect(document.getElementById('library-form-content-kind')?.value || '');
 });
 
-export async function triggerAddLibraryGroup() {
-  const name = prompt('새 그룹 이름을 입력하세요.');
-  if (name === null) return;
-  const cleanName = name.trim();
-  if (!cleanName || cleanName.length > 25) {
-    alert('그룹 이름은 1~25자로 입력해 주세요.');
-    return;
+const MAX_LIBRARY_GROUP_NAME_LENGTH = 25;
+
+// 그룹 이름 입력값을 확인한다. 쓸 수 없으면 안내를 띄우고 null을 돌려준다(서버도 같은 규칙으로 막는다).
+function cleanGroupName(name) {
+  const cleanName = String(name ?? '').trim();
+  if (cleanName && cleanName.length <= MAX_LIBRARY_GROUP_NAME_LENGTH) return cleanName;
+  alert(tr('category.group_name_invalid', `그룹 이름은 1~${MAX_LIBRARY_GROUP_NAME_LENGTH}자로 입력해 주세요.`,
+    { count: MAX_LIBRARY_GROUP_NAME_LENGTH }));
+  return null;
+}
+
+// 그룹 추가·이름 변경·삭제 요청. 실패하면 서버 안내와 문의 번호를 알리고 false를 돌려준다.
+async function sendLibraryGroupRequest(request, formData, fallbackKey, fallback) {
+  let result;
+  try {
+    result = await request(formData);
+  } catch (error) {
+    console.error('[Category-CRUD] 그룹 요청 실패:', error);
+    if (!isLoginRedirect(error) && error?.name !== 'AbortError') alert(tr('category.server_error', '서버 연결 중 오류가 발생했습니다.'));
+    return false;
   }
+  if (result?.success) return true;
+  if (CONNECTION_FAILURES.has(result?.error_code)) {
+    alert(tr('category.server_error', '서버 연결 중 오류가 발생했습니다.'));
+    return false;
+  }
+  const failure = failureParts(result, fallbackKey, fallback);
+  alert(withReference(failure.message, failure.reference));
+  return false;
+}
+
+export async function triggerAddLibraryGroup() {
+  const focusSelector = sidebarFocusSelector(document.activeElement);
+  const name = prompt(tr('category.group_add_prompt', '새 그룹 이름을 입력하세요.'));
+  if (name === null) return;
+  const cleanName = cleanGroupName(name);
+  if (cleanName === null) return;
   const formData = new FormData();
   formData.append('type', state.currentLibraryType);
   formData.append('name', cleanName);
-  const result = await api.addLibraryGroup(formData);
-  if (!result.success) {
-    alert(result.error || '그룹을 추가하지 못했습니다.');
-    return;
-  }
-  await window.loadLibraries?.();
+  if (!await sendLibraryGroupRequest(api.addLibraryGroup, formData, 'category.group_add_failed', '그룹을 추가하지 못했습니다.')) return;
+  await reloadLibrarySidebar(focusSelector);
 }
 
 export async function triggerEditLibraryGroup(group) {
-  const name = prompt('그룹 이름을 입력하세요.', group?.name || '');
+  const focusSelector = sidebarFocusSelector(document.activeElement);
+  const name = prompt(tr('category.group_rename_prompt', '그룹 이름을 입력하세요.'), group?.name || '');
   if (name === null) return;
+  const cleanName = cleanGroupName(name);
+  if (cleanName === null) return;
   const formData = new FormData();
   formData.append('type', state.currentLibraryType);
   formData.append('id', group.id);
-  formData.append('name', name.trim());
-  const result = await api.editLibraryGroup(formData);
-  if (!result.success) {
-    alert(result.error || '그룹 이름을 변경하지 못했습니다.');
-    return;
-  }
-  await window.loadLibraries?.();
+  formData.append('name', cleanName);
+  if (!await sendLibraryGroupRequest(api.editLibraryGroup, formData, 'category.group_rename_failed', '그룹 이름을 바꾸지 못했습니다.')) return;
+  await reloadLibrarySidebar(focusSelector);
 }
 
 export async function triggerDeleteLibraryGroup(group) {
-  if (!confirm(`'${group?.name || ''}' 그룹을 삭제할까요? 하위 카테고리는 미분류로 이동합니다.`)) return;
+  const focusSelector = sidebarFocusSelector(document.activeElement);
+  const name = group?.name || '';
+  if (!confirm(tr('category.group_delete_confirm', `'${name}' 그룹을 삭제할까요? 그룹 안의 서재는 미분류로 옮겨집니다.`, { name }))) return;
   const formData = new FormData();
   formData.append('type', state.currentLibraryType);
   formData.append('id', group.id);
-  const result = await api.deleteLibraryGroup(formData);
-  if (!result.success) {
-    alert(result.error || '그룹을 삭제하지 못했습니다.');
+  if (!await sendLibraryGroupRequest(api.deleteLibraryGroup, formData, 'category.group_delete_failed', '그룹을 삭제하지 못했습니다.')) return;
+  await reloadLibrarySidebar(focusSelector);
+}
+
+let formRevision = 0;
+// ── 서재 추가·수정 창의 오류 표시 ─────────────────────────────────────────────
+// 예전에는 입력 오류를 alert 창으로 띄웠고, 창을 닫으면 초점이 저장 단추에 남아 어느 입력란인지 알 수 없었다.
+// 이제 입력 오류는 그 입력란 바로 아래에 화면 언어로 보여 주고
+// aria-invalid·aria-describedby로 이은 뒤 입력란에 초점을 둔다. 서버가 어느 입력란의 문제인지 알려 준 거절
+// (error_code)도 그 입력란 아래에, 그 밖의 저장 실패는 저장 단추 위 상자에 문의 번호와 함께 보여 준다
+// (초점은 저장 단추). 입력란을 고치기 시작하면 그 안내를 지우고, 창을 다시 열면 모두 지운다.
+// 화면 언어를 바꾸면 앱 문구는 새 언어로 다시 쓴다(서버가 보낸 문구는 그대로).
+const LIBRARY_FIELD_BY_ERROR_CODE = {
+  invalid_library_path: 'library-form-path',
+  library_name_required: 'library-form-name',
+  library_name_too_long: 'library-form-name',
+  library_name_exists: 'library-form-name',
+  invalid_content_kind: 'library-form-content-kind',
+};
+// 보이는 오류 상자 → 지금 화면 언어로 { text, reference }를 만드는 함수
+const libraryErrorTexts = new Map();
+
+function libraryErrorBox(field) {
+  return document.getElementById(field ? `${field.id}-error` : 'library-form-error');
+}
+
+function setDescribedBy(field, id, linked) {
+  const ids = (field.getAttribute('aria-describedby') || '').split(/\s+/).filter(value => value && value !== id);
+  if (linked) ids.push(id);
+  if (ids.length) field.setAttribute('aria-describedby', ids.join(' '));
+  else field.removeAttribute('aria-describedby');
+}
+
+function hideLibraryError(box) {
+  if (!box) return;
+  box.hidden = true;
+  box.replaceChildren();
+  libraryErrorTexts.delete(box);
+}
+
+function clearLibraryFieldError(field) {
+  const box = libraryErrorBox(field);
+  field.removeAttribute('aria-invalid');
+  if (box) setDescribedBy(field, box.id, false);
+  hideLibraryError(box);
+}
+
+function clearLibraryFormErrors(form) {
+  form?.querySelectorAll('[aria-invalid="true"]').forEach(clearLibraryFieldError);
+  hideLibraryError(libraryErrorBox(null));
+}
+
+function renderLibraryError(box) {
+  const { text, reference } = libraryErrorTexts.get(box)();
+  const line = document.createElement('p');
+  line.textContent = text;
+  const referenceLine = createErrorReference(reference);
+  box.replaceChildren(...(referenceLine ? [line, referenceLine] : [line]));
+}
+
+// message: 지금 화면 언어의 문구를 돌려주는 함수. 상자가 없는 화면(예전 템플릿)에서는 예전처럼 alert로 알린다.
+function showLibraryFormError(form, message, { field = null, reference = '' } = {}) {
+  clearLibraryFormErrors(form);
+  const box = libraryErrorBox(field);
+  if (!box) {
+    alert(withReference(message(), reference));
+    field?.focus();
     return;
   }
-  await window.loadLibraries?.();
+  libraryErrorTexts.set(box, () => ({ text: message(), reference }));
+  renderLibraryError(box);
+  box.hidden = false;
+  if (field) {
+    field.setAttribute('aria-invalid', 'true');
+    setDescribedBy(field, box.id, true);
+    field.focus();
+  }
+}
+
+window.addEventListener('bookoasis_language_changed', () => {
+  for (const box of libraryErrorTexts.keys()) {
+    if (box.isConnected && !box.hidden) renderLibraryError(box);
+  }
+});
+
+function beginLibraryForm(form, libraryType) {
+  formRevision++;
+  clearTimeout(gdriveMountRootAutoDetectTimer);
+  form.dataset.libraryType = libraryType;
+  clearLibraryFormErrors(form);
+  if (!form.dataset.errorListenerBound) {
+    form.dataset.errorListenerBound = 'true';
+    const fixing = (event) => {
+      if (event.target?.getAttribute?.('aria-invalid') === 'true') clearLibraryFieldError(event.target);
+    };
+    form.addEventListener('input', fixing);
+    form.addEventListener('change', fixing);
+  }
+  const submit = document.getElementById('library-form-submit-btn');
+  if (submit?.disabled) {
+    submit.disabled = false;
+    submit.innerText = i18n.t('category.save');
+  }
 }
 
 export function triggerAddLibrary() {
@@ -138,7 +312,7 @@ export function triggerAddLibrary() {
     return;
   }
   form.reset();
-  form.dataset.libraryType = state.currentLibraryType;
+  beginLibraryForm(form, state.currentLibraryType);
   document.getElementById('library-form-id').value = '';
   populateLibraryGroupSelect('');
   populateContentKindSelect('');
@@ -211,7 +385,6 @@ export function triggerAddLibrary() {
     remoteEl.dataset.listenerBound = 'true';
     remoteEl.addEventListener('change', (e) => {
       updateRemoteWarning();
-      updateAdvancedStatusDot(e.target.checked);
       updateGdriveSectionVisibility();
       if (e.target.checked) {
         enableVFSCheckForRemote();
@@ -234,7 +407,10 @@ export function triggerAddLibrary() {
   }
 
   if (title) {
-    title.innerText = (window.i18n && typeof i18n.t === 'function') ? i18n.t('category.add_title') : '카테고리 추가';
+    // 수정 모드에서 떼어 낸 번역 키를 되돌린다. 언어를 바꾸면 translateDOM이 다시 번역한다.
+    title.dataset.i18n = 'modal.add_category';
+    delete title.dataset.editId;
+    title.textContent = tr('modal.add_category', '서재 추가');
   }
   console.log('[Category-CRUD] modal.style.display를 flex로 변경합니다. (이전값: ' + modal.style.display + ')');
   modal.style.display = 'flex';
@@ -258,35 +434,31 @@ export async function triggerEditLibrary() {
   const libraryType = currentTargetLibrary.libraryType || state.currentLibraryType;
   if (moveBtn) {
     moveBtn.style.display = 'block';
-    if (libraryType === 'general') {
-      moveBtn.innerText = '성인도서로 이동';
-    } else {
-      moveBtn.innerText = '일반도서로 이동';
-    }
+    const moveKey = libraryType === 'general' ? 'modal.move_to_adult' : 'modal.move_to_general';
+    moveBtn.dataset.i18n = moveKey;
+    moveBtn.textContent = tr(moveKey, libraryType === 'general' ? '성인 도서로 이동' : '일반 도서로 이동');
   }
   
   const id = currentTargetLibrary.id;
   const name = currentTargetLibrary.name;
-  const matchingItems = [...document.querySelectorAll('[data-type="custom"][data-id]')]
-    .filter((item) => String(item.dataset.id) === String(id));
-  const libraryItem = matchingItems.find((item) => item.dataset.libraryType === libraryType)
-    || matchingItems.find((item) => !item.dataset.libraryType);
- 
-  form.dataset.libraryType = libraryType;
+  const item = [...document.querySelectorAll('[data-type="custom"][data-id]')]
+    .filter(el => String(el.dataset.id) === String(id));
+  const sidebarValues = (item.find(el => el.dataset.libraryType === libraryType)
+    || item.find(el => !el.dataset.libraryType))?.dataset || {};
+  // Settings has the library record even if this sidebar item has not rendered.
+  const record = currentTargetLibrary.record;
+  const value = (key, sidebarKey = key) => record ? record[key] : sidebarValues[sidebarKey];
+
+  beginLibraryForm(form, libraryType);
   document.getElementById('library-form-id').value = id;
   document.getElementById('library-form-name').value = name;
-  const groupIdVal = libraryItem?.dataset?.groupId || '';
+  const groupIdVal = value('group_id', 'groupId') || '';
   populateLibraryGroupSelect(groupIdVal);
-  populateContentKindSelect(libraryItem?.dataset?.contentKind || '');
+  populateContentKindSelect(value('content_kind', 'contentKind') || '');
   
-  const pathVal = libraryItem?.dataset?.path || '';
+  const pathVal = value('physical_path', 'path') || '';
   document.getElementById('library-form-path').value = pathVal;
-  const contentKindVal = libraryItem?.dataset?.contentKind || 'unspecified';
-  const contentKindEl = document.getElementById('library-form-content-kind');
-  if (contentKindEl) contentKindEl.value = contentKindVal;
-  updateContentKindRowVisibility(true, libraryType);
-
-  const isRemoteVal = libraryItem?.dataset?.remote || '0';
+  const isRemoteVal = String(value('is_remote', 'remote') || 0);
   const remoteEl = document.getElementById('library-form-remote');
   if (remoteEl) remoteEl.checked = (isRemoteVal === '1');
   updateAdvancedStatusDot(isRemoteVal === '1');
@@ -294,13 +466,13 @@ export async function triggerEditLibrary() {
   if (advancedDetailsEl) advancedDetailsEl.open = (isRemoteVal === '1');
 
   // Rclone RC URL 값 바인딩 (노출 여부는 updateGdriveSectionVisibility()가 일괄 처리)
-  const rcloneUrlVal = libraryItem?.dataset?.rcloneUrl || '';
+  const rcloneUrlVal = value('rclone_rc_url', 'rcloneUrl') || '';
   const rcloneUrlEl = document.getElementById('library-form-rclone-url');
   if (rcloneUrlEl) rcloneUrlEl.value = rcloneUrlVal;
 
   // 구글 드라이브 자동 복사 리모트/마운트 루트 바인딩
-  const gdriveCopyRemoteVal = libraryItem?.dataset?.gdriveCopyRemote || '';
-  const gdriveViewMirrorVal = libraryItem?.dataset?.gdriveViewLocalMirrorPath || '';
+  const gdriveCopyRemoteVal = value('gdrive_copy_remote', 'gdriveCopyRemote') || '';
+  const gdriveViewMirrorVal = value('gdrive_view_local_mirror_path', 'gdriveViewLocalMirrorPath') || '';
   const gdriveViewMirrorEl = document.getElementById('library-form-gdrive-view-mirror-path');
   if (gdriveViewMirrorEl) gdriveViewMirrorEl.value = gdriveViewMirrorVal;
   // 이미 리모트가 연결된 카테고리는 열자마자 섹션을 펼쳐서 설정을 바로 보여준다.
@@ -324,8 +496,8 @@ export async function triggerEditLibrary() {
   }
 
   // 아이콘 및 컬러 칩 데이터 바인딩
-  const iconVal = libraryItem?.dataset?.icon || 'fa-book';
-  const colorVal = libraryItem?.dataset?.color || '#94a3b8';
+  const iconVal = value('icon') || 'fa-book';
+  const colorVal = value('color') || '#94a3b8';
   
   const iconInput = document.getElementById('library-form-icon');
   if (iconInput) iconInput.value = iconVal;
@@ -342,21 +514,21 @@ export async function triggerEditLibrary() {
   });
   updateAppearancePreview(iconVal, colorVal);
 
-  const hideCoverVal = libraryItem?.dataset?.hideCover || '0';
+  const hideCoverVal = String(value('hide_cover', 'hideCover') || 0);
   const hideCoverEl = document.getElementById('library-form-hide-cover');
   if (hideCoverEl) hideCoverEl.checked = (hideCoverVal === '1');
 
-  const coverRatioVal = normalizeCoverAspectRatio(libraryItem?.dataset?.coverAspectRatio);
+  const coverRatioVal = normalizeCoverAspectRatio(value('cover_aspect_ratio', 'coverAspectRatio'));
   const coverRatioEl = document.getElementById(`library-form-cover-ratio-${coverRatioAttr(coverRatioVal)}`);
   if (coverRatioEl) coverRatioEl.checked = true;
   updateCoverRatioRowVisibility();
 
-  const hideTitleVal = libraryItem?.dataset?.hideTitle || '0';
+  const hideTitleVal = String(value('hide_title', 'hideTitle') || 0);
   const hideTitleEl = document.getElementById('library-form-hide-title');
   if (hideTitleEl) hideTitleEl.checked = (hideTitleVal === '1');
   updateHideTitleRowVisibility();
 
-  const useFolderCoverVal = libraryItem?.dataset?.useFolderCover || '0';
+  const useFolderCoverVal = String(value('use_folder_cover', 'useFolderCover') || 0);
   const folderCoverEl = document.getElementById('library-form-use-folder-cover');
   if (folderCoverEl) folderCoverEl.checked = (useFolderCoverVal === '1');
   updateFolderCoverRowVisibility();
@@ -375,7 +547,10 @@ export async function triggerEditLibrary() {
 
   updateRemoteWarning();
 
-  title.innerText = i18n.t('category.edit_title', {id: id});
+  // 제목에는 ID가 들어가므로 translateDOM 대신 언어 변경 이벤트에서 다시 쓴다.
+  title.removeAttribute('data-i18n');
+  title.dataset.editId = String(id);
+  title.textContent = tr('category.edit_title', `서재 편집 (ID: ${id})`, { id });
   modal.style.display = 'flex';
 }
 
@@ -385,7 +560,9 @@ export async function triggerDeleteLibrary() {
     await triggerDeleteLibraryGroup(currentTargetLibrary);
     return;
   }
-  const confirmDel = confirm(i18n.t('category.delete_confirm', {name: currentTargetLibrary.name}));
+  const libraryName = currentTargetLibrary.name;
+  const focusSelector = sidebarFocusSelector(document.activeElement);
+  const confirmDel = confirm(i18n.t('category.delete_confirm', {name: libraryName}));
   if (!confirmDel) return;
 
   const formData = new FormData();
@@ -393,8 +570,9 @@ export async function triggerDeleteLibrary() {
   formData.set('type', libraryType);
   formData.append('id', currentTargetLibrary.id);
 
+  // 로딩 창 구현에 따라 문구가 innerHTML로 들어갈 수 있어 서재 이름(사용자 입력)은 넣지 않는다.
   if (typeof window.showGlobalLoadingSpinner === 'function') {
-    window.showGlobalLoadingSpinner(`'${currentTargetLibrary.name}' 카테고리와 관련 도서 데이터를 안전하게 삭제 중입니다...\n잠시만 기다려 주세요.`);
+    window.showGlobalLoadingSpinner(tr('category.deleting', '서재와 관련 도서 정보를 삭제하는 중입니다…'));
   }
 
   try {
@@ -403,7 +581,7 @@ export async function triggerDeleteLibrary() {
       if (typeof window.hideGlobalLoadingSpinner === 'function') {
         window.hideGlobalLoadingSpinner();
       }
-      alert(data.message);
+      notify(tr('category.delete_done', `'${libraryName}' 서재를 삭제했습니다.`, { name: libraryName }), 'success');
       // Deletion is a navigation boundary, including details opened from Home
       // or search where currentLibraryId is not the deleted library's ID.
       const { goBackToList } = await import('../detail/index.js');
@@ -416,23 +594,67 @@ export async function triggerDeleteLibrary() {
       const detailView = document.getElementById('book-detail-view');
       if (detailView) detailView.replaceChildren();
       await selectCategory('home');
-      await reloadLibrarySidebar();
+      await reloadLibrarySidebar(focusSelector);
     } else {
       if (typeof window.hideGlobalLoadingSpinner === 'function') {
         window.hideGlobalLoadingSpinner();
       }
-      alert(i18n.t('category.delete_fail', {error: data.error}));
+      const failure = failureParts(data, 'category.request_failed', '요청을 처리하지 못했습니다.');
+      alert(withReference(tr('category.delete_fail', `서재를 삭제하지 못했습니다: ${failure.message}`, { error: failure.message }), failure.reference));
       // A proxy timeout does not prove the server rolled back the deletion.
-      await reloadLibrarySidebar();
+      await reloadLibrarySidebar(focusSelector);
     }
   } catch (e) {
     if (typeof window.hideGlobalLoadingSpinner === 'function') {
       window.hideGlobalLoadingSpinner();
     }
     console.error('삭제 API 호출 오류:', e);
-    alert(i18n.t('category.server_error'));
-    await reloadLibrarySidebar();
+    if (!isLoginRedirect(e)) alert(tr('category.server_error', '서버 연결 중 오류가 발생했습니다.'));
+    await reloadLibrarySidebar(focusSelector);
   }
+}
+
+function isScanAlreadyQueued(data) {
+  return data?.already_queued === true || data?.error_code === 'scan_already_queued';
+}
+
+// 스캔 요청이 거절된 경우. 같은 서재가 이미 스캔 중이거나 기다리는 중(already_queued)이면 오류가 아니므로
+// 짧은 안내로 알리고, 그 밖의 실패는 서버 안내(문의 번호를 뗀 것)와 문의 번호를 창으로 알린다.
+function reportScanFailure(data) {
+  if (isScanAlreadyQueued(data)) {
+    notify(tr('category.scan_already_queued', '이 서재는 이미 스캔 중이거나 스캔을 기다리고 있습니다.'), 'info');
+    return;
+  }
+  if (CONNECTION_FAILURES.has(data?.error_code)) {
+    alert(tr('category.server_error', '서버 연결 중 오류가 발생했습니다.'));
+    return;
+  }
+  const failure = failureParts(data, 'category.request_failed', '요청을 처리하지 못했습니다.');
+  alert(withReference(tr('category.scan_fail', `스캔 요청 실패: ${failure.message}`, { error: failure.message }), failure.reference));
+}
+
+// 요청이 예외로 끝난 경우. 로그인 화면으로 옮기는 중이거나 사용자가 그만둔 요청(AbortError)은 알리지 않는다.
+function reportScanException(error) {
+  if (isLoginRedirect(error) || error?.name === 'AbortError') return;
+  alert(tr('category.server_error', '서버 연결 중 오류가 발생했습니다.'));
+}
+
+// 그룹 스캔이 대기열 저장 실패(503)로 중간에 멈춘 경우. 실패 전까지 등록한 수(queued_count)와 이미 대기 중이라
+// 건너뛴 수(skipped_count)를 알리고 다시 시도할지 묻는다. 다시 보내도 이미 등록된 서재는 건너뛴다(scan_routes.py).
+function isPartialGroupScan(data) {
+  return data?.success === false && (Number.isFinite(Number(data?.queued_count)) || Number.isFinite(Number(data?.skipped_count)))
+    && (data.error_code === 'scan_queue_unavailable' || Number(data?.http_status) === 503);
+}
+
+function confirmGroupScanRetry(data) {
+  const failure = failureParts(data, 'category.request_failed', '요청을 처리하지 못했습니다.');
+  const queued = Math.max(0, Number(data.queued_count) || 0);
+  const skipped = Math.max(0, Number(data.skipped_count) || 0);
+  const summary = tr('category.scan_group_partial',
+    `그룹의 서재 스캔을 모두 등록하지 못했습니다. 멈추기 전에 등록한 서재: ${queued}개, 이미 대기 중이던 서재: ${skipped}개.`,
+    { queued, skipped });
+  const question = tr('category.scan_group_retry', '다시 시도할까요? 이미 등록된 서재는 다시 넣지 않습니다.');
+  return confirm(`${withReference(`${summary}\n${failure.message}`, failure.reference)}\n\n${question}`);
 }
 
 export async function triggerScanLibrary(force = false) {
@@ -444,17 +666,13 @@ export async function triggerScanLibrary(force = false) {
   try {
     const data = await api.triggerLibraryScan(state.currentLibraryType, id, force);
     if (data.success) {
-      if (typeof window.showToast === 'function') {
-        window.showToast(modeText, 'success');
-      } else {
-        alert(`${modeText} : ${data.message}`);
-      }
+      notify(modeText, 'success');
     } else {
-      alert(i18n.t('category.scan_fail', {error: data.error}));
+      reportScanFailure(data);
     }
   } catch (e) {
     console.error('스캔 요청 중 오류 발생:', e);
-    alert(i18n.t('category.server_error'));
+    reportScanException(e);
   }
 }
 
@@ -464,19 +682,26 @@ export async function triggerScanLibraryGroup() {
   const name = currentTargetLibrary.name;
 
   try {
-    const data = await api.triggerAllLibrariesScan(state.currentLibraryType, false, groupId);
-    if (data.success) {
-      if (typeof window.showToast === 'function') {
-        window.showToast(i18n.t('category.scan_group_started', {name: name}), 'success');
-      } else {
-        alert(`${i18n.t('category.scan_group_started', {name: name})} : ${data.message}`);
+    for (;;) {
+      const data = await api.triggerAllLibrariesScan(state.currentLibraryType, false, groupId);
+      if (data.success) {
+        // 모두 이미 스캔 중이거나 대기 중이면(등록 0, 건너뜀 1 이상) 새로 시작한 것이 아니므로 안내로 알린다.
+        if (Number(data.queued_count) === 0 && Number(data.skipped_count) > 0) {
+          notify(tr('category.scan_group_already_queued', `"${name}" 그룹의 서재는 이미 모두 스캔 중이거나 대기 중입니다.`, { name }), 'info');
+        } else {
+          notify(i18n.t('category.scan_group_started', {name: name}), 'success');
+        }
+        return;
       }
-    } else {
-      alert(i18n.t('category.scan_fail', {error: data.error}));
+      if (!isPartialGroupScan(data)) {
+        reportScanFailure(data);
+        return;
+      }
+      if (!confirmGroupScanRetry(data)) return;
     }
   } catch (e) {
     console.error('그룹 일괄 스캔 요청 중 오류 발생:', e);
-    alert(i18n.t('category.server_error'));
+    reportScanException(e);
   }
 }
 
@@ -488,17 +713,13 @@ export async function triggerScanLibraryCovers() {
   try {
     const data = await api.triggerLibraryCoversScan(state.currentLibraryType, id);
     if (data.success) {
-      if (typeof window.showToast === 'function') {
-        window.showToast(i18n.t('category.cover_scan_started', {name: name}), 'success');
-      } else {
-        alert(`${i18n.t('category.cover_scan_started', {name: name})} : ${data.message}`);
-      }
+      notify(i18n.t('category.cover_scan_started', {name: name}), 'success');
     } else {
-      alert(i18n.t('category.scan_fail', {error: data.error}));
+      reportScanFailure(data);
     }
   } catch (e) {
     console.error('스캔 요청 중 오류 발생:', e);
-    alert(i18n.t('category.server_error'));
+    reportScanException(e);
   }
 }
 
@@ -510,23 +731,18 @@ export async function triggerLazyScanLibrary() {
   const name = currentTargetLibrary.name;
   try {
     const data = await api.triggerLibraryLazyScan(state.currentLibraryType, id);
-    if (typeof window.showToast === 'function') {
-      window.showToast(
-        data.success ? data.message : (data.error || i18n.t('category.scan_fail', {error: '요청 실패'})),
-        data.success ? 'success' : 'error'
-      );
-    } else if (!data.success) {
-      alert(i18n.t('category.scan_fail', {error: data.error}));
+    // 완료는 화면 언어 문구로 알린다. 이미 등록된 같은 작업을 다시 쓰는 경우(200, already_queued)는 새로 등록한
+    // 것이 아니므로 안내로 알린다. 실패는 서버 안내와 문의 번호를 알린다.
+    if (data.success && (data.already_queued === true || data.scan_queued === false)) {
+      notify(tr('category.lazy_scan_reused', `'${name}' 서재의 누락 표지 보완은 이미 등록된 작업에서 처리합니다.`, { name }), 'info');
+    } else if (data.success) {
+      notify(tr('category.lazy_scan_started', `'${name}' 서재의 누락 표지 보완을 대기열에 추가했습니다.`, { name }), 'success');
     } else {
-      alert(`'${name}' 라이브러리 Lazy-Scanner 작업을 대기열에 추가했습니다.`);
+      reportScanFailure(data);
     }
   } catch (e) {
     console.error('라이브러리 Lazy-Scanner 요청 중 오류 발생:', e);
-    if (typeof window.showToast === 'function') {
-      window.showToast('라이브러리 Lazy-Scanner 요청 중 서버 통신 오류가 발생했습니다.', 'error');
-    } else {
-      alert(i18n.t('category.server_error'));
-    }
+    reportScanException(e);
   }
 }
 
@@ -538,21 +754,22 @@ export async function triggerCancelScanLibrary() {
   try {
     const data = await api.cancelLibraryScan(state.currentLibraryType, id);
     if (data.success) {
-      if (typeof window.showToast === 'function') {
-        window.showToast(i18n.t('category.cancel_scan_req', {name: name}), 'info');
-      } else {
-        alert(data.message);
-      }
+      notify(i18n.t('category.cancel_scan_req', {name: name}), 'info');
+    } else if (CONNECTION_FAILURES.has(data?.error_code)) {
+      alert(tr('category.server_error', '서버 연결 중 오류가 발생했습니다.'));
     } else {
-      alert(i18n.t('category.cancel_fail', {error: data.error}));
+      const failure = failureParts(data, 'category.request_failed', '요청을 처리하지 못했습니다.');
+      alert(withReference(tr('category.cancel_fail', `중단 요청 실패: ${failure.message}`, { error: failure.message }), failure.reference));
     }
   } catch (e) {
     console.error('중단 요청 중 오류 발생:', e);
-    alert(i18n.t('category.server_error'));
+    reportScanException(e);
   }
 }
 
 export function closeLibraryModal() {
+  formRevision++;
+  clearTimeout(gdriveMountRootAutoDetectTimer);
   const modal = document.getElementById('library-form-modal');
   if (modal) modal.style.display = 'none';
 }
@@ -564,31 +781,34 @@ export async function submitLibraryForm(event) {
   }
   console.log('[Category-CRUD] submitLibraryForm() 진입 완료. (페이지 새로고침 방지 적용)');
   const form = document.getElementById('library-crud-form');
+  const revision = formRevision;
   const formData = new FormData(form);
 
   const name = String(formData.get('name') || '').trim();
   const physicalPathRaw = String(formData.get('physical_path') || '').replace(/\r/g, '');
   const targetPaths = physicalPathRaw.split('\n').map(p => p.trim()).filter(Boolean);
 
+  // 입력 오류는 그 입력란 아래에 보여 주고 입력란에 초점을 둔다(서버 검사와 같은 한도).
+  const invalid = (fieldId, key, fallback, values) =>
+    showLibraryFormError(form, () => tr(key, fallback, values), { field: document.getElementById(fieldId) });
   if (!name) {
-    alert(i18n.t('category.name_required'));
-    return;
+    return invalid('library-form-name', 'category.name_required', '서재 이름을 입력해 주세요.');
   }
   if (name.length > MAX_LIBRARY_NAME_LENGTH) {
-    alert(`카테고리 이름은 최대 ${MAX_LIBRARY_NAME_LENGTH}자까지 입력할 수 있습니다.`);
-    return;
+    return invalid('library-form-name', 'category.name_too_long', `서재 이름은 ${MAX_LIBRARY_NAME_LENGTH}자까지 입력할 수 있습니다.`, { count: MAX_LIBRARY_NAME_LENGTH });
   }
   if (physicalPathRaw.length > MAX_LIBRARY_PATH_TEXT_LENGTH) {
-    alert(`경로 입력 길이는 최대 ${MAX_LIBRARY_PATH_TEXT_LENGTH}자까지 허용됩니다.`);
-    return;
+    return invalid('library-form-path', 'category.paths_too_long', `경로는 모두 합쳐 ${MAX_LIBRARY_PATH_TEXT_LENGTH}자까지 입력할 수 있습니다.`, { count: MAX_LIBRARY_PATH_TEXT_LENGTH });
+  }
+  // 경로가 비면 서버도 거절한다(api.err_physical_path_required). 같은 문구를 저장 요청 없이 바로 보여 준다.
+  if (!targetPaths.length) {
+    return invalid('library-form-path', 'api.err_physical_path_required', '물리 경로를 최소 1개 이상 입력해야 합니다.');
   }
   if (targetPaths.length > MAX_LIBRARY_PATHS) {
-    alert(`경로는 최대 ${MAX_LIBRARY_PATHS}개까지 입력할 수 있습니다.`);
-    return;
+    return invalid('library-form-path', 'category.paths_too_many', `경로는 ${MAX_LIBRARY_PATHS}개까지 입력할 수 있습니다.`, { count: MAX_LIBRARY_PATHS });
   }
   if (targetPaths.some(p => p.length > MAX_LIBRARY_PATH_LINE_LENGTH)) {
-    alert(`각 경로는 최대 ${MAX_LIBRARY_PATH_LINE_LENGTH}자까지 허용됩니다.`);
-    return;
+    return invalid('library-form-path', 'category.path_too_long', `경로 하나는 ${MAX_LIBRARY_PATH_LINE_LENGTH}자까지 입력할 수 있습니다.`, { count: MAX_LIBRARY_PATH_LINE_LENGTH });
   }
 
   const libraryType = form.dataset.libraryType || state.currentLibraryType;
@@ -607,9 +827,9 @@ export async function submitLibraryForm(event) {
   const contentKind = String(formData.get('content_kind') || '').trim();
   const isBookSession = libraryType === 'general' || libraryType === 'adult';
   if (isBookSession && !isSelectableLibraryKind(state.libraryKinds, contentKind, true)) {
-    alert(i18n.t('modal.content_kind_required'));
-    return;
+    return invalid('library-form-content-kind', 'modal.content_kind_required', '등록된 작품 유형 중에서 선택해 주세요.');
   }
+  clearLibraryFormErrors(form);
   formData.set('content_kind', contentKind || 'unspecified');
 
   try {
@@ -630,7 +850,11 @@ export async function submitLibraryForm(event) {
     console.log('[Category-CRUD] API 저장 응답 결과:', result);
 
     if (result && result.needs_confirmation) {
-      const confirmMsg = result.confirm_message || result.error || i18n.t('category.save_error', {error: ''});
+      if (revision !== formRevision) return;
+      // 서버 확인 문구는 한국어만 있어, 알려진 종류(mismatch_kind)는 화면 언어 문구로 묻는다.
+      const mismatchKey = MEDIA_MISMATCH_CONFIRM_KEYS[result.mismatch_kind];
+      const serverConfirm = result.confirm_message || result.error || i18n.t('category.save_error', {error: ''});
+      const confirmMsg = mismatchKey ? tr(mismatchKey, serverConfirm) : serverConfirm;
       if (!confirm(confirmMsg)) {
         return;
       }
@@ -641,52 +865,73 @@ export async function submitLibraryForm(event) {
 
     if (result.success) {
       console.log('[Category-CRUD] 카테고리 저장 성공! 모달을 즉시 닫고 목록을 새로고침합니다.');
-      closeLibraryModal();
+      if (revision === formRevision) closeLibraryModal();
       if (typeof showToast === 'function') {
         showToast(result.message, 'success');
       } else {
         alert(result.message);
       }
+      window.dispatchEvent(new CustomEvent('bookoasis:libraries-changed', { detail: { type: libraryType } }));
+      if (state.currentLibraryType !== libraryType) return;
       await reloadLibrarySidebar();
-      if (isEdit && String(state.currentLibraryId) === String(id)) {
+      if (isEdit && state.currentLibraryType === libraryType && String(state.currentLibraryId) === String(id)) {
         selectCategory(String(id), true);
       }
     } else {
       console.error('[Category-CRUD] 카테고리 저장 실패:', result ? result.error : '알 수 없는 오류');
-      const errDetail = result && result.error ? result.error : '오류가 발생했습니다.';
-      alert(`[카테고리 저장 오류]\n${errDetail}`);
+      const failure = failureParts(result, 'category.save_server_error', '서버 연결 오류가 발생했습니다.');
+      const field = document.getElementById(LIBRARY_FIELD_BY_ERROR_CODE[result?.error_code] || '') || null;
+      // 어느 입력란의 문제인지 알면 그 아래에 서버 문구만, 아니면 저장 단추 위에 "저장하지 못했습니다" 문구와 함께 보인다.
+      const message = field
+        ? () => failure.message
+        : () => tr('category.save_failed', `서재를 저장하지 못했습니다.\n${failure.message}`, { error: failure.message });
+      // 그사이 창을 닫았거나 다시 열었으면 예전처럼 알림 창으로 알린다.
+      if (revision === formRevision) showLibraryFormError(form, message, { field, reference: failure.reference });
+      else alert(withReference(message(), failure.reference));
     }
   } catch (e) {
     console.error('라이브러리 저장 예외 발생:', e);
-    const errDetail = e && e.message ? e.message : String(e);
-    alert(`[서버 통신/저장 예외]\n${errDetail}`);
+    if (!isLoginRedirect(e)) {
+      const message = () => tr('category.save_server_error', '서버 연결 오류가 발생했습니다.');
+      const reference = errorReference(e);
+      if (revision === formRevision) showLibraryFormError(form, message, { reference });
+      else alert(withReference(message(), reference));
+    }
   } finally {
     const submitBtn = document.getElementById('library-form-submit-btn');
-    if (submitBtn) {
+    if (submitBtn && revision === formRevision) {
       submitBtn.disabled = false;
       submitBtn.innerText = i18n.t('category.save');
+      // 처리하는 동안 버튼을 잠그면 초점이 사라진다. 서재 창이 아직 열려 있으면(취소·실패) 저장 버튼으로 돌려준다.
+      const active = document.activeElement;
+      if ((!active || active === document.body) && submitBtn.getClientRects().length > 0) submitBtn.focus();
     }
   }
 }
 
 export async function triggerMoveLibrary() {
-  if (!currentTargetLibrary || currentTargetLibrary.type === 'system') return;
-  
-  const fromType = state.currentLibraryType;
+  const form = document.getElementById('library-crud-form');
+  const libraryId = form?.elements.namedItem('id')?.value;
+  if (!libraryId) return;
+  const fromType = form.dataset.libraryType || state.currentLibraryType;
+  const originPage = state.currentLibraryId;
   const toType = (fromType === 'general') ? 'adult' : 'general';
   
-  const targetLabel = (toType === 'general') ? '일반도서' : '성인도서';
-  const confirmMsg = `정말로 이 카테고리를 [${targetLabel}] 보관함으로 이동하시겠습니까?\n이동하는 동안 데이터베이스 정밀 이전 작업을 위해 전체 화면이 잠시 잠깁니다.`;
+  const targetLabel = (toType === 'general')
+    ? tr('header.general_books', '일반 도서')
+    : tr('header.adult_books', '성인 도서');
+  const confirmMsg = tr('category.move_confirm',
+    `이 서재를 [${targetLabel}] 보관함으로 옮길까요?\n데이터베이스를 옮기는 동안 화면 전체가 잠시 잠깁니다.`,
+    { target: targetLabel });
   if (!confirm(confirmMsg)) return;
   
-  const modal = document.getElementById('library-form-modal');
-  if (modal) modal.style.display = 'none';
+  closeLibraryModal();
   
   const dimmer = document.getElementById('migration-dimmer-modal');
   if (dimmer) dimmer.style.display = 'flex';
   
   const formData = new FormData();
-  formData.append('id', currentTargetLibrary.id);
+  formData.append('id', libraryId);
   formData.append('from_type', fromType);
   formData.append('to_type', toType);
   
@@ -704,29 +949,25 @@ export async function triggerMoveLibrary() {
     const data = await response.json();
     
     if (data.success) {
-      alert(data.message || '카테고리가 성공적으로 이동되었습니다.');
+      notify(tr('category.move_done', '서재를 옮겼습니다.'), 'success');
       
-      state.currentLibraryType = toType;
-      
-      document.querySelectorAll('.btn-toggle').forEach(btn => btn.classList.remove('active'));
-      if (toType === 'general') {
-        const btnGen = document.getElementById('btn-lib-general');
-        if (btnGen) btnGen.classList.add('active');
-      } else {
-        const btnAd = document.getElementById('btn-lib-adult');
-        if (btnAd) btnAd.classList.add('active');
+      const currentType = state.currentLibraryType;
+      if (currentType === fromType && state.currentLibraryId === originPage && window.canAccessLibraryType(toType)) {
+        await window.switchLibraryType(toType);
+      } else if (currentType === fromType || currentType === toType) {
+        // Keep a later navigation or a restricted destination on its current screen.
+        window.dispatchEvent(new CustomEvent('bookoasis:libraries-changed', { detail: { type: currentType } }));
+        await reloadLibrarySidebar();
       }
-      
-      if (typeof window.loadLibraries === 'function') {
-        await window.loadLibraries();
-      }
-      selectCategory('home');
+    } else if (data.error) {
+      const failure = failureParts(data, 'category.request_failed', '요청을 처리하지 못했습니다.');
+      alert(withReference(tr('category.move_failed', `서재를 옮기지 못했습니다: ${failure.message}`, { error: failure.message }), failure.reference));
     } else {
-      alert('이동 실패: ' + (data.error || '알 수 없는 오류'));
+      alert(tr('category.move_network_failed', '서버와 통신하지 못했거나 시간이 초과되었습니다.'));
     }
   } catch (e) {
     console.error('이관 API 오류:', e);
-    alert('서버 통신 실패 또는 타임아웃이 발생했습니다.');
+    alert(tr('category.move_network_failed', '서버와 통신하지 못했거나 시간이 초과되었습니다.'));
   } finally {
     window.removeEventListener('beforeunload', preventClose);
     if (dimmer) dimmer.style.display = 'none';
@@ -759,6 +1000,8 @@ export function updateGdriveSectionVisibility() {
 
   // gdrive-copy-group 자체는 develop_mode가 꺼져 있으면 템플릿에서 아예 렌더링 안 되므로
   // (요소 없음) 매번 null 체크로 안전하게 넘어간다.
+  if (rcloneGroup) rcloneGroup.style.display = (isRemoteChecked || hasGdriveLine) ? 'block' : 'none';
+  updateAdvancedStatusDot(isRemoteChecked);
   if (!gdriveCopyGroup) return;
 
   // 이 섹션은 원격(rclone) 설정과 별개 개념이라 기본은 접혀 있다 — 공유 링크가 있어
@@ -771,23 +1014,27 @@ export function updateGdriveSectionVisibility() {
   if (gdriveCopyDetailsEl && (hasGdriveLine || hasConfiguredRemote)) gdriveCopyDetailsEl.open = true;
   if (gdriveCopyStatusDotEl) gdriveCopyStatusDotEl.classList.toggle('active', hasGdriveLine || hasConfiguredRemote);
 
-  // Rclone RC 주소는 "원격 드라이브" 체크 또는 공유 링크 존재, 둘 중 하나만 있어도 필요.
-  if (rcloneGroup) rcloneGroup.style.display = (isRemoteChecked || hasGdriveLine) ? 'block' : 'none';
-
   if (hasGdriveLine) {
       // 개인 rclone Drive 리모트 없이는 공유 링크가 포함된 카테고리를 저장할 수 없다
       // (하드 게이트) — 더 이상 "선택/실험적" 부가 기능이 아니라 필수 설정이라 항상 노출/필수화.
-      if (gdriveCopyRemoteLabel) gdriveCopyRemoteLabel.textContent = '연결할 내 구글 드라이브 리모트 (필수)';
+      setGdriveRemoteLabel(gdriveCopyRemoteLabel, 'modal.gdrive_copy_remote_label_required', '연결할 내 구글 드라이브 리모트 (필수)');
       if (gdriveCopyRemoteSelect) gdriveCopyRemoteSelect.required = true;
       if (gdriveViewMirrorGroup) gdriveViewMirrorGroup.style.display = 'block';
       if (gdriveViewMirrorInput) gdriveViewMirrorInput.required = true;
       maybeAutoDetectGdriveMountRoot();
   } else {
-      if (gdriveCopyRemoteLabel) gdriveCopyRemoteLabel.textContent = '연결할 내 구글 드라이브 리모트 (선택, 실험적)';
+      setGdriveRemoteLabel(gdriveCopyRemoteLabel, 'modal.gdrive_copy_remote_label', '연결할 내 구글 드라이브 리모트 (선택, 실험적)');
       if (gdriveCopyRemoteSelect) gdriveCopyRemoteSelect.required = false;
       if (gdriveViewMirrorGroup) gdriveViewMirrorGroup.style.display = 'none';
       if (gdriveViewMirrorInput) gdriveViewMirrorInput.required = false;
   }
+}
+
+// 라벨에 번역 키도 함께 달아 두어 언어를 바꾸면 translateDOM이 지금 상태(필수/선택)의 문구로 다시 쓴다.
+function setGdriveRemoteLabel(label, key, fallback) {
+  if (!label) return;
+  label.dataset.i18n = key;
+  label.textContent = tr(key, fallback);
 }
 
 let gdriveMountRootAutoDetectTimer = null;
@@ -804,7 +1051,7 @@ function maybeAutoDetectGdriveMountRoot() {
   if (gdriveMountRootAutoDetectTimer) clearTimeout(gdriveMountRootAutoDetectTimer);
   gdriveMountRootAutoDetectTimer = setTimeout(() => {
     gdriveMountRootAutoDetectTimer = null;
-    if (mirrorInput.value.trim()) return;
+    if (mirrorInput.value.trim() || !pathTextHasGdriveShareLine(document.getElementById('library-form-path')?.value)) return;
     detectGdriveMountRoot(true);
   }, 300);
 }
@@ -816,7 +1063,7 @@ function updateAdvancedStatusDot(isRemoteChecked) {
 
 function updateAppearancePreview(iconVal, colorVal) {
   const previewIconEl = document.getElementById('library-form-appearance-preview-icon');
-  if (previewIconEl) previewIconEl.innerHTML = `<i class="fa-solid ${iconVal}"></i>`;
+  if (previewIconEl) previewIconEl.innerHTML = `<i class="fa-solid ${iconVal}" aria-hidden="true"></i>`;
   const previewColorEl = document.getElementById('library-form-appearance-preview-color');
   if (previewColorEl) previewColorEl.style.backgroundColor = colorVal;
 }
@@ -836,3 +1083,9 @@ export function selectColorOption(element) {
   if (colorInput) colorInput.value = element.dataset.color;
   updateAppearancePreview(document.getElementById('library-form-icon')?.value || 'fa-book', element.dataset.color);
 }
+
+window.addEventListener('bookoasis_language_changed', () => {
+  const title = document.getElementById('library-modal-title');
+  const id = title?.dataset.editId;
+  if (id) title.textContent = tr('category.edit_title', `서재 편집 (ID: ${id})`, { id });
+});

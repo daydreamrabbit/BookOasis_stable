@@ -116,6 +116,8 @@ class BookScanRepository:
 
             from utils.book_identifiers import save_book_uci
             save_book_uci(cursor, book_id, meta.get('uci'), placeholder='?')
+            from services.scan_delivery import record_selected
+            record_selected(cursor, book_id)
             conn.commit()
             return True
         except Exception as e:

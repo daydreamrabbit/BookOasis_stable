@@ -138,41 +138,30 @@ class VideoRepository:
         return dict(row) if row else None
 
     @staticmethod
-    def save_video_progress(video_id, user_id, current_episode_id, current_time, total_pct, playback_rate, is_completed):
-        """강좌 재생 진행률 업서트"""
-        conn = database.get_connection('video')
-        cursor = conn.cursor()
-        try:
-            cursor.execute("""
-                REPLACE INTO video_progress (
-                    video_id, user_id, current_episode_id, `current_time`, total_progress_pct, playback_rate, is_completed, last_watched_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
-            """, (video_id, user_id, current_episode_id, current_time, total_pct, playback_rate, is_completed))
-            conn.commit()
-            return True
-        except Exception as e:
-            conn.rollback()
-            raise e
-        finally:
-            conn.close()
-
-    @staticmethod
-    def save_video_episode_progress(video_id, user_id, episode_id, current_time, progress_pct, is_completed):
-        conn = database.get_connection('video')
-        cursor = conn.cursor()
-        try:
-            cursor.execute("""
-                REPLACE INTO video_episode_progress (
-                    video_id, episode_id, user_id, `current_time`, progress_pct, is_completed, updated_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
-            """, (video_id, episode_id, user_id, current_time, progress_pct, is_completed))
-            conn.commit()
-            return True
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+    def save_video_progress(video_id, user_id, current_episode_id, current_time,
+                            total_pct, playback_rate, is_completed, *, episode_progress=()):
+        """Commit the title and its changed playback parts together."""
+        with database.connection('video') as conn:
+            try:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    REPLACE INTO video_progress (
+                        video_id, user_id, current_episode_id, `current_time`, total_progress_pct,
+                        playback_rate, is_completed, last_watched_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+                """, (video_id, user_id, current_episode_id, current_time, total_pct, playback_rate, is_completed))
+                if episode_progress:
+                    cursor.executemany("""
+                        REPLACE INTO video_episode_progress (
+                            video_id, episode_id, user_id, `current_time`, progress_pct, is_completed, updated_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+                    """, [(video_id, part_id, user_id, seconds, percent, completed)
+                          for part_id, seconds, percent, completed in episode_progress])
+                conn.commit()
+                return True
+            except Exception:
+                conn.rollback()
+                raise
 
     @staticmethod
     def get_folder_paths(library_id=None):

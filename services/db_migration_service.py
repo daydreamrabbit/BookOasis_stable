@@ -19,13 +19,15 @@ import os
 import re
 import html
 import sqlite3
+from contextlib import closing, suppress
+from utils.media_types import MEDIA_DB_TYPES
 # database는 의도적으로 모듈 최상단이 아니라 각 함수 본문에서 지연 import한다 -
 # database.py가 하단에서 이 모듈의 run_full_migration을 다시 import해 되돌아오므로,
 # 이 파일이 (database.py를 거치지 않고) 최초 진입점으로 직접 import될 경우 최상단
 # import database가 순환 참조로 깨진다 (실제로 재현/확인함).
 
 
-def parse_schema_columns(schema_text):
+def parse_schema_columns(schema_text, *, include_primary_key=False):
     """schema SQL 정의 문자열로부터 각 테이블과 그 안의 컬럼 정의(컬럼명, 컬럼타입) 매핑 딕셔너리를 파싱하여 추출"""
     table_pattern = re.compile(r'CREATE TABLE IF NOT EXISTS\s+(\w+)\s*\((.*?)\);', re.DOTALL | re.IGNORECASE)
     
@@ -51,7 +53,7 @@ def parse_schema_columns(schema_text):
                 col_def = col_match.group(2).rstrip(',')
                 
                 # PRIMARY KEY이거나 REFERENCES ID인 경우 기본 키이므로 마이그레이션 대상에서 제외
-                if 'PRIMARY KEY' in col_def.upper() and col_name.upper() == 'ID':
+                if not include_primary_key and 'PRIMARY KEY' in col_def.upper() and col_name.upper() == 'ID':
                     continue
                 cols.append((col_name, col_def))
         table_cols[table_name] = cols
@@ -114,6 +116,11 @@ def auto_migrate_schema(conn, schema_text):
                     conn.commit()
                     print(f"[DB-Migration] Dynamic schema column added: {table_name}.{col_name} ({col_def_clean.strip()})")
                 except Exception as e:
+                    # A second worker may have added this column after our introspection.
+                    if is_mariadb and e.args[:1] == (1060,):
+                        continue
+                    if isinstance(e, sqlite3.OperationalError) and str(e).casefold() == f"duplicate column name: {col_name}".casefold():
+                        continue
                     print(f"[DB-Migration ERROR] Failed to add dynamic column ({alter_query}): {e}")
 
 
@@ -217,7 +224,9 @@ _SCHEMA_SQL = """
         physical_path TEXT NOT NULL,
         cron_schedule TEXT DEFAULT NULL,
         schedule_enabled INTEGER NOT NULL DEFAULT 1,
+        schedule_changed_epoch BIGINT DEFAULT NULL,
         last_scanned_at DATETIME DEFAULT NULL,
+        last_scanned_at_iso VARCHAR(40) DEFAULT NULL,
         scan_status TEXT DEFAULT 'ready',
         is_remote INTEGER DEFAULT 0,
         vfs_refresh_before_scan INTEGER DEFAULT 0,
@@ -628,6 +637,10 @@ _SCHEMA_SQL = """
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS app_migrations (
+        name VARCHAR(64) PRIMARY KEY
+    );
+
     CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value TEXT,
@@ -728,6 +741,7 @@ _SCHEMA_SQL = """
         has_video_access INTEGER DEFAULT 1,
         has_download_access INTEGER DEFAULT 1,
         content_rating_max INTEGER DEFAULT 18,
+        session_version INTEGER NOT NULL DEFAULT 0,
         last_seen_at DATETIME DEFAULT NULL,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
@@ -785,6 +799,7 @@ _SCHEMA_SQL = """
     """
 
 _INDEXES_SQL = """
+    CREATE INDEX IF NOT EXISTS idx_progress_sync_user ON reading_progress_sync_state(user_id);
     CREATE INDEX IF NOT EXISTS idx_problem_occurrences_status_group ON problem_occurrences(status, group_key);
     CREATE INDEX IF NOT EXISTS idx_problem_occurrences_last_seen ON problem_occurrences(last_seen_ms);
     CREATE INDEX IF NOT EXISTS idx_problem_occurrences_target ON problem_occurrences(db_type, target_type, target_id);
@@ -810,7 +825,6 @@ _INDEXES_SQL = """
     CREATE INDEX IF NOT EXISTS idx_plugin_group_assignments_group_id ON plugin_group_assignments(group_id);
     CREATE INDEX IF NOT EXISTS idx_books_is_favorite ON books(is_favorite);
     CREATE INDEX IF NOT EXISTS idx_books_created_at ON books(created_at);
-    CREATE INDEX IF NOT EXISTS idx_books_library_created ON books(library_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_books_series_lib_title ON books(series_name, library_id, title);
     CREATE INDEX IF NOT EXISTS idx_books_library_active_series ON books(library_id, COALESCE(is_deleted, 0), COALESCE(series_name, ''));
     CREATE INDEX IF NOT EXISTS idx_series_summary_order ON series_summary(library_id, sort_series_name, representative_book_id);
@@ -833,6 +847,14 @@ _INDEXES_SQL = """
     """
 
 
+_SQLITE_SCHEDULE_WATERMARK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS schedule_watermark (
+    task_key TEXT PRIMARY KEY NOT NULL,
+    last_accepted_epoch INTEGER NOT NULL
+)
+"""
+
+
 def _connect_and_init_schema(db_type, schema):
     """DB 연결 후 기본 스키마를 적용한다.
 
@@ -853,12 +875,14 @@ def _connect_and_init_schema(db_type, schema):
     try:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
+        watermark_schema = _SQLITE_SCHEDULE_WATERMARK_SCHEMA
         if database.is_mariadb_mode():
             # 신규 테이블 DDL은 MariaDB 방언의 MARIADB_CENTRAL_SCHEMA에만 정확히 정의돼 있다.
             # SQLite용 schema는 TEXT PRIMARY KEY 등으로 MariaDB에서 실패하므로(과거엔 조용히
             # 무시돼 신규 테이블이 누락됨), db_schema_updater를 거치지 않는 시작 경로에서도
             # 중앙 스키마를 먼저 적용한다.
-            from tools.db_schema_updater import MARIADB_CENTRAL_SCHEMA
+            from tools.db_schema_updater import MARIADB_CENTRAL_SCHEMA, MARIADB_SCHEDULE_WATERMARK_SCHEMA
+            watermark_schema = MARIADB_SCHEDULE_WATERMARK_SCHEMA
             for stmt in (s.strip() for s in MARIADB_CENTRAL_SCHEMA.split(';')):
                 if not stmt:
                     continue
@@ -868,6 +892,8 @@ def _connect_and_init_schema(db_type, schema):
                     print(f"[DB-Migration ERROR] '{db_type}' 중앙 스키마 적용 실패: {ddl_err} | {stmt[:80]!r}")
             conn.commit()
         cursor.executescript(schema)
+        if db_type == 'general':
+            cursor.execute(watermark_schema)
         conn.commit()
     except Exception as conn_err:
         print(f"[DB-Migration ERROR] '{db_type}' DB 연결/초기화 실패로 이 DB를 건너뜁니다: {conn_err}")
@@ -897,6 +923,38 @@ def _connect_and_init_schema(db_type, schema):
     return conn, cursor
 
 
+def _progress_pair_is_unique(cursor, is_mariadb):
+    pair = ['book_id', 'user_id']
+    if is_mariadb:
+        cursor.execute(
+            "SHOW INDEX FROM user_progress WHERE Key_name IN "
+            "('idx_user_progress_book_user', 'uq_user_book_progress')"
+        )
+        indexes = {}
+        for row in cursor.fetchall():
+            indexes.setdefault(row['Key_name'], []).append(row)
+        return any(
+            all(column['Non_unique'] == 0 and column['Sub_part'] is None for column in index)
+            and [column['Column_name'] for column in sorted(index, key=lambda col: col['Seq_in_index'])] == pair
+            for index in indexes.values()
+        )
+
+    cursor.execute("PRAGMA index_list('user_progress')")
+    exact = any(row['name'] == 'idx_user_progress_book_user' and row['unique'] and not row['partial']
+                for row in cursor.fetchall())
+    if not exact:
+        return False
+    cursor.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_user_progress_book_user'"
+    )
+    definition = cursor.fetchone()
+    expected = 'createuniqueindexidx_user_progress_book_useronuser_progress(book_id,user_id)'
+    if not definition or ''.join((definition['sql'] or '').lower().split()) != expected:
+        return False
+    cursor.execute("PRAGMA table_info('user_progress')")
+    return any(row['name'] == 'user_id' and row['notnull'] for row in cursor.fetchall())
+
+
 def _migrate_schema_and_dedupe_progress(conn, cursor, db_type, schema):
     """누락 컬럼 자동 보강 + user_progress 중복 레코드 정리(고유 인덱스 적용 준비)."""
     # 신규 표현식 인덱스 생성 전에 누락 컬럼을 먼저 보강해야 구버전 DB에서도 안전합니다.
@@ -916,14 +974,26 @@ def _migrate_schema_and_dedupe_progress(conn, cursor, db_type, schema):
             has_user_progress = bool(cursor.fetchone())
 
         if has_user_progress:
-            # 1. 중복 레코드 삭제 (가장 최근 것 1개만 남김)
+            constrained = _progress_pair_is_unique(cursor, is_mariadb)
             if is_mariadb:
+                if not constrained:
+                    cursor.execute("""
+                        DELETE up1 FROM user_progress up1
+                        INNER JOIN user_progress up2
+                        ON up1.book_id = up2.book_id AND up1.user_id = up2.user_id
+                        WHERE up1.id < up2.id
+                    """)
+                    conn.commit()
+            elif constrained:
+                # SQLite permits multiple NULL book IDs in the unique index.
+                # Keep the legacy collapse of those rows alone.
                 cursor.execute("""
-                    DELETE up1 FROM user_progress up1
-                    INNER JOIN user_progress up2 
-                    ON up1.book_id = up2.book_id AND up1.user_id = up2.user_id
-                    WHERE up1.id < up2.id
+                    DELETE FROM user_progress
+                    WHERE book_id IS NULL AND id NOT IN (
+                        SELECT MAX(id) FROM user_progress WHERE book_id IS NULL GROUP BY user_id
+                    )
                 """)
+                conn.commit()
             else:
                 cursor.execute("""
                     DELETE FROM user_progress
@@ -933,7 +1003,7 @@ def _migrate_schema_and_dedupe_progress(conn, cursor, db_type, schema):
                         GROUP BY book_id, user_id
                     )
                 """)
-            conn.commit()
+                conn.commit()
 
             # 2. 기존 일반 인덱스가 있다면 삭제하여 UNIQUE로 변경 가능하도록 준비
             if is_mariadb:
@@ -977,11 +1047,34 @@ def _create_indexes_and_cleanup_fts(conn, cursor, indexes_schema):
     
 
 
+def _seed_rabbit_for_empty_install(cursor, db_type):
+    if db_type != 'general':
+        return
+    # The MariaDB installer can create all tables before this common seed runs.
+    # Existing installations already have default settings or built-in kinds,
+    # even if the administrator never selected a renderer or registered a book.
+    cursor.execute("""SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM settings)
+                      AND NOT EXISTS (SELECT 1 FROM users)
+                      AND NOT EXISTS (SELECT 1 FROM libraries)
+                      AND NOT EXISTS (SELECT 1 FROM books)
+                      AND NOT EXISTS (SELECT 1 FROM library_kinds)""")
+    if not cursor.fetchone():
+        return
+
+    from builtin_providers import RABBIT_PROVIDER_ID
+    values = [(f'PLUGIN_ENABLED_{RABBIT_PROVIDER_ID}', '1')] + [
+        (f'DETAIL_VIEW_PROVIDER_{kind}', RABBIT_PROVIDER_ID)
+        for kind in ('GENERAL', 'ADULT', 'AUDIOBOOK', 'VIDEO')
+    ]
+    cursor.executemany('INSERT OR IGNORE INTO settings (`key`, `value`) VALUES (?, ?)', values)
+
+
 def _seed_settings_and_admin(conn, cursor, db_type):
-    """설정 초기값(ALADIN 등) 주입, 최초 admin 계정 생성, 레거시 즐겨찾기 마이그레이션."""
+    """설정 초기값과 레거시 즐겨찾기 이관의 커밋 성공 여부를 반환한다."""
     import database
     # settings 테이블 초기값 주입 (ALADIN TTBKey)
     try:
+        _seed_rabbit_for_empty_install(cursor, db_type)
         cursor.execute("SELECT `value` FROM settings WHERE `key` = 'ALADIN'")
         if not cursor.fetchone():
             # os.getenv 등을 위해 .env 파싱도 대비
@@ -1001,7 +1094,7 @@ def _seed_settings_and_admin(conn, cursor, db_type):
             
             cursor.execute("INSERT OR REPLACE INTO settings (`key`, `value`) VALUES ('ALADIN', ?)", (aladin_val,))
             conn.commit()
-            print(f"[DB-Migration] {db_type} DB - Initial ALADIN setting migrated: {aladin_val}")
+            print(f"[DB-Migration] {db_type} DB - Initial ALADIN setting migrated")
         
         default_settings = [
             ('BOOK_THUMBNAIL_WIDTH', '160'),
@@ -1066,24 +1159,31 @@ def _seed_settings_and_admin(conn, cursor, db_type):
         # 신규 설치의 관리자 계정은 /login 최초 설정 화면에서 사용자가 직접 만든다.
         # 기존 DB의 계정은 그대로 유지하며 마이그레이션 단계에서 고정 admin/admin을 만들지 않는다.
 
-        # Legacy books.is_favorite -> user_favorites 1회 시드
-        # 기존 전역 즐겨찾기 데이터를 모든 사용자 초기값으로 복제한 뒤, 이후부터는 계정별로 독립 운용
-        cursor.execute("SELECT COUNT(*) FROM user_favorites")
-        favorite_rows = cursor.fetchone()[0]
-        if favorite_rows == 0:
-            cursor.execute("SELECT COUNT(*) FROM books WHERE COALESCE(is_favorite, 0) = 1")
-            legacy_fav_count = cursor.fetchone()[0]
-            if legacy_fav_count > 0:
-                cursor.execute("""
-                    INSERT OR IGNORE INTO user_favorites (user_id, book_id, created_at)
-                    SELECT u.id, b.id, CURRENT_TIMESTAMP
-                    FROM users u
-                    JOIN books b ON COALESCE(b.is_favorite, 0) = 1
-                """)
-                conn.commit()
-                print(f"[DB-Migration] {db_type} DB - migrated legacy favorites into user_favorites for all users")
+        if database.is_mariadb_mode():
+            from repositories.mariadb.favorite_backfill import migrate_legacy_favorites
+
+            migrate_legacy_favorites(conn, cursor)
+        else:
+            # The sequence and the completion claim roll back together on SQLite.
+            cursor.execute("INSERT OR IGNORE INTO app_migrations (name) VALUES (?)", ('user_favorites_v1',))
+            if cursor.rowcount:
+                cursor.execute("SELECT seq FROM sqlite_sequence WHERE name = 'user_favorites'")
+                row = cursor.fetchone()
+                used_personal_ids = bool(row and (row[0] or 0) > 0)
+                cursor.execute("SELECT 1 FROM user_favorites LIMIT 1")
+                if cursor.fetchone() is None and not used_personal_ids:
+                    cursor.execute("""
+                        INSERT OR IGNORE INTO user_favorites (user_id, book_id, created_at)
+                        SELECT u.id, b.id, CURRENT_TIMESTAMP
+                        FROM users u
+                        JOIN books b ON COALESCE(b.is_favorite, 0) = 1
+                    """)
+        conn.commit()
+        return True
     except Exception as e:
-        print(f"[DB-Migration ERROR] Initial settings/users migration failed: {e}")
+        conn.rollback()
+        print(f"[DB-Migration ERROR] {db_type} DB - Initial settings/users migration failed: {e}")
+        return False
 
 
 def _seed_category_permissions(conn, cursor):
@@ -1102,8 +1202,11 @@ def _seed_category_permissions(conn, cursor):
                     VALUES (?, ?, 1)
                 """, (uid, lid))
         conn.commit()
+        return True
     except Exception as seed_err:
+        conn.rollback()
         print(f"[DB-Migration ERROR] user_category_permissions seeding failed: {seed_err}")
+        return False
 
 
 # 카테고리 속성(libraries.content_kind)의 기본 종류. 코드는 플러그인이 기댈 수 있는 공통 값이라 고정하고
@@ -1130,7 +1233,7 @@ def _seed_library_kinds(conn, cursor, db_type):
     관리자가 바꾼 이름은 덮어쓰지 않는다. 영상 세션은 빈 목록으로 시작한다."""
     builtin_kinds = BUILTIN_LIBRARY_KINDS_BY_SESSION.get(db_type)
     if not builtin_kinds:
-        return
+        return True
     try:
         if db_type in ('general', 'adult'):
             # 잘못 기본값으로 추가됐던 webtoon 코드는 올바른 공통 코드 manhwa로 통합한다.
@@ -1174,8 +1277,11 @@ def _seed_library_kinds(conn, cursor, db_type):
                 (code, seed_name, sort_order)
             )
         conn.commit()
+        return True
     except Exception as seed_err:
+        conn.rollback()
         print(f"[DB-Migration ERROR] library_kinds seeding failed ({db_type}): {seed_err}")
+        return False
 
 
 def _backfill_library_group_default_color(conn, cursor):
@@ -1244,40 +1350,36 @@ def _backfill_audiobook_last_listened_at(conn, cursor, db_type):
         print(f"[DB-Migration ERROR] audiobook_progress last_listened_at backfill failed: {audio_backfill_err}")
 
 
-def _backfill_html_entities_video_titles_sqlite(conn):
-    """videos.title/description, video_episodes.title에 남아있는 미해제 HTML 엔티티
-    (예: '&lt;강좌명&gt;')를 1회성으로 정리한다.
+VIDEO_ENTITIES_MIGRATION = 'video_html_entities_v1'
 
-    show.yaml을 생성하는 외부(커뮤니티) 스크래핑 도구 상당수가 강좌 플랫폼 웹페이지에서
-    긁어온 제목/설명의 HTML 엔티티를 디코딩하지 않고 그대로 저장해, 이미 스캔된 기존
-    데이터에 '&lt;', '&amp;', '&#x27;' 같은 원문이 섞여 있는 경우가 있었다. video_scanner.py의
-    show.yaml 파싱 단계는 이제 html.unescape()를 적용하지만, 그건 앞으로의 신규 스캔에만
-    적용되므로 이미 저장된 기존 행은 별도로 여기서 보정해야 한다."""
+
+def _backfill_html_entities_video_titles(conn):
+    """Decode legacy text once, committing the result and its marker together."""
     try:
-        cur = conn.cursor()
-        changed = 0
-        cur.execute("SELECT id, title, description FROM videos WHERE title LIKE '%&%;%' OR description LIKE '%&%;%'")
-        for row in cur.fetchall():
-            new_title = html.unescape(row['title'] or '')
-            new_desc = html.unescape(row['description'] or '')
-            if new_title != row['title'] or new_desc != row['description']:
-                cur.execute("UPDATE videos SET title = ?, description = ? WHERE id = ?", (new_title, new_desc, row['id']))
-                changed += 1
-        conn.commit()
+        cursor = conn.cursor()
+        cursor.execute("INSERT OR IGNORE INTO app_migrations (name) VALUES (?)", (VIDEO_ENTITIES_MIGRATION,))
+        if not cursor.rowcount:
+            conn.commit()
+            return True
 
-        ep_changed = 0
-        cur.execute("SELECT id, title FROM video_episodes WHERE title LIKE '%&%;%'")
-        for row in cur.fetchall():
-            new_title = html.unescape(row['title'] or '')
-            if new_title != row['title']:
-                cur.execute("UPDATE video_episodes SET title = ? WHERE id = ?", (new_title, row['id']))
-                ep_changed += 1
-        conn.commit()
+        cursor.execute("SELECT id, title, description FROM videos WHERE title LIKE '%&%;%' OR description LIKE '%&%;%'")
+        for row in cursor.fetchall():
+            title = html.unescape(row['title']) if row['title'] is not None else None
+            description = html.unescape(row['description']) if row['description'] is not None else None
+            if title != row['title'] or description != row['description']:
+                cursor.execute("UPDATE videos SET title = ?, description = ? WHERE id = ?", (title, description, row['id']))
 
-        if changed > 0 or ep_changed > 0:
-            print(f"  [+] SQLite video HTML 엔티티 제목 보정 완료: videos {changed}건, video_episodes {ep_changed}건")
-    except Exception as e:
-        print(f"  [경고] SQLite video HTML 엔티티 제목 보정 실패: {e}")
+        cursor.execute("SELECT id, title FROM video_episodes WHERE title LIKE '%&%;%'")
+        for row in cursor.fetchall():
+            title = html.unescape(row['title'])
+            if title != row['title']:
+                cursor.execute("UPDATE video_episodes SET title = ? WHERE id = ?", (title, row['id']))
+        conn.commit()
+        return True
+    except Exception as error:
+        conn.rollback()
+        print(f"[DB-Migration] Video HTML entity backfill failed: {error}")
+        return False
 
 
 def _connect_mariadb_db(logical_name):
@@ -1291,54 +1393,44 @@ def _connect_mariadb_db(logical_name):
 
 
 def _backfill_html_entities_video_titles_mariadb():
-    """videos.title/description, video_episodes.title의 미해제 HTML 엔티티를 1회성으로 정리한다
-    (SQLite 버전과 동일한 이유 — 위 _backfill_html_entities_video_titles_sqlite 참고)."""
+    import database
+
     try:
-        conn = _connect_mariadb_db('media_video')
-        cur = conn.cursor()
-        changed = 0
-        cur.execute("SELECT id, title, description FROM videos WHERE title LIKE '%&%;%' OR description LIKE '%&%;%'")
-        for row in cur.fetchall():
-            new_title = html.unescape(row['title'] or '')
-            new_desc = html.unescape(row['description'] or '')
-            if new_title != row['title'] or new_desc != row['description']:
-                cur.execute("UPDATE videos SET title = %s, description = %s WHERE id = %s", (new_title, new_desc, row['id']))
-                changed += 1
-        conn.commit()
-
-        ep_changed = 0
-        cur.execute("SELECT id, title FROM video_episodes WHERE title LIKE '%&%;%'")
-        for row in cur.fetchall():
-            new_title = html.unescape(row['title'] or '')
-            if new_title != row['title']:
-                cur.execute("UPDATE video_episodes SET title = %s WHERE id = %s", (new_title, row['id']))
-                ep_changed += 1
-        conn.commit()
-
-        if changed > 0 or ep_changed > 0:
-            print(f"  [+] MariaDB video HTML 엔티티 제목 보정 완료: videos {changed}건, video_episodes {ep_changed}건")
-        conn.close()
-    except Exception as e:
-        print(f"  [경고] MariaDB video HTML 엔티티 제목 보정 실패: {e}")
+        with database.connection('video') as conn:
+            return _backfill_html_entities_video_titles(conn)
+    except Exception as error:
+        print(f"[DB-Migration] Could not open video database for HTML entity backfill: {error}")
+        return False
 
 
 def _fix_mariadb_column_collations():
-    """일부 컬럼의 charset/collation을 utf8mb4/utf8mb4_bin으로 강제 보정한다
-    (경로/파일명 비교가 대소문자 구분 바이너리여야 하는 컬럼들)."""
-    col_collations = [
-        ('media_general', 'books', 'file_path', 'VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL'),
-        ('media_adult', 'books', 'file_path', 'VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL'),
-        ('media_audiobook', 'audiobooks', 'folder_path', 'VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL'),
-    ]
-    for db_name, tbl, col_name, col_def in col_collations:
+    """Keep book and audiobook paths case-sensitive without repeating matching DDL."""
+    cols = (
+        ('media_general', 'books', 'file_path'),
+        ('media_adult', 'books', 'file_path'),
+        ('media_audiobook', 'audiobooks', 'folder_path'),
+    )
+    expected = {'kind': 'varchar', 'max_length': 500, 'nullable': 'NO', 'collation': 'utf8mb4_bin'}
+    for db_name, table, column in cols:
         try:
-            conn = _connect_mariadb_db(db_name)
-            cur = conn.cursor()
-            cur.execute(f"ALTER TABLE `{tbl}` MODIFY COLUMN `{col_name}` {col_def}")
-            conn.commit()
-            conn.close()
-        except Exception:
-            pass
+            with closing(_connect_mariadb_db(db_name)) as conn, conn.cursor() as cursor:
+                cursor.execute("""
+                    SELECT DATA_TYPE AS kind, CHARACTER_MAXIMUM_LENGTH AS max_length,
+                           IS_NULLABLE AS nullable, COLLATION_NAME AS collation
+                    FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s AND COLUMN_NAME=%s
+                """, (table, column))
+                current = cursor.fetchone()
+                if not current or current == expected:
+                    continue
+                cursor.execute(
+                    f"ALTER TABLE `{table}` MODIFY COLUMN `{column}` "
+                    "VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL"
+                )
+                conn.commit()
+        except Exception as error:
+            print(f'[DB] MariaDB path collation check deferred for {db_name}.{table}.{column}: {type(error).__name__}')
+
 
 
 def _ensure_mariadb_columns():
@@ -1361,6 +1453,10 @@ def _ensure_mariadb_columns():
         print(f"  [!] MariaDB 구형 테이블 RENAME 검사 중 오류: {e}")
 
     required_columns = [
+        (f'media_{kind}', 'libraries', 'last_scanned_at_iso', 'VARCHAR(40) DEFAULT NULL') for kind in MEDIA_DB_TYPES
+    ] + [
+        (f'media_{kind}', 'libraries', 'schedule_changed_epoch', 'BIGINT DEFAULT NULL') for kind in MEDIA_DB_TYPES
+    ] + [
         ('media_general', 'libraries', 'cover_aspect_ratio', "VARCHAR(10) DEFAULT '4:3'"),
         ('media_adult', 'libraries', 'cover_aspect_ratio', "VARCHAR(10) DEFAULT '4:3'"),
         ('media_audiobook', 'libraries', 'cover_aspect_ratio', "VARCHAR(10) DEFAULT '4:3'"),
@@ -1482,18 +1578,32 @@ def _ensure_mariadb_columns():
         ('media_adult', 'book_offsets', 'data_offset', 'BIGINT DEFAULT NULL'),
     ]
 
-    for db_name, tbl, col_name, col_def in required_columns:
+    required_columns.extend(
+        ('media_' + kind, 'users', 'session_version', 'INT NOT NULL DEFAULT 0')
+        for kind in MEDIA_DB_TYPES
+    )
+    missing_columns = []
+    for db_name, tbl, col_name, col_def in dict.fromkeys(required_columns):
+        column_name = f'{db_name}.{tbl}.{col_name}'
+        inspect_column = f"SHOW COLUMNS FROM `{tbl}` WHERE Field = %s"
         try:
-            conn = _connect_mariadb_db(db_name)
-            cur = conn.cursor()
-            cur.execute(f"SHOW COLUMNS FROM `{tbl}` WHERE Field = %s", (col_name,))
-            if not cur.fetchone():
-                cur.execute(f"ALTER TABLE `{tbl}` ADD COLUMN `{col_name}` {col_def}")
-                conn.commit()
-                print(f"  [+] MariaDB 누락 컬럼 자동 보강 완료: `{db_name}`.`{tbl}`.{col_name}")
-            conn.close()
-        except Exception as e:
-            print(f"  [!] MariaDB 컬럼 보강 실패: `{db_name}`.`{tbl}`.{col_name} ({col_def}) -> {e}")
+            with closing(_connect_mariadb_db(db_name)) as conn, conn.cursor() as cur:
+                cur.execute(inspect_column, (col_name,))
+                if cur.fetchone():
+                    continue
+                try:
+                    cur.execute(f"ALTER TABLE `{tbl}` ADD COLUMN `{col_name}` {col_def}")
+                    conn.commit()
+                except Exception:
+                    # Another startup may have added this column between the two statements.
+                    cur.execute(inspect_column, (col_name,))
+                    if not cur.fetchone():
+                        raise
+                else:
+                    print(f"  [+] MariaDB 누락 컬럼 자동 보강 완료: {column_name}")
+        except Exception as error:
+            missing_columns.append(column_name)
+            print(f"  [!] MariaDB 컬럼 보강 실패: {column_name} ({type(error).__name__})")
 
     # 구버전(테이블명이 `tracks`였던 시절)부터 계속 업그레이드해온 DB는 audiobook_tracks.title이
     # 그 시절 정의(NOT NULL, 기본값 없음) 그대로 남아있을 수 있다. 현재 앱은 트랙을 filename으로
@@ -1515,6 +1625,21 @@ def _ensure_mariadb_columns():
             conn.close()
         except Exception as e:
             print(f"  [!] MariaDB 구형 컬럼 제약 보정 실패: `{db_name}`.`{tbl}`.{col_name} -> {e}")
+    return missing_columns
+
+
+def _ensure_sqlite_artwork_indexes(conn):
+    """Optional lookups. A busy existing library can retry them on its next startup."""
+    import sqlite3
+    previous = int(conn.execute('PRAGMA busy_timeout').fetchone()[0])
+    try:
+        conn.execute(f'PRAGMA busy_timeout={min(previous, 2000)}')
+        for field, name in (('cover_image','idx_books_cover_ref'), ('banner_image','idx_books_banner_ref')):
+            conn.execute(f'CREATE INDEX IF NOT EXISTS {name} ON books({field})')
+    except sqlite3.OperationalError as error:
+        print(f'[DB] Scanner artwork index deferred: {error}')
+    finally:
+        conn.execute(f'PRAGMA busy_timeout={previous}')
 
 
 def _ensure_mariadb_indexes():
@@ -1537,16 +1662,15 @@ def _ensure_mariadb_indexes():
         ('media_general', 'books', 'idx_books_library_id', 'CREATE INDEX idx_books_library_id ON books (library_id)'),
         ('media_general', 'books', 'idx_books_title', 'CREATE INDEX idx_books_title ON books (title(255))'),
         ('media_general', 'books', 'idx_books_isbn', 'CREATE INDEX idx_books_isbn ON books (isbn)'),
-        ('media_general', 'books', 'idx_books_library_created', 'CREATE INDEX idx_books_library_created ON books (library_id, created_at)'),
         ('media_adult', 'books', 'idx_books_series_name', 'CREATE INDEX idx_books_series_name ON books (series_name(255))'),
         ('media_adult', 'books', 'idx_books_series_alias', 'CREATE INDEX idx_books_series_alias ON books (series_alias(255))'),
         ('media_adult', 'books', 'idx_books_library_id', 'CREATE INDEX idx_books_library_id ON books (library_id)'),
         ('media_adult', 'books', 'idx_books_title', 'CREATE INDEX idx_books_title ON books (title(255))'),
         ('media_adult', 'books', 'idx_books_isbn', 'CREATE INDEX idx_books_isbn ON books (isbn)'),
-        ('media_adult', 'books', 'idx_books_library_created', 'CREATE INDEX idx_books_library_created ON books (library_id, created_at)'),
     ]
 
     for db_name, tbl, idx_name, idx_sql in required_indexes:
+        conn = None
         try:
             conn = _connect_mariadb_db(db_name)
             cur = conn.cursor()
@@ -1555,48 +1679,117 @@ def _ensure_mariadb_indexes():
                 cur.execute(idx_sql)
                 conn.commit()
                 print(f"  [+] MariaDB 고속 성능 인덱스 생성 완료: `{db_name}`.`{tbl}`.{idx_name}")
-            conn.close()
         except Exception as e:
             print(f"  [!] MariaDB 인덱스 생성 실패: `{db_name}`.`{tbl}`.{idx_name} -> {e}")
+        finally:
+            if conn is not None:
+                conn.close()
+
+    for namespace in ('media_general', 'media_adult'):
+        for field, name in (('cover_image', 'idx_books_cover_ref'), ('banner_image', 'idx_books_banner_ref')):
+            conn = None
+            try:
+                conn = _connect_mariadb_db(namespace)
+                # IF NOT EXISTS avoids an unbounded preliminary SHOW INDEX under a metadata lock.
+                conn.cursor().execute(
+                    f'CREATE INDEX IF NOT EXISTS {name} ON books ({field}(128)) WAIT 2 ALGORITHM=INPLACE LOCK=NONE'
+                )
+                conn.commit()
+            except Exception as error:
+                print(f'[DB] Scanner artwork index deferred: {namespace}.{name}: {error}')
+            finally:
+                if conn is not None:
+                    conn.close()
 
 
-def run_full_migration():
+def run_full_migration(*, require_all_databases=False):
     """4개 미디어 세션(general/adult/audiobook/video)의 스키마를 최신 상태로 동기화한다.
 
     database.py의 init_databases()와 tools/db_schema_updater.py 양쪽에서 호출되는
     단일 진입점이다 - 예전엔 두 곳이 각자 다른(그리고 실제로 서로 갈라진 적이 있는)
     마이그레이션 로직을 갖고 있었다. 지금은 이 함수 하나가 유일한 "부족한 스키마
     생성/백필" 로직이라, 앞으로 스키마를 바꿀 땐 이 파일(과 _SCHEMA_SQL/_INDEXES_SQL)만
-    고치면 두 진입점 모두에 자동으로 반영된다."""
+    고치면 두 진입점 모두에 자동으로 반영된다.
+
+    명시적 CLI 동기화에서는 연결·기본 초기화가 실패한 보관함을 나머지 단계 처리 후
+    보고한다. 보관함 갱신 중 예외가 발생해도 나머지 보관함을 확인한다.
+    초기 설정·즐겨찾기 이관 실패도 보고한다. 웹 기동은 사용 가능한 보관함을 계속 연다.
+    """
     import database
 
     startup_db_sanity_check()
 
-    for db_type in ['general', 'adult', 'audiobook', 'video']:
+    skipped = []
+    failed_db_steps = {}
+    failed_settings_or_favorites = []
+    failed_seed_steps = []
+    video_backfill_ok = True
+    for db_type in MEDIA_DB_TYPES:
         conn, cursor = _connect_and_init_schema(db_type, _SCHEMA_SQL)
         if conn is None:
+            skipped.append(db_type)
             continue
 
         try:
+            stage = 'scan delivery'
+            if db_type in ('general', 'adult'):
+                from services.scan_delivery import install
+                install(conn)
+            stage = 'schema and indexes'
             _migrate_schema_and_dedupe_progress(conn, cursor, db_type, _SCHEMA_SQL)
             _create_indexes_and_cleanup_fts(conn, cursor, _INDEXES_SQL)
-            _seed_settings_and_admin(conn, cursor, db_type)
-            _seed_category_permissions(conn, cursor)
-            _seed_library_kinds(conn, cursor, db_type)
+            if db_type in ('general', 'adult') and not database.is_mariadb_mode():
+                _ensure_sqlite_artwork_indexes(conn)
+            stage = 'initial settings'
+            if not _seed_settings_and_admin(conn, cursor, db_type):
+                failed_settings_or_favorites.append(db_type)
+            if not _seed_category_permissions(conn, cursor):
+                failed_seed_steps.append(f"{db_type}: permissions")
+            if not _seed_library_kinds(conn, cursor, db_type):
+                failed_seed_steps.append(f"{db_type}: library kinds")
+            stage = 'legacy data and summaries'
             _backfill_audiobook_last_listened_at(conn, cursor, db_type)
             _backfill_library_group_default_color(conn, cursor)
             if db_type == 'video' and not database.is_mariadb_mode():
-                _backfill_html_entities_video_titles_sqlite(conn)
+                video_backfill_ok = _backfill_html_entities_video_titles(conn)
             _rebuild_series_summary_if_needed(conn, db_type)
-
+        except Exception as error:
+            failed_db_steps[db_type] = stage
+            with suppress(Exception):
+                conn.rollback()
+            print(f"[DB-Migration] {db_type}: {stage} failed ({type(error).__name__})")
         finally:
-            conn.close()
+            try:
+                conn.close()
+            except Exception as error:
+                failed_db_steps.setdefault(db_type, 'connection close')
+                print(f"[DB-Migration] {db_type}: connection close failed ({type(error).__name__})")
 
+    missing_mariadb_columns = []
     if database.is_mariadb_mode():
         # MariaDB는 executescript 기반 범용 diff(_migrate_schema_and_dedupe_progress/
         # _create_indexes_and_cleanup_fts)가 다이얼렉트 차이로 신뢰할 수 없는 컬럼/인덱스가
         # 있어, 수작업으로 검증된 목록을 안전망으로 추가 실행한다.
-        _ensure_mariadb_columns()
+        missing_mariadb_columns = _ensure_mariadb_columns()
         _ensure_mariadb_indexes()
-        _backfill_html_entities_video_titles_mariadb()
+        video_backfill_ok = _backfill_html_entities_video_titles_mariadb()
         _fix_mariadb_column_collations()
+
+    if require_all_databases:
+        failures = []
+        if skipped:
+            failures.append(f"보관함 DB 초기화를 완료하지 못했습니다: {', '.join(skipped)}")
+        if failed_db_steps:
+            scopes = ', '.join(f'{kind} ({stage})' for kind, stage in failed_db_steps.items())
+            failures.append(f'보관함 DB 갱신을 완료하지 못했습니다: {scopes}')
+        if failed_settings_or_favorites:
+            scopes = ', '.join(failed_settings_or_favorites)
+            failures.append(f"보관함 DB 초기 설정 및 즐겨찾기 이관을 완료하지 못했습니다: {scopes}")
+        if failed_seed_steps:
+            failures.append('보관함 초기 권한 및 종류 시딩을 완료하지 못했습니다: ' + ', '.join(failed_seed_steps))
+        if video_backfill_ok is False:
+            failures.append('영상 제목 및 설명 이관을 완료하지 못했습니다')
+        if missing_mariadb_columns:
+            failures.append('MariaDB 필수 컬럼 보강을 완료하지 못했습니다: ' + ', '.join(missing_mariadb_columns))
+        if failures:
+            raise RuntimeError('\n'.join(failures))

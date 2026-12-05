@@ -12,6 +12,18 @@ MAX_LIBRARY_PATH_TEXT_LENGTH = 8192
 _AUDIO_EXTENSIONS = ('.mp3', '.m4b', '.m4a', '.flac', '.aac', '.wav', '.ogg', '.opus', '.wma')
 _BOOKISH_EXTENSIONS = ('.zip', '.cbz', '.rar', '.cbr', '.epub', '.pdf', '.txt')
 
+def parse_media_id(value):
+    """Return a positive identifier representable by either catalog engine."""
+    text = str(value).strip()
+    if not text.isdecimal():
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        return None
+    return value if 0 < value <= 2**63 - 1 else None
+
+
 def validate_library_paths(physical_path, is_remote=0):
     """
     물리 경로 또는 원격 링크 검증 (여러 개 지원, 로컬 경로와 구글 드라이브 공유 링크가
@@ -20,18 +32,18 @@ def validate_library_paths(physical_path, is_remote=0):
     """
     raw_text = str(physical_path or '').replace('\r', '')
     if len(raw_text) > MAX_LIBRARY_PATH_TEXT_LENGTH:
-        return None, f'경로 입력 길이가 너무 깁니다. 최대 {MAX_LIBRARY_PATH_TEXT_LENGTH}자까지 허용됩니다.'
+        return None, _t('api.library_path.too_long', limit=MAX_LIBRARY_PATH_TEXT_LENGTH)
 
     target_paths = [p.strip() for p in raw_text.split('\n') if p.strip()]
     if not target_paths:
         return None, _t('api.err_physical_path_required')
 
     if len(target_paths) > MAX_LIBRARY_PATHS:
-        return None, f'경로는 최대 {MAX_LIBRARY_PATHS}개까지 입력할 수 있습니다.'
+        return None, _t('api.library_path.too_many', limit=MAX_LIBRARY_PATHS)
 
     too_long_paths = [p for p in target_paths if len(p) > MAX_LIBRARY_PATH_LINE_LENGTH]
     if too_long_paths:
-        return None, f'각 경로는 최대 {MAX_LIBRARY_PATH_LINE_LENGTH}자까지 허용됩니다.'
+        return None, _t('api.library_path.line_too_long', limit=MAX_LIBRARY_PATH_LINE_LENGTH)
 
     if is_remote:
         return target_paths, None
@@ -154,32 +166,14 @@ def detect_library_media_mismatch(db_type, target_paths, is_remote=0):
         if is_remote_path(path):
             continue
         if normalized_db_type != 'audiobook' and _looks_like_audiobook_root(path):
-            return {
-                'kind': 'audiobook_in_book_category',
-                'message': (
-                    '선택한 경로는 오디오북 전용 폴더로 보입니다.\n'
-                    '일반/성인 도서 카테고리에는 등록할 수 없습니다.'
-                ),
-                'confirm_message': (
-                    '선택한 경로는 오디오북 전용 폴더로 보입니다.\n\n'
-                    '그래도 일반/성인 도서 카테고리로 저장하시겠습니까?\n'
-                    '잘못 저장하면 스캔 결과가 의도와 다르게 등록될 수 있습니다.'
-                ),
-            }
+            kind = 'audiobook_in_book_category'
+        elif normalized_db_type == 'audiobook' and _looks_like_book_root(path):
+            kind = 'book_in_audiobook_category'
+        else:
+            continue
 
-        if normalized_db_type == 'audiobook' and _looks_like_book_root(path):
-            return {
-                'kind': 'book_in_audiobook_category',
-                'message': (
-                    '선택한 경로는 일반/성인 도서 전용 폴더로 보입니다.\n'
-                    '오디오북 카테고리에는 등록할 수 없습니다.'
-                ),
-                'confirm_message': (
-                    '선택한 경로는 일반/성인 도서 전용 폴더로 보입니다.\n\n'
-                    '그래도 오디오북 카테고리로 저장하시겠습니까?\n'
-                    '잘못 저장하면 스캔 결과가 의도와 다르게 등록될 수 있습니다.'
-                ),
-            }
+        key = f'api.library_path.{kind}'
+        return {'kind': kind, 'message': _t(f'{key}.message'), 'confirm_message': _t(f'{key}.confirm')}
 
     return None
 

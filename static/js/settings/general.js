@@ -9,17 +9,24 @@ import * as api from '../api.js';
 import { syncCoreDetailOptions, shouldSaveCoreDetailOption } from './core_detail_options.js';
 import { changeDashboardTheme, populateCustomThemeOptions, rescanCustomThemesUi, toggleDashboardInsightsSetting } from './theme_settings.js';
 import { startCoverStorageMigration } from './cover_storage_settings.js';
-import { getTempShortcut, setTempShortcut, initShortcutRecorderEvents } from './shortcut_recorder.js';
+import { loadSection, saveSection, rememberSavedValue, restoreFocus } from './general_sections.js';
+import { createErrorReference, errorReference, stripErrorReference } from '../app_state.js';
+import { beginPersonalSave } from './my_settings_feedback.js';
+import './shortcut_recorder.js';
 import { runVaapiCheck, triggerLazyScanNow } from './system_actions.js';
-import { loadHomeDashboardLayout } from '../dashboard.js?v=20260926-home-layout-type-cache-v1';
-import { initClientDiagDelegation, loadClientDiagState } from './client_diag_settings.js';
+import { loadHomeDashboardLayout } from '../dashboard.js';
+
+// 메타데이터 기능 사용 여부나 상세 화면 선택이 바뀌면 화면이 쓰는 시스템 설정을 다시 읽는다.
+window.addEventListener('bookoasis:metadata-settings-saved', event => {
+  if (event.detail?.runtime) loadInitialSystemSettings();
+});
 
 function initGeneralDelegation() {
   if (window.__generalDelegationBound) return;
 
   document.addEventListener('submit', (event) => {
     const form = event && event.target;
-    if (!form || form.id !== 'settings-general-form') return;
+    if (!form?.matches('form[data-general-section]')) return;
     submitGeneralSettings(event);
   }, true);
 
@@ -44,7 +51,26 @@ function initGeneralDelegation() {
       : null;
     if (!target) return;
     event.preventDefault();
-    runVaapiCheck();
+    const form = target.closest('form[data-general-section]');
+    const controls = form?.querySelector('fieldset');
+    if (!isAdminUser() || !controls || controls.disabled) return;
+    const focused = document.activeElement;
+    controls.disabled = true;
+    form.setAttribute('aria-busy', 'true');
+    ++generalLoadVersion;
+    runVaapiCheck().then(value => {
+      const field = form.elements.namedItem('FFMPEG_VAAPI_DEVICE');
+      if (field && value !== undefined) {
+        field.value = value;
+        field.removeAttribute('aria-invalid');
+        rememberSavedValue(field, value);
+      }
+    }).finally(() => {
+      ++generalLoadVersion;
+      form.removeAttribute('aria-busy');
+      controls.disabled = false;
+      restoreFocus(form, focused);
+    });
   }, true);
 
   document.addEventListener('click', (event) => {
@@ -68,19 +94,12 @@ function initGeneralDelegation() {
   document.addEventListener('change', (event) => {
     const target = event && event.target;
     if (!target) return;
-    if (target.matches && target.matches('[data-role="my-dashboard-theme"]')) {
-      changeDashboardTheme(target.value);
-      // 서버에도 개인화 설정으로 저장 (다른 기기/재로그인 시에도 유지되도록) - 실패해도 UI는 이미 반영됨
-      api.updateUserSetting('DASHBOARD_THEME', target.value).catch((e) => {
-        console.error('[Settings] 대시보드 테마 서버 저장 실패:', e);
-      });
+    if (target.id === 'my-setting-card-width') {
+      void savePersonalCardWidth(target);
       return;
     }
-    if (target.matches && target.matches('[data-role="my-dashboard-insights"]')) {
-      toggleDashboardInsightsSetting(target.checked);
-      api.updateUserSetting('SHOW_DASHBOARD_INSIGHTS', target.checked ? '1' : '0').catch((e) => {
-        console.error('[Settings] 대시보드 통계 위젯 표시 서버 저장 실패:', e);
-      });
+    if (target.matches?.('[data-role="my-dashboard-theme"], [data-role="my-dashboard-insights"]')) {
+      void savePersonalFields(target.form, target.name);
       return;
     }
     if (target.matches && target.matches('[data-role="my-reverse-hw-nav-keys"]')) {
@@ -98,6 +117,12 @@ function initGeneralDelegation() {
     }
   }, true);
 
+  document.addEventListener('click', event => {
+    if (event.target.closest('[data-role="reload-general"]')) loadGeneralSettings();
+    if (event.target.closest('[data-role="reload-personal"]')) loadMySettings();
+    const importButton = event.target.closest('#my-import-previous-appearance');
+    if (importButton) void importPreviousAppearance(importButton.form);
+  });
   window.__generalDelegationBound = true;
 }
 
@@ -105,45 +130,11 @@ function isAdminUser() {
   return !!(window.currentUser && window.currentUser.role === 'admin');
 }
 
-function applyNonAdminGeneralSettingsMode() {
-  // 테마/대시보드 표시/뷰어 글꼴 등 개인화 가능한 항목은 모두 "내 설정" 탭으로 이전됐으므로,
-  // 이 탭(일반 설정)은 이제 전부 관리자 전용이다 - 예외 없이 전체 비활성화한다.
-  const form = document.getElementById('settings-general-form');
-  if (!form) return;
-
-  const controls = form.querySelectorAll('input, select, textarea, button');
-  controls.forEach((el) => {
-    if (!el) return;
-    el.disabled = true;
-    if (el.type === 'submit') {
-      el.title = '관리자 권한에서만 저장 가능합니다.';
-    } else if (!el.title) {
-      el.title = '관리자 권한에서만 변경 가능합니다.';
-    }
-  });
-}
-
 // 설정값을 CSS 변수 및 메모리 상태에 적용하는 헬퍼 함수
 export function applySettingsToUI(settings) {
   syncCoreDetailOptions();
-  const savedTheme = localStorage.getItem('app_dashboard_theme') || 'purple';
-  changeDashboardTheme(savedTheme);
-  const themeSelect = document.getElementById('my-setting-dashboard-theme');
-  if (themeSelect) {
-    themeSelect.value = savedTheme;
-  }
-  populateCustomThemeOptions();
-
-  const isShowInsights = (localStorage.getItem('show_dashboard_insights') !== '0');
-  const insightsChk = document.getElementById('my-setting-show-dashboard-insights');
-  if (insightsChk) {
-    insightsChk.checked = isShowInsights;
-  }
-  toggleDashboardInsightsSetting(isShowInsights);
-  if (settings.BOOK_THUMBNAIL_WIDTH) {
-    const width = parseInt(settings.BOOK_THUMBNAIL_WIDTH, 10) || 160;
-    document.documentElement.style.setProperty('--book-card-width', `${width}px`);
-  }
+  if (settings.DASHBOARD_THEME !== undefined) changeDashboardTheme(settings.DASHBOARD_THEME);
+  if (settings.SHOW_DASHBOARD_INSIGHTS !== undefined) toggleDashboardInsightsSetting(settings.SHOW_DASHBOARD_INSIGHTS !== '0');
   if (settings.PAGE_LIMIT) {
     state.LIMIT = parseInt(settings.PAGE_LIMIT, 10) || 60;
   }
@@ -204,486 +195,328 @@ export function applySettingsToUI(settings) {
   }
 }
 
+// Only effective, account-scoped responses may change the rendered card width.
+let widthRevision = 0;
+
+function applyCardWidth(value) {
+  const width = parseInt(value, 10) || 160;
+  document.documentElement.style.setProperty('--book-card-width', `${width}px`);
+}
+
+async function savePersonalCardWidth(select) {
+  const value = select.value;
+  const status = document.getElementById('my-card-width-status');
+  // 저장하는 동안 잠그면 키보드로 고르던 초점이 body로 빠진다. 끝났을 때 그대로 빠져 있으면 선택 상자로 돌려준다.
+  const hadFocus = document.activeElement === select;
+  select.disabled = true;
+  select.dataset.saving = '1';
+  ++widthRevision;
+  try {
+    const result = await api.updateUserSetting('BOOK_THUMBNAIL_WIDTH', value);
+    if (!result.success) throw result;
+    select.dataset.saved = value;
+    applyCardWidth(result.width);
+    document.getElementById('my-card-width-default').textContent = result.default_width;
+    delete status.dataset.state;
+    status.textContent = i18n.t('settings.card_width_saved');
+  } catch (failure) {
+    select.value = select.dataset.saved;
+    // 실패 응답 본문이나 연결 오류(ApiRequestError)에 문의 번호가 있으면 안내 아래에 한 줄로 둔다.
+    status.dataset.state = 'error';
+    status.replaceChildren(i18n.t('settings.card_width_failed'),
+      ...[createErrorReference(errorReference(failure))].filter(Boolean));
+  } finally {
+    ++widthRevision;
+    delete select.dataset.saving;
+    select.disabled = false;
+    const now = document.activeElement;
+    if (hadFocus && select.isConnected && (!now || now === document.body || now === document.documentElement)) {
+      select.focus({ preventScroll: true });
+    }
+  }
+}
+
 // 최초 로드 시 설정 일괄 호출 적용
 // 관리자 전용 API(/api/media/settings)가 아니라, 모든 로그인 사용자가 접근 가능한
 // 공개 UI 설정 API를 사용한다. 예전에는 관리자 전용 API를 썼는데, 일반 사용자는
 // 403으로 실패해서 applySettingsToUI가 아예 호출되지 않아 관리자가 저장한 값과
 // 무관하게 항상 JS 기본값으로만 동작하는 버그가 있었다.
+let publicLoadVersion = 0;
+let uiRevision = 0;
+const appliedRevision = new Map();
+
+function applyEffectiveSettings(settings, requestedAt, personal = false) {
+  // An accepted account read or write supersedes pending public reads of those
+  // same keys. Other values from the public response still apply.
+  const revision = personal ? ++uiRevision : requestedAt;
+  const accepted = {};
+  for (const [key, value] of Object.entries(settings)) {
+    if ((appliedRevision.get(key) ?? 0) > requestedAt) continue;
+    appliedRevision.set(key, revision);
+    accepted[key] = value;
+  }
+  Object.assign(state.systemSettings, accepted);
+  applySettingsToUI(accepted);
+}
+
 export async function loadInitialSystemSettings() {
+  const load = ++publicLoadVersion;
+  const requestedAt = ++uiRevision;
+  const revision = widthRevision;
   try {
     const res = await api.fetchPublicUiSettings();
+    if (load !== publicLoadVersion) return;
     if (res.success && res.settings) {
       state.activeDetailViewProviders = res.active_detail_view_providers || {};
-      applySettingsToUI(res.settings);
+      if (revision === widthRevision) applyCardWidth(res.settings.BOOK_THUMBNAIL_WIDTH);
+      applyEffectiveSettings({ DASHBOARD_THEME: 'purple', SHOW_DASHBOARD_INSIGHTS: '1', ...res.settings }, requestedAt);
     }
   } catch (e) {
     console.error('[Settings] 최초 시스템 설정 로딩 실패:', e);
   }
 
-  // 기존 localStorage 설정을 서버에 옮기는 작업은 홈 화면 초기화를 막지 않는다.
-  void migrateLocalOnlyUserSettingsOnce();
 }
 
-// DASHBOARD_THEME / SHOW_DASHBOARD_INSIGHTS는 예전엔 localStorage에만 저장됐다.
-// 서버 개인화 설정(user_settings)이 도입된 뒤, 아직 서버에 오버라이드가 없는 사용자에 한해
-// 기존 localStorage 값을 1회성으로 서버에 시딩한다. 페이지 로드당 한 번만 실행한다.
-let __localSettingsMigrationDone = false;
-async function migrateLocalOnlyUserSettingsOnce() {
-  if (__localSettingsMigrationDone) return;
-  __localSettingsMigrationDone = true;
+// Previous releases saved browser preferences without an account ID.
+let personalOverrides;
+const previousAppearanceKeys = {
+  DASHBOARD_THEME: 'app_dashboard_theme',
+  SHOW_DASHBOARD_INSIGHTS: 'show_dashboard_insights'
+};
 
+function previousAppearance() {
+  if (!personalOverrides || !window.currentUser?.id) return [];
+  return Object.entries(previousAppearanceKeys).flatMap(([key, storageKey]) => {
+    if (key in personalOverrides) return [];
+    const value = localStorage.getItem(storageKey);
+    const changed = key === 'DASHBOARD_THEME' ? value && value !== 'purple' : value === '0';
+    return changed ? [{ key, storageKey, value }] : [];
+  });
+}
+
+function showPreviousAppearance() {
+  const row = document.getElementById('my-previous-appearance');
+  if (row) row.hidden = previousAppearance().length === 0;
+}
+
+async function importPreviousAppearance(form) {
+  const fieldset = form.querySelector('fieldset');
+  const owner = String(window.currentUser?.id || '');
+  if (!owner || fieldset.disabled) return;
+  const candidates = previousAppearance();
+  if (!candidates.length) return;
+  ++personalLoadVersion;
+  form.setAttribute('aria-busy', 'true');
+  fieldset.disabled = true;
+  const status = document.getElementById('my-appearance-import-status');
+  status.hidden = false;
+  status.textContent = i18n.t('settings.advanced_saving');
   try {
-    const res = await api.fetchUserSettings();
-    if (!res || !res.success) return;
-    const overrides = res.overrides || {};
-
-    const localTheme = localStorage.getItem('app_dashboard_theme');
-    if (!('DASHBOARD_THEME' in overrides) && localTheme) {
-      api.updateUserSetting('DASHBOARD_THEME', localTheme).catch((e) => {
-        console.error('[Settings] DASHBOARD_THEME 마이그레이션 실패:', e);
-      });
+    for (const { key, storageKey, value } of candidates) {
+      const response = await api.updateUserSetting(key, value, { migrateFor: owner });
+      if (!response?.success) throw new Error(response?.error || i18n.t('settings.general_server_error'));
+      if (response.value === value && localStorage.getItem(storageKey) === value) {
+        localStorage.removeItem(storageKey);
+      }
     }
-
-    const localInsights = localStorage.getItem('show_dashboard_insights');
-    if (!('SHOW_DASHBOARD_INSIGHTS' in overrides) && localInsights !== null) {
-      api.updateUserSetting('SHOW_DASHBOARD_INSIGHTS', localInsights).catch((e) => {
-        console.error('[Settings] SHOW_DASHBOARD_INSIGHTS 마이그레이션 실패:', e);
-      });
-    }
-  } catch (e) {
-    console.error('[Settings] 로컬 설정 서버 마이그레이션 실패:', e);
+    status.textContent = i18n.t('settings.advanced_saved');
+  } catch (error) {
+    status.textContent = i18n.t('settings.general_save_fail', { error: error.message });
+  } finally {
+    form.removeAttribute('aria-busy');
+    fieldset.disabled = false;
+    await loadMySettings();
   }
 }
 
-// 일반 환경설정 로드
+// Keep in-flight responses from an earlier load from replacing a later save.
+let generalLoadVersion = 0;
+
 export async function loadGeneralSettings() {
   initGeneralDelegation();
-  if (!isAdminUser()) {
-    // 일반 사용자는 로컬 UI 설정(테마/대시보드 위젯 표시)만 사용한다.
-    applySettingsToUI({});
-    applyNonAdminGeneralSettingsMode();
-    return;
-  }
-
-  initClientDiagDelegation();
-  loadClientDiagState();
-
+  const panel = document.getElementById('settings-general-form');
+  if (!panel || !isAdminUser()) return;
+  const version = ++generalLoadVersion;
+  const error = document.getElementById('general-settings-load-error');
   try {
     const data = await api.fetchSystemSettings();
-    if (data.success && data.settings) {
-      const s = data.settings;
-
-      // 썸네일 크기
-      const thumbEl = document.getElementById('setting-thumbnail-width');
-      const thumbValEl = document.getElementById('setting-thumbnail-width-val');
-      if (thumbEl) {
-        thumbEl.value = s.BOOK_THUMBNAIL_WIDTH || '160';
-        if (thumbValEl) thumbValEl.innerText = thumbEl.value;
-      }
-
-      // 페이지 로드 제한
-      const limitEl = document.getElementById('setting-page-limit');
-      if (limitEl) limitEl.value = s.PAGE_LIMIT || '60';
-
-      const dbPoolSizeEl = document.getElementById('setting-db-pool-size');
-      if (dbPoolSizeEl) dbPoolSizeEl.value = s.DB_POOL_SIZE || '10';
-
-      const scannerLogEl = document.getElementById('setting-scanner-write-log');
-      if (scannerLogEl) scannerLogEl.value = s.SCANNER_WRITE_LOG || '1';
-
-      const lazyCronEl = document.getElementById('setting-lazy-scan-cron');
-      if (lazyCronEl) lazyCronEl.value = s.LAZY_SCAN_CRON || '0 3 * * *';
-
-      const lazyMaxFileSizeEl = document.getElementById('setting-lazy-scan-max-file-size');
-      if (lazyMaxFileSizeEl) lazyMaxFileSizeEl.value = s.LAZY_SCAN_MAX_FILE_SIZE_MB !== undefined ? s.LAZY_SCAN_MAX_FILE_SIZE_MB : '300';
-
-      const lazyMaxBatchSizeEl = document.getElementById('setting-lazy-scan-max-batch-size');
-      if (lazyMaxBatchSizeEl) lazyMaxBatchSizeEl.value = s.LAZY_SCAN_MAX_BATCH_SIZE_MB !== undefined ? s.LAZY_SCAN_MAX_BATCH_SIZE_MB : '1024';
-
-      const lazyVideoMaxEpisodesEl = document.getElementById('setting-lazy-scan-video-max-episodes');
-      if (lazyVideoMaxEpisodesEl) lazyVideoMaxEpisodesEl.value = s.LAZY_SCAN_VIDEO_MAX_EPISODES_PER_RUN !== undefined ? s.LAZY_SCAN_VIDEO_MAX_EPISODES_PER_RUN : '300';
-
-      const lazyVideoProbeWorkersEl = document.getElementById('setting-lazy-scan-video-probe-workers');
-      if (lazyVideoProbeWorkersEl) lazyVideoProbeWorkersEl.value = s.LAZY_SCAN_VIDEO_PROBE_WORKERS !== undefined ? s.LAZY_SCAN_VIDEO_PROBE_WORKERS : '4';
-
-      const scanIgnorePatternsEl = document.getElementById('setting-scan-ignore-patterns');
-      if (scanIgnorePatternsEl) scanIgnorePatternsEl.value = s.SCAN_IGNORE_PATTERNS !== undefined ? s.SCAN_IGNORE_PATTERNS : "@eaDir/\n#recycle/\n*.tmp\n*.sample.cbz\n.DS_Store\nThumbs.db\ndesktop.ini";
-
-      const adultGenreTagKeywordsEl = document.getElementById('setting-adult-genre-tag-keywords');
-      if (adultGenreTagKeywordsEl) adultGenreTagKeywordsEl.value = s.ADULT_GENRE_TAG_KEYWORDS || '';
-
-      const coverStorageRootEl = document.getElementById('setting-cover-storage-root');
-      if (coverStorageRootEl) coverStorageRootEl.value = s.COVER_STORAGE_ROOT || '';
-
-      const timezoneEl = document.getElementById('setting-timezone');
-      if (timezoneEl) timezoneEl.value = s.TIMEZONE || 'UTC';
-
-      const recentBooksEl = document.getElementById('setting-recent-books-limit');
-      if (recentBooksEl) recentBooksEl.value = s.RECENT_BOOKS_LIMIT || '30';
-
-      const rcloneRcUrlEl = document.getElementById('setting-rclone-rc-url');
-      if (rcloneRcUrlEl) rcloneRcUrlEl.value = s.RCLONE_RC_URL || 'http://localhost:5572';
-
-      const sysMemEl = document.getElementById('setting-system-mem-limit');
-      if (sysMemEl) sysMemEl.value = s.SYSTEM_MEM_LIMIT || '1536';
-
-      const procRssEl = document.getElementById('setting-process-rss-limit');
-      if (procRssEl) procRssEl.value = s.PROCESS_RSS_LIMIT || '2048';
-
-      const hddAggressiveWarmupEl = document.getElementById('setting-hdd-aggressive-warmup');
-      if (hddAggressiveWarmupEl) {
-        hddAggressiveWarmupEl.checked = (s.HDD_AGGRESSIVE_WARMUP === '1');
-      }
-
-      const ffmpegTranscodeArgsEl = document.getElementById('setting-ffmpeg-transcode-args');
-      if (ffmpegTranscodeArgsEl) {
-        ffmpegTranscodeArgsEl.value = s.FFMPEG_TRANSCODE_ARGS !== undefined ? s.FFMPEG_TRANSCODE_ARGS : '';
-      }
-
-      const ffmpegVaapiArgsEl = document.getElementById('setting-ffmpeg-vaapi-args');
-      if (ffmpegVaapiArgsEl) {
-        ffmpegVaapiArgsEl.value = s.FFMPEG_VAAPI_ARGS !== undefined ? s.FFMPEG_VAAPI_ARGS : '';
-      }
-
-      const vaapiDevicePathEl = document.getElementById('setting-vaapi-device-path');
-      if (vaapiDevicePathEl) {
-        vaapiDevicePathEl.value = s.FFMPEG_VAAPI_DEVICE || '/dev/dri/renderD128';
-      }
-
-      // 프록시 헤더 인증 (SSO) 설정
-      const proxyAuthEl = document.getElementById('setting-proxy-header-auth');
-      if (proxyAuthEl) proxyAuthEl.value = s.PROXY_HEADER_AUTH || '0';
-
-      // MCP 쓰기 도구 허용
-      const mcpWriteEnabledEl = document.getElementById('setting-mcp-write-enabled');
-      if (mcpWriteEnabledEl) mcpWriteEnabledEl.value = s.MCP_WRITE_ENABLED || '0';
-
-      // 만화 뷰어 로딩 지연 시간 (LocalStorage)
-      const comicDelayEl = document.getElementById('setting-comic-loading-delay');
-      if (comicDelayEl) {
-        const delayStr = localStorage.getItem('comic_loading_delay');
-        comicDelayEl.value = (delayStr !== null) ? parseInt(delayStr, 10) : '700';
-      }
-
-      // 🌟 도서관 검색 단축키 설정 로드
-      const shortcutDisplay = document.getElementById('setting-search-shortcut-display');
-      if (shortcutDisplay) {
-        const savedRaw = localStorage.getItem('settings_search_shortcut');
-        let saved = null;
-        try {
-          saved = savedRaw ? JSON.parse(savedRaw) : null;
-        } catch (e) {
-          saved = null;
-        }
-        if (!saved) {
-          saved = { ctrlKey: false, altKey: true, shiftKey: false, metaKey: false, key: '`', code: 'Backquote', display: 'Alt + `' };
-        }
-        setTempShortcut(saved);
-        shortcutDisplay.value = saved.display;
-      }
-
-      initShortcutRecorderEvents();
-
-      // UI 즉시 갱신
-      applySettingsToUI(s);
-    }
+    if (version !== generalLoadVersion) return;
+    if (!data?.success || !data.settings) throw Object.assign(new Error(data?.error), { data });
+    const settings = {
+      ...data.settings,
+      COMIC_LOADING_DELAY: localStorage.getItem('comic_loading_delay') ?? '700'
+    };
+    panel.querySelectorAll('[data-general-section]').forEach(form => loadSection(form, settings));
+    const width = document.getElementById('setting-thumbnail-width');
+    const widthLabel = document.getElementById('setting-thumbnail-width-val');
+    if (width && widthLabel) widthLabel.textContent = width.value;
+    showGeneralLoadError(error, null);
   } catch (err) {
-    console.error('설정 로드 에러:', err);
+    if (version === generalLoadVersion) showGeneralLoadError(error, err);
+    console.error('[Settings] Could not load general settings', err);
   }
 }
 
-// 일반 환경설정 저장
-export async function submitGeneralSettings(event) {
-  if (event) {
-    event.preventDefault();
-  }
+// 불러오기 실패 상자: 문의 번호가 있으면 한 줄 덧붙인다. 다시 시도가 성공해 상자가 사라질 때
+// 초점이 그 안(다시 시도 버튼)에 있었다면 첫 구역 제목으로 옮겨 <body>로 떨어지지 않게 한다.
+function showGeneralLoadError(box, failure) {
+  const hadFocus = box.contains(document.activeElement);
+  box.querySelector('.app-state__ref')?.remove();
+  const line = failure ? createErrorReference(errorReference(failure)) : null;
+  if (line) box.querySelector('[role="status"]')?.after(line);
+  box.hidden = !failure;
+  if (hadFocus && !failure) document.querySelector('#settings-general-form summary')?.focus();
+}
 
-  if (!isAdminUser()) {
-    applySettingsToUI({});
-    if (typeof window.showToast === 'function') {
-      window.showToast('테마와 대시보드 표시 설정은 즉시 적용되었습니다.', 'info');
-    }
+// 저장 실패 줄: "저장 실패 · 항목 · 사유" 아래에 문의 번호(서버가 준 경우)를 한 번씩 붙인다.
+function showSaveFailures(status, failed) {
+  const references = [];
+  const error = failed.map(({ field, error, cause }) => {
+    const reference = errorReference(cause);
+    if (reference && !references.includes(reference)) references.push(reference);
+    return [field.labels?.[0]?.textContent.trim() || field.name, stripErrorReference(error, reference)].filter(Boolean).join(' · ');
+  }).join('\n');
+  status.replaceChildren(i18n.t('settings.advanced_save_error', { error }),
+    ...references.map(reference => createErrorReference(reference)).filter(Boolean));
+}
+
+async function persistGeneralField(name, value) {
+  if (name === 'COMIC_LOADING_DELAY') {
+    localStorage.setItem('comic_loading_delay', value);
     return;
   }
-
-  const thumbWidth = document.getElementById('setting-thumbnail-width')?.value || '160';
-  const pageLimit = document.getElementById('setting-page-limit')?.value || '60';
-  const dbPoolSize = document.getElementById('setting-db-pool-size')?.value || '5';
-  const scannerLog = document.getElementById('setting-scanner-write-log')?.value || '1';
-  const lazyCron = document.getElementById('setting-lazy-scan-cron')?.value || '0 3 * * *';
-  const lazyMaxFileSize = document.getElementById('setting-lazy-scan-max-file-size')?.value || '300';
-  const lazyMaxBatchSize = document.getElementById('setting-lazy-scan-max-batch-size')?.value || '1024';
-  const lazyVideoMaxEpisodes = document.getElementById('setting-lazy-scan-video-max-episodes')?.value || '300';
-  const lazyVideoProbeWorkers = document.getElementById('setting-lazy-scan-video-probe-workers')?.value || '4';
-  const scanIgnorePatterns = document.getElementById('setting-scan-ignore-patterns')?.value || "@eaDir/\n#recycle/\n*.tmp\n*.sample.cbz\n.DS_Store\nThumbs.db\ndesktop.ini";
-  const adultGenreTagKeywords = document.getElementById('setting-adult-genre-tag-keywords')?.value?.trim() || '';
-  const recentBooks = document.getElementById('setting-recent-books-limit')?.value || '30';
-  const sysMem = document.getElementById('setting-system-mem-limit')?.value || '1536';
-  const procRss = document.getElementById('setting-process-rss-limit')?.value || '2048';
-  const comicDelay = document.getElementById('setting-comic-loading-delay')?.value || '700';
-  const hddAggressiveWarmup = document.getElementById('setting-hdd-aggressive-warmup')?.checked ? '1' : '0';
-  const proxyAuth = document.getElementById('setting-proxy-header-auth')?.value || '0';
-  const mcpWriteEnabled = document.getElementById('setting-mcp-write-enabled')?.value || '0';
-  const rcloneRcUrl = document.getElementById('setting-rclone-rc-url')?.value || 'http://localhost:5572';
-  const coverStorageRoot = document.getElementById('setting-cover-storage-root')?.value?.trim() || '';
-  const timezone = document.getElementById('setting-timezone')?.value || 'UTC';
-  const ffmpegTranscodeArgs = document.getElementById('setting-ffmpeg-transcode-args')?.value || '';
-  const ffmpegVaapiArgs = document.getElementById('setting-ffmpeg-vaapi-args')?.value || '';
-  const ffmpegVaapiDevice = document.getElementById('setting-vaapi-device-path')?.value?.trim() || '/dev/dri/renderD128';
-
-  try {
-    // 🌟 단축키 설정 영구 저장 및 활성화
-    const tempShortcut = getTempShortcut();
-    if (tempShortcut) {
-      localStorage.setItem('settings_search_shortcut', JSON.stringify(tempShortcut));
-      if (typeof window.applySearchShortcutSetting === 'function') {
-        window.applySearchShortcutSetting();
-      }
-    }
-
-    // LocalStorage 만화 지연 시간
-    localStorage.setItem('comic_loading_delay', comicDelay);
-
-    // 모든 설정을 병렬 업데이트
-    const promises = [
-      api.updateSystemSetting('BOOK_THUMBNAIL_WIDTH', thumbWidth),
-      api.updateSystemSetting('PAGE_LIMIT', pageLimit),
-      api.updateSystemSetting('DB_POOL_SIZE', dbPoolSize),
-      api.updateSystemSetting('SCANNER_WRITE_LOG', scannerLog),
-      api.updateSystemSetting('LAZY_SCAN_CRON', lazyCron),
-      api.updateSystemSetting('LAZY_SCAN_MAX_FILE_SIZE_MB', lazyMaxFileSize),
-      api.updateSystemSetting('LAZY_SCAN_MAX_BATCH_SIZE_MB', lazyMaxBatchSize),
-      api.updateSystemSetting('LAZY_SCAN_VIDEO_MAX_EPISODES_PER_RUN', lazyVideoMaxEpisodes),
-      api.updateSystemSetting('LAZY_SCAN_VIDEO_PROBE_WORKERS', lazyVideoProbeWorkers),
-      api.updateSystemSetting('SCAN_IGNORE_PATTERNS', scanIgnorePatterns),
-      api.updateSystemSetting('ADULT_GENRE_TAG_KEYWORDS', adultGenreTagKeywords),
-      api.updateSystemSetting('COVER_STORAGE_ROOT', coverStorageRoot),
-      api.updateSystemSetting('TIMEZONE', timezone),
-      api.updateSystemSetting('RECENT_BOOKS_LIMIT', recentBooks),
-      api.updateSystemSetting('SYSTEM_MEM_LIMIT', sysMem),
-      api.updateSystemSetting('PROCESS_RSS_LIMIT', procRss),
-      api.updateSystemSetting('HDD_AGGRESSIVE_WARMUP', hddAggressiveWarmup),
-      api.updateSystemSetting('PROXY_HEADER_AUTH', proxyAuth),
-      api.updateSystemSetting('MCP_WRITE_ENABLED', mcpWriteEnabled),
-      api.updateSystemSetting('RCLONE_RC_URL', rcloneRcUrl),
-      api.updateSystemSetting('FFMPEG_TRANSCODE_ARGS', ffmpegTranscodeArgs),
-      api.updateSystemSetting('FFMPEG_VAAPI_ARGS', ffmpegVaapiArgs),
-      api.updateSystemSetting('FFMPEG_VAAPI_DEVICE', ffmpegVaapiDevice)
-    ];
-
-    const results = await Promise.all(promises);
-    const failed = results.find(r => !r.success);
-
-    if (!failed) {
-      // 로컬 스토리지에 만화 뷰어 로딩 지연 시간 저장
-      localStorage.setItem('comic_loading_delay', comicDelay);
-
-      if (typeof window.showToast === 'function') {
-        window.showToast(i18n.t('settings.general_save_success'), 'success');
-      } else {
-        alert(i18n.t('settings.general_save_done'));
-      }
-
-      // UI 실시간 갱신 적용
-      applySettingsToUI({
-        BOOK_THUMBNAIL_WIDTH: thumbWidth,
-        PAGE_LIMIT: pageLimit,
-        HDD_AGGRESSIVE_WARMUP: hddAggressiveWarmup
-      });
-      loadGeneralSettings();
-      if (typeof window.loadLibraries === 'function') {
-        window.loadLibraries();
-      }
-    } else {
-      alert(i18n.t('settings.general_save_fail', {error: failed.error}));
-    }
-  } catch (err) {
-    console.error('설정 저장 에러:', err);
-    alert(i18n.t('settings.general_server_error'));
+  const response = await api.updateSystemSetting(name, value);
+  if (!response?.success) {
+    throw Object.assign(new Error(response?.error || i18n.t('settings.general_server_error')), { data: response });
   }
 }
 
-// 내 설정(사용자별 개인화) 탭 로드
+export async function submitGeneralSettings(event) {
+  event?.preventDefault();
+  if (!isAdminUser()) return;
+  const form = event?.target?.closest('form[data-general-section]')
+    || document.activeElement?.closest('form[data-general-section]');
+  if (!form || form.querySelector('fieldset').disabled) return;
+  const status = form.querySelector('[role="status"]');
+  if (!status) return;
+  ++generalLoadVersion;
+  status.textContent = i18n.t('settings.advanced_saving');
+  const result = await saveSection(form, persistGeneralField);
+  if (!result) {
+    status.textContent = '';
+    return;
+  }
+  ++generalLoadVersion;
+  const { saved, failed } = result;
+  if (failed.length) {
+    showSaveFailures(status, failed);
+  } else {
+    status.textContent = i18n.t(saved.length ? 'settings.advanced_saved' : 'settings.advanced_no_changes');
+  }
+  if (saved.some(name => ['BOOK_THUMBNAIL_WIDTH', 'PAGE_LIMIT', 'HDD_AGGRESSIVE_WARMUP', 'RECENT_BOOKS_LIMIT'].includes(name))) {
+    await loadInitialSystemSettings();
+    window.loadLibraries?.();
+  }
+}
+
+let personalLoadVersion = 0;
+
 export async function loadMySettings() {
-  // 테마/대시보드 위젯 표시 등 이 탭의 change 이벤트 위임은 initGeneralDelegation()이 담당하는데,
-  // 원래 "일반 설정"(관리자 전용) 탭을 먼저 열어야만 바인딩됐다. 이 탭을 먼저 여는 사용자
-  // (관리자 전용 탭에 접근 불가능한 일반 사용자 포함)는 테마를 선택해도 아무 반응이 없었음 -
-  // 여기서도 호출해 두 진입점 중 어느 쪽이 먼저 열려도 바인딩되도록 한다(멱등, 최초 1회만 실행).
   initGeneralDelegation();
+  const form = document.getElementById('settings-my-form');
+  if (!form) return;
+  const load = ++personalLoadVersion;
+  const revision = widthRevision;
+  const error = document.getElementById('my-settings-load-error');
   try {
     await loadInitialSystemSettings();
-    const res = await api.fetchUserSettings();
-    if (!res.success || !res.settings) return;
-    const s = res.settings;
+    await populateCustomThemeOptions();
+    const requestedAt = ++uiRevision;
+    const res = await api.fetchUserSettings({ fresh: true });
+    if (load !== personalLoadVersion) return;
+    if (!res?.success || !res.settings) throw new Error(res?.error);
+    const s = { ...res.settings };
+    s.DASHBOARD_THEME ??= 'purple';
+    s.SHOW_DASHBOARD_INSIGHTS ??= '1';
+    s.AUDIO_MINI_PLAYER_MODE = s.AUDIO_MINI_PLAYER_MODE === 'right_dock' ? 'right_dock' : 'mini';
+    if (s.VIEWER_FONT_FAMILY === 'sans-serif') s.VIEWER_FONT_FAMILY = 'pretendard';
+    if (s.VIEWER_FONT_FAMILY === 'serif') s.VIEWER_FONT_FAMILY = 'batang';
+    applyEffectiveSettings(s, requestedAt, true);
+    loadSection(form, s);
+    personalOverrides = res.overrides;
+    showPreviousAppearance();
+    if (error) error.hidden = true;
 
-    const themeEl = document.getElementById('my-setting-dashboard-theme');
-    if (themeEl) themeEl.value = s.DASHBOARD_THEME || localStorage.getItem('app_dashboard_theme') || 'purple';
-
-    const insightsEl = document.getElementById('my-setting-show-dashboard-insights');
-    if (insightsEl) insightsEl.checked = (s.SHOW_DASHBOARD_INSIGHTS !== undefined)
-      ? (s.SHOW_DASHBOARD_INSIGHTS !== '0')
-      : (localStorage.getItem('show_dashboard_insights') !== '0');
-
-    const fontSizeEl = document.getElementById('my-setting-viewer-font-size');
-    if (fontSizeEl) fontSizeEl.value = s.VIEWER_FONT_SIZE || '18';
-
-    const fontFamilyEl = document.getElementById('my-setting-viewer-font-family');
-    if (fontFamilyEl) {
-      const savedFamily = s.VIEWER_FONT_FAMILY === 'sans-serif' ? 'pretendard'
-        : (s.VIEWER_FONT_FAMILY === 'serif' ? 'batang' : (s.VIEWER_FONT_FAMILY || 'pretendard'));
-      if (![...fontFamilyEl.options].some((option) => option.value === savedFamily)) {
-        const option = document.createElement('option');
-        option.value = savedFamily;
-        option.textContent = savedFamily;
-        fontFamilyEl.appendChild(option);
-      }
-      fontFamilyEl.value = savedFamily;
+    const width = document.getElementById('my-setting-card-width');
+    if (width && revision === widthRevision && !width.dataset.saving) {
+      width.value = res.overrides?.BOOK_THUMBNAIL_WIDTH ?? 'inherit';
+      width.dataset.saved = width.value;
+      width.disabled = false;
+      document.getElementById('my-card-width-default').textContent = res.defaults?.BOOK_THUMBNAIL_WIDTH || '160';
+      applyCardWidth(s.BOOK_THUMBNAIL_WIDTH);
     }
-
-    const audioMiniPlayerModeEl = document.getElementById('my-setting-audio-mini-player-mode');
-    if (audioMiniPlayerModeEl) {
-      audioMiniPlayerModeEl.value = (s.AUDIO_MINI_PLAYER_MODE === 'right_dock') ? 'right_dock' : 'mini';
-    }
-
-    const audioRightDockDimEl = document.getElementById('my-setting-audio-right-dock-dim');
-    if (audioRightDockDimEl) audioRightDockDimEl.checked = (s.AUDIO_RIGHT_DOCK_DIM_ENABLED === '1');
-
-    const detailVolumeGridViewEl = document.getElementById('my-setting-detail-volume-grid-view');
-    if (detailVolumeGridViewEl) detailVolumeGridViewEl.checked = (s.DETAIL_VOLUME_GRID_VIEW === '1');
-
-    const collapseDetailGenreTagsEl = document.getElementById('my-setting-collapse-detail-genre-tags');
-    if (collapseDetailGenreTagsEl) collapseDetailGenreTagsEl.checked = (s.COLLAPSE_DETAIL_GENRE_TAGS === '1');
-
-    const showContentRatingBadgeEl = document.getElementById('my-setting-show-content-rating-badge');
-    if (showContentRatingBadgeEl) showContentRatingBadgeEl.checked = (s.SHOW_CONTENT_RATING_BADGE === '1');
-
-    const showCategoryAllEl = document.getElementById('my-setting-show-sidebar-category-all');
-    if (showCategoryAllEl) showCategoryAllEl.checked = (s.SHOW_SIDEBAR_CATEGORY_ALL !== '0');
-
-    const hideCompletedEl = document.getElementById('my-setting-hide-completed-in-history');
-    if (hideCompletedEl) hideCompletedEl.checked = (s.HIDE_COMPLETED_IN_HISTORY === '1');
-
-    const tagScopeAllEl = document.getElementById('my-setting-tag-filter-scope-all');
-    if (tagScopeAllEl) tagScopeAllEl.checked = (s.TAG_FILTER_SEARCH_SCOPE_ALL === '1');
-
-    const txtNoCoverBannerEl = document.getElementById('my-setting-show-txt-no-cover-info-banner');
-    if (txtNoCoverBannerEl) txtNoCoverBannerEl.checked = (s.SHOW_TXT_NO_COVER_INFO_BANNER !== '0');
-
-    const smartRecommendEnabledEl = document.getElementById('my-setting-smart-recommend-enabled');
-    if (smartRecommendEnabledEl) smartRecommendEnabledEl.checked = (s.SMART_RECOMMEND_ENABLED !== '0');
-
-    const bookRecommendEnabledEl = document.getElementById('my-setting-book-recommend-enabled');
-    if (bookRecommendEnabledEl) bookRecommendEnabledEl.checked = (s.BOOK_RECOMMEND_ENABLED !== '0');
-
-    const homeDashboardPluginModeEl = document.getElementById('my-setting-home-dashboard-plugin-mode');
-    if (homeDashboardPluginModeEl) homeDashboardPluginModeEl.checked = (s.HOME_DASHBOARD_PLUGIN_MODE === '1');
-
-    // 하드웨어 키 방향 반전 - 서버 설정이 아닌 이 기기의 localStorage에서만 로드
-    const reverseHwNavKeysEl = document.getElementById('my-setting-reverse-hw-nav-keys');
-    if (reverseHwNavKeysEl) reverseHwNavKeysEl.checked = (localStorage.getItem('viewer_reverse_hw_nav_keys') === '1');
+    const reverse = document.getElementById('my-setting-reverse-hw-nav-keys');
+    if (reverse) reverse.checked = localStorage.getItem('viewer_reverse_hw_nav_keys') === '1';
   } catch (err) {
-    console.error('[Settings] 내 설정 로드 에러:', err);
+    if (load === personalLoadVersion) {
+      if (error) error.hidden = false;
+      personalOverrides = undefined;
+      showPreviousAppearance();
+    }
+    console.error('[Settings] Could not load personal settings', err);
   }
 }
 
-// 내 설정(사용자별 개인화) 탭 저장
-export async function submitMySettings(event) {
-  if (event) event.preventDefault();
-  const saveDetailOption = (key, value) => shouldSaveCoreDetailOption(key)
-    ? api.updateUserSetting(key, value) : Promise.resolve({ success: true });
-
-  const themeValue = document.getElementById('my-setting-dashboard-theme')?.value || 'purple';
-  const showInsights = document.getElementById('my-setting-show-dashboard-insights')?.checked ? '1' : '0';
-  const fontSize = document.getElementById('my-setting-viewer-font-size')?.value || '18';
-  const fontFamily = document.getElementById('my-setting-viewer-font-family')?.value || 'pretendard';
-  const audioMiniPlayerModeRaw = document.getElementById('my-setting-audio-mini-player-mode')?.value || 'mini';
-  const audioMiniPlayerMode = (audioMiniPlayerModeRaw === 'right_dock') ? 'right_dock' : 'mini';
-  const audioRightDockDimEnabled = document.getElementById('my-setting-audio-right-dock-dim')?.checked ? '1' : '0';
-  const detailVolumeGridView = document.getElementById('my-setting-detail-volume-grid-view')?.checked ? '1' : '0';
-  const collapseDetailGenreTags = document.getElementById('my-setting-collapse-detail-genre-tags')?.checked ? '1' : '0';
-  const showContentRatingBadge = document.getElementById('my-setting-show-content-rating-badge')?.checked ? '1' : '0';
-  const showSidebarCategoryAll = document.getElementById('my-setting-show-sidebar-category-all')?.checked ? '1' : '0';
-  const hideCompleted = document.getElementById('my-setting-hide-completed-in-history')?.checked ? '1' : '0';
-  const tagFilterScopeAll = document.getElementById('my-setting-tag-filter-scope-all')?.checked ? '1' : '0';
-  const showTxtNoCoverInfoBanner = document.getElementById('my-setting-show-txt-no-cover-info-banner')?.checked ? '1' : '0';
-  const smartRecommendEnabled = document.getElementById('my-setting-smart-recommend-enabled')?.checked ? '1' : '0';
-  const bookRecommendEnabled = document.getElementById('my-setting-book-recommend-enabled')?.checked ? '1' : '0';
-  const homeDashboardPluginMode = document.getElementById('my-setting-home-dashboard-plugin-mode')?.checked ? '1' : '0';
-
-  try {
-    // 테마/대시보드 표시는 로컬스토리지에도 즉시 반영 (change 핸들러와 별개로 폼 제출 시에도 보장)
-    localStorage.setItem('app_dashboard_theme', themeValue);
-    localStorage.setItem('show_dashboard_insights', showInsights);
-    localStorage.setItem('viewer_font_size', (Math.max(12, Math.min(36, Number(fontSize) || 18)) / 16).toFixed(2));
-    localStorage.setItem('viewer_font_family', fontFamily);
-    state.systemSettings.VIEWER_FONT_SIZE = fontSize;
-    state.systemSettings.VIEWER_FONT_FAMILY = fontFamily;
-    changeDashboardTheme(themeValue);
-    toggleDashboardInsightsSetting(showInsights === '1');
-    window.syncViewerSettingsUI?.();
-    document.dispatchEvent(new CustomEvent('viewer-preferences-updated'));
-
-    const results = await Promise.all([
-      api.updateUserSetting('DASHBOARD_THEME', themeValue),
-      api.updateUserSetting('SHOW_DASHBOARD_INSIGHTS', showInsights),
-      api.updateUserSetting('VIEWER_FONT_SIZE', fontSize),
-      api.updateUserSetting('VIEWER_FONT_FAMILY', fontFamily),
-      api.updateUserSetting('AUDIO_MINI_PLAYER_MODE', audioMiniPlayerMode),
-      api.updateUserSetting('AUDIO_RIGHT_DOCK_DIM_ENABLED', audioRightDockDimEnabled),
-      saveDetailOption('DETAIL_VOLUME_GRID_VIEW', detailVolumeGridView),
-      saveDetailOption('COLLAPSE_DETAIL_GENRE_TAGS', collapseDetailGenreTags),
-      saveDetailOption('SHOW_CONTENT_RATING_BADGE', showContentRatingBadge),
-      api.updateUserSetting('SHOW_SIDEBAR_CATEGORY_ALL', showSidebarCategoryAll),
-      api.updateUserSetting('HIDE_COMPLETED_IN_HISTORY', hideCompleted),
-      api.updateUserSetting('TAG_FILTER_SEARCH_SCOPE_ALL', tagFilterScopeAll),
-      saveDetailOption('SHOW_TXT_NO_COVER_INFO_BANNER', showTxtNoCoverInfoBanner),
-      saveDetailOption('SMART_RECOMMEND_ENABLED', smartRecommendEnabled),
-      saveDetailOption('BOOK_RECOMMEND_ENABLED', bookRecommendEnabled),
-      api.updateUserSetting('HOME_DASHBOARD_PLUGIN_MODE', homeDashboardPluginMode)
-    ]);
-    const failed = results.find(r => !r.success);
-
-    if (!failed) {
-      if (typeof window.showToast === 'function') {
-        window.showToast(i18n.t('settings.general_save_success'), 'success');
-      } else {
-        alert(i18n.t('settings.general_save_done'));
-      }
-      // 저장 직후 페이지 새로고침 없이도 반영되도록 메모리 상태(state.*)를 즉시 갱신한다.
-      // loadMySettings()는 폼 체크박스 표시만 되돌려줄 뿐 state.detailVolumeGridView 등은
-      // 갱신하지 않아서, 예전엔 새로고침 전까지 "그리드로 보기" 등이 동작하지 않았다.
-      applySettingsToUI({
-        AUDIO_MINI_PLAYER_MODE: audioMiniPlayerMode,
-        AUDIO_RIGHT_DOCK_DIM_ENABLED: audioRightDockDimEnabled,
-        DETAIL_VOLUME_GRID_VIEW: detailVolumeGridView,
-        COLLAPSE_DETAIL_GENRE_TAGS: collapseDetailGenreTags,
-        SHOW_CONTENT_RATING_BADGE: showContentRatingBadge,
-        SHOW_SIDEBAR_CATEGORY_ALL: showSidebarCategoryAll,
-        HIDE_COMPLETED_IN_HISTORY: hideCompleted,
-        TAG_FILTER_SEARCH_SCOPE_ALL: tagFilterScopeAll,
-        SHOW_TXT_NO_COVER_INFO_BANNER: showTxtNoCoverInfoBanner,
-        SMART_RECOMMEND_ENABLED: smartRecommendEnabled,
-        BOOK_RECOMMEND_ENABLED: bookRecommendEnabled,
-        HOME_DASHBOARD_PLUGIN_MODE: homeDashboardPluginMode
-      });
-      loadMySettings();
-      if (typeof window.loadLibraries === 'function') {
-        window.loadLibraries();
-      }
-      // 홈 화면에 있는 상태에서 모드를 바꾼 경우 새로고침 없이 바로 반영
-      if (state.currentLibraryId === 'home') {
-        loadHomeDashboardLayout(state.currentLibraryType || 'general').catch((e) => {
-          console.error('[Settings] 홈 위젯 레이아웃 즉시 반영 실패:', e);
-        });
-      }
-      if (smartRecommendEnabled === '0' && state.currentLibraryId === 'smart_rec' && typeof window.selectCategory === 'function') {
-        window.selectCategory('home');
-      }
-    } else {
-      alert(i18n.t('settings.general_save_fail', {error: failed.error}));
+async function savePersonalFields(form, onlyKey) {
+  const written = {};
+  const feedback = beginPersonalSave(form, onlyKey);
+  ++personalLoadVersion;
+  const result = await saveSection(form, async (key, value) => {
+    let response;
+    try {
+      response = await api.updateUserSetting(key, value);
+    } catch {
+      throw feedback.failure(key, null);
     }
-  } catch (err) {
-    console.error('[Settings] 내 설정 저장 에러:', err);
-    alert(i18n.t('settings.general_server_error'));
+    if (!response?.success) throw feedback.failure(key, response);
+    written[key] = value;
+  }, field => (!onlyKey || field.name === onlyKey) && shouldSaveCoreDetailOption(field.name));
+  if (!result) {
+    feedback.cancel();
+    return;
   }
+  ++personalLoadVersion;
+  if (result.saved.length) {
+    if ('VIEWER_FONT_SIZE' in written || 'VIEWER_FONT_FAMILY' in written) {
+      if ('VIEWER_FONT_SIZE' in written) {
+        state.systemSettings.VIEWER_FONT_SIZE = written.VIEWER_FONT_SIZE;
+        localStorage.setItem('viewer_font_size', (Number(written.VIEWER_FONT_SIZE) / 16).toFixed(2));
+      }
+      if ('VIEWER_FONT_FAMILY' in written) {
+        state.systemSettings.VIEWER_FONT_FAMILY = written.VIEWER_FONT_FAMILY;
+        localStorage.setItem('viewer_font_family', written.VIEWER_FONT_FAMILY);
+      }
+      window.syncViewerSettingsUI?.();
+      document.dispatchEvent(new CustomEvent('viewer-preferences-updated'));
+    }
+    if (personalOverrides) Object.assign(personalOverrides, written);
+    showPreviousAppearance();
+    applyEffectiveSettings(written, ++uiRevision, true);
+    if (!onlyKey) {
+      window.loadLibraries?.();
+      if (state.currentLibraryId === 'home') {
+        loadHomeDashboardLayout(state.currentLibraryType || 'general').catch(console.error);
+      }
+      if (written.SMART_RECOMMEND_ENABLED === '0' && state.currentLibraryId === 'smart_rec') {
+        window.selectCategory?.('home');
+      }
+    }
+  }
+  feedback.finish(result);
+}
+
+export async function submitMySettings(event) {
+  event?.preventDefault();
+  const form = document.getElementById('settings-my-form');
+  if (form) await savePersonalFields(form);
 }

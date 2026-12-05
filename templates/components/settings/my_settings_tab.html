@@ -6,69 +6,99 @@
             </div>
             {% endmacro %}
 
+            {% if static_asset_url is defined %}{% set my_settings_css = static_asset_url('css/settings_my.css') %}{% else %}{% set my_settings_css = url_for('static', filename='css/settings_my.css') %}{% endif %}
+            <link rel="stylesheet" href="{{ my_settings_css }}">
             <!-- 내 설정 탭 (사용자별 개인화 설정 - 관리자가 아니어도 로그인만 하면 사용 가능) -->
             <div id="settings-tab-my" class="settings-tab-content" style="display: none; flex-direction: column; gap: 1.5rem;">
                 <div class="dashboard-section">
                     <div class="section-header" style="margin-bottom: 1.2rem;">
                         <h3 class="section-title" style="margin: 0; color: var(--app-text-primary); font-size: 1.2rem; font-weight: 700;">
-                            <i class="fa-solid fa-user-gear" style="color: var(--app-accent); margin-right: 0.5rem;"></i> <span data-i18n="settings.my_settings_title">내 설정</span>
+                            <i class="fa-solid fa-display" style="color: var(--app-accent); margin-right: 0.5rem;" aria-hidden="true"></i> <span data-i18n="settings.my_settings_title">내 설정</span>
                         </h3>
-                        <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.my_settings_subtitle">내 계정에서만 적용되는 화면/열람 취향입니다. 다른 사용자에게는 영향을 주지 않습니다.</p>
+                        <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.my_settings_subtitle">화면과 열람 취향은 내 계정으로 동기화됩니다. 기기에 저장하는 항목은 아래에 따로 표시됩니다.</p>
                     </div>
-                    <div style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; padding: 1.5rem; backdrop-filter: blur(10px); color: var(--app-text-muted);">
+                    <div class="my-settings-card">
                         <form id="settings-my-form" style="display: flex; flex-direction: column; gap: 2rem;">
+                            <div id="my-settings-load-error" hidden>
+                                <span role="status" data-i18n="settings.advanced_load_error">설정을 불러오지 못했습니다.</span>
+                                <button type="button" data-role="reload-personal" data-i18n="settings.advanced_retry">다시 시도</button>
+                            </div>
+                            <fieldset disabled style="display: contents;">
 
-                            <div style="background: rgba(var(--app-panel-rgb), 0.4); border: 1px solid color-mix(in srgb, var(--app-accent) 20%, transparent); border-radius: 8px; padding: 1.25rem;">
+
+                            <div class="my-settings-group">
                                 <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1.2rem; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 0.6rem;">
-                                    <i class="fa-solid fa-desktop" style="color: var(--app-accent); font-size: 1.1rem;"></i>
-                                    <h4 style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;">화면 및 뷰어 개인화 설정</h4>
+                                    <i class="fa-solid fa-desktop" style="color: var(--app-accent); font-size: 1.1rem;" aria-hidden="true"></i>
+                                    <h4 style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;" data-i18n="settings.account_preferences">계정에 저장하는 화면·열람 설정</h4>
                                 </div>
                                 <div style="display: flex; flex-direction: column; gap: 1.25rem;">
+
+                                    <div class="library-form-group">
+                                        <label for="my-setting-card-width" data-i18n="settings.card_width_label">보관함 도서 카드 너비</label>
+                                        <select id="my-setting-card-width" disabled aria-describedby="my-card-width-help">
+                                            <option value="inherit" data-i18n="settings.card_width_inherit">서버 기본값 사용</option>
+                                            {% for width in range(120, 241, 10) %}
+                                            <option value="{{ width }}">{{ width }} px</option>
+                                            {% endfor %}
+                                        </select>
+                                        <p id="my-card-width-help" class="settings-checkbox-desc">
+                                            <span data-i18n="settings.card_width_help">선택한 너비가 내 계정에 바로 저장됩니다. 서버 기본 너비</span>
+                                            <span id="my-card-width-default">…</span> px
+                                        </p>
+                                        <div id="my-card-width-status" class="my-settings-save-status" role="status" aria-live="polite"></div>
+                                    </div>
 
                                     <!-- 대시보드 테마 선택 -->
                                     <div class="library-form-group">
                                         <label for="my-setting-dashboard-theme" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-palette" style="color: var(--app-accent); margin-right: 0.3rem;"></i> <span data-i18n="settings.dashboard_theme_label">대시보드 테마 설정</span>
+                                            <i class="fa-solid fa-palette" style="color: var(--app-accent); margin-right: 0.3rem;" aria-hidden="true"></i> <span data-i18n="settings.dashboard_theme_label">화면 테마</span>
                                         </label>
-                                        <select id="my-setting-dashboard-theme" name="DASHBOARD_THEME" data-role="my-dashboard-theme" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; cursor: pointer;">
-                                            <option value="purple" data-i18n="settings.theme_purple">🟣 퍼플 (BookOasis 시그니처 기본)</option>
-                                            <option value="dark" data-i18n="settings.theme_dark">🌙 클래식 다크 (OLED Black)</option>
-                                            <option value="light" data-i18n="settings.theme_light">☀️ 모던 라이트 (Clean White)</option>
-                                            <option value="sepia" data-i18n="settings.theme_sepia">📜 클래식 세피아 (Warm Sepia)</option>
-                                            <option value="blue" data-i18n="settings.theme_blue">🌊 딥 블루 (Midnight Navy)</option>
-                                            <option value="aquamarine" data-i18n="settings.theme_aquamarine">🌊 아쿠아 오렌지 (Kavita Aquamarine)</option>
-                                            <option value="ironman" data-i18n="settings.theme_ironman">🤖 아이언 레드 (Iron Crimson &amp; Gold)</option>
-                                            <option value="epaper" data-i18n="settings.theme_epaper">📖 E-Paper 전용 (전자종이 흑백 고대비)</option>
+                                        <select id="my-setting-dashboard-theme" name="DASHBOARD_THEME" data-role="my-dashboard-theme" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; cursor: pointer;">
+                                            <option value="purple" data-i18n="settings.theme_purple">🟣 퍼플 (BookOasis 기본)</option>
+                                            <option value="dark" data-i18n="settings.theme_dark">🌙 클래식 다크</option>
+                                            <option value="light" data-i18n="settings.theme_light">☀️ 모던 라이트</option>
+                                            <option value="sepia" data-i18n="settings.theme_sepia">📜 클래식 세피아</option>
+                                            <option value="blue" data-i18n="settings.theme_blue">🌊 딥 블루</option>
+                                            <option value="aquamarine" data-i18n="settings.theme_aquamarine">🌊 아쿠아 오렌지</option>
+                                            <option value="ironman" data-i18n="settings.theme_ironman">🤖 아이언 레드</option>
+                                            <option value="epaper" data-i18n="settings.theme_epaper">📖 전자종이 (흑백 고대비)</option>
                                         </select>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.dashboard_theme_desc">메인 보관함 및 대시보드 전체 색상 테마를 취향에 맞춰 변경합니다. (E-Paper 테마는 전자책 리더기용 고대비 무그림자 지원)</p>
+                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.dashboard_theme_desc">서재와 홈 화면 전체의 색상 테마를 바꿉니다. 전자종이 테마는 전자책 단말기에서 잘 보이도록 그림자 없이 흑백 고대비로 표시합니다.</p>
+                                        <div class="my-settings-save-status" role="status" aria-live="polite" data-status-for="DASHBOARD_THEME"></div>
                                     </div>
 
                                      <!-- 대시보드 독서 통계 위젯 표시 체크박스 -->
                                      <div class="library-form-group">
-                                         <label for="my-setting-show-dashboard-insights" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; cursor: pointer; display: flex; align-items: center; gap: 0.5rem;">
-                                             <input type="checkbox" id="my-setting-show-dashboard-insights" name="SHOW_DASHBOARD_INSIGHTS" data-role="my-dashboard-insights" checked style="width: 18px; height: 18px; cursor: pointer; accent-color: var(--app-accent);">
-                                             <i class="fa-solid fa-chart-line" style="color: #38bdf8; margin-right: 0.2rem;"></i> <span data-i18n="settings.show_dashboard_insights">대시보드 독서 통계 위젯 표시</span>
+                                         <label for="my-setting-show-dashboard-insights" class="my-settings-check" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; cursor: pointer; display: flex; align-items: center; gap: 0.5rem;">
+                                             <input type="checkbox" id="my-setting-show-dashboard-insights" name="SHOW_DASHBOARD_INSIGHTS" data-role="my-dashboard-insights" aria-describedby="my-setting-show-dashboard-insights-desc" checked style="width: 18px; height: 18px; cursor: pointer; accent-color: var(--app-accent);">
+                                             <i class="fa-solid fa-chart-line" style="color: #38bdf8; margin-right: 0.2rem;" aria-hidden="true"></i> <span data-i18n="settings.show_dashboard_insights">홈 화면에 독서 통계 표시</span>
                                          </label>
-                                         <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.3rem 0 0 1.8rem;" data-i18n="settings.show_dashboard_insights_desc">대시보드 상단에 연속 독서 일수, 진행 중 도서, 독서 목표 및 장르 통계 카드를 노출합니다.</p>
+                                         <p id="my-setting-show-dashboard-insights-desc" class="my-settings-check-desc" data-i18n="settings.show_dashboard_insights_desc">홈 화면 위쪽에 독서 활동, 읽는 중인 도서, 연간 목표, 선호 장르 카드를 표시합니다.</p>
+                                         <div class="my-settings-save-status" role="status" aria-live="polite" data-status-for="SHOW_DASHBOARD_INSIGHTS"></div>
                                      </div>
+
+                                    <div id="my-previous-appearance" hidden>
+                                        <button type="button" class="btn-toggle" id="my-import-previous-appearance" data-i18n="settings.import_previous_appearance">이 브라우저의 이전 화면 설정 가져오기</button>
+                                    </div>
+                                    <span id="my-appearance-import-status" role="status" hidden></span>
 
                                     <!-- 뷰어 기본 글자 크기 및 글꼴 -->
                                     <div style="display: flex; gap: 1rem; max-width: 480px; flex-wrap: wrap;">
                                         <div class="library-form-group" style="flex: 1; min-width: 150px;">
                                             <label for="my-setting-viewer-font-size" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                                <i class="fa-solid fa-font" style="color: var(--app-accent); margin-right: 0.3rem;"></i> <span data-i18n="settings.font_size_label">뷰어 기본 글자 크기 (px)</span>
+                                                <i class="fa-solid fa-font" style="color: var(--app-accent); margin-right: 0.3rem;" aria-hidden="true"></i> <span data-i18n="settings.font_size_label">뷰어 기본 글자 크기 (px)</span>
                                             </label>
-                                            <input type="number" id="my-setting-viewer-font-size" name="VIEWER_FONT_SIZE" min="12" max="36" value="18" style="width: 100%; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;">
+                                            <input type="number" id="my-setting-viewer-font-size" name="VIEWER_FONT_SIZE" data-empty-value="18" min="12" max="36" value="18" style="width: 100%; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;">
                                         </div>
                                         <div class="library-form-group" style="flex: 1; min-width: 200px;">
                                             <label for="my-setting-viewer-font-family" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                                <i class="fa-solid fa-font-case" style="color: var(--app-accent); margin-right: 0.3rem;"></i> <span data-i18n="settings.font_family_label">뷰어 기본 글꼴</span>
+                                                <i class="fa-solid fa-font" style="color: var(--app-accent); margin-right: 0.3rem;" aria-hidden="true"></i> <span data-i18n="settings.font_family_label">뷰어 기본 글꼴</span>
                                             </label>
-                                            <select id="my-setting-viewer-font-family" name="VIEWER_FONT_FAMILY" style="width: 100%; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; cursor: pointer;">
+                                            <select id="my-setting-viewer-font-family" name="VIEWER_FONT_FAMILY" style="width: 100%; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; cursor: pointer;">
                                                 <option value="pretendard">Pretendard</option>
-                                                <option value="gothic">나눔고딕</option>
-                                                <option value="batang" data-i18n="settings.font_serif">기본 바탕체 (Serif)</option>
-                                                <option value="monospace" data-i18n="settings.font_mono">기본 고정폭 (Monospace)</option>
+                                                <option value="gothic" data-i18n="settings.font_nanum_gothic">나눔고딕</option>
+                                                <option value="batang" data-i18n="settings.font_serif">기본 바탕체</option>
+                                                <option value="monospace" data-i18n="settings.font_mono">기본 고정폭 글꼴</option>
                                             </select>
                                         </div>
                                     </div>
@@ -76,57 +106,73 @@
                                     <!-- 오디오 미니 플레이어 형태 -->
                                     <div class="library-form-group">
                                         <label for="my-setting-audio-mini-player-mode" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-wave-square" style="color: var(--app-accent); margin-right: 0.3rem;"></i> <span data-i18n="settings.audio_mini_player_mode_label">오디오 미니 플레이어 형태</span>
+                                            <i class="fa-solid fa-wave-square" style="color: var(--app-accent); margin-right: 0.3rem;" aria-hidden="true"></i> <span data-i18n="settings.audio_mini_player_mode_label">오디오 미니 플레이어 형태</span>
                                         </label>
-                                        <select id="my-setting-audio-mini-player-mode" name="AUDIO_MINI_PLAYER_MODE" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;">
-                                            <option value="mini" data-i18n="settings.audio_mini_player_mode_mini">기본 미니바 (좌측 상단)</option>
-                                            <option value="right_dock" data-i18n="settings.audio_mini_player_mode_right">우측 오버레이 패널형</option>
+                                        <select id="my-setting-audio-mini-player-mode" name="AUDIO_MINI_PLAYER_MODE" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;">
+                                            <option value="mini" data-i18n="settings.audio_mini_player_mode_mini">기본 미니바 (왼쪽 위)</option>
+                                            <option value="right_dock" data-i18n="settings.audio_mini_player_mode_right">오른쪽 패널</option>
                                         </select>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.audio_mini_player_mode_desc">기본값은 미니바이며, 우측 오버레이 패널형은 화면 오른쪽에 고정 표시되고 배경 딤 오버레이가 함께 표시됩니다.</p>
+                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.audio_mini_player_mode_desc">기본값은 미니바입니다. 오른쪽 패널은 화면 오른쪽에 고정되어 표시됩니다.</p>
                                     </div>
 
-                                    {% call my_checkbox_row('my-setting-audio-right-dock-dim', 'AUDIO_RIGHT_DOCK_DIM_ENABLED', i18n_key='settings.audio_right_dock_dim_enabled_label') %}오디오 우측 패널 배경 딤 표시{% endcall %}
-                                    <p class="settings-checkbox-desc" data-i18n="settings.audio_right_dock_dim_enabled_desc">해제하면 우측 패널만 표시되고, 메인 화면 배경 딤은 표시되지 않습니다.</p>
-
-                                    <!-- 뷰어 물리 키(볼륨/채널) 방향 반전 - 기기마다 매핑이 달라 계정이 아닌 이 브라우저/기기에만 저장 -->
-                                    <div class="settings-checkbox-row">
-                                        <input type="checkbox" id="my-setting-reverse-hw-nav-keys" data-role="my-reverse-hw-nav-keys">
-                                        <label for="my-setting-reverse-hw-nav-keys" data-i18n="settings.reverse_hw_nav_keys_label">뷰어 볼륨/채널 키 방향 반전</label>
-                                    </div>
-                                    <p class="settings-checkbox-desc" data-i18n="settings.reverse_hw_nav_keys_desc">일부 안드로이드 태블릿/e-ink 리더는 볼륨·채널 키를 반대 방향으로 페이지 넘김에 매핑합니다. 켜면 이 기기에서만 다음/이전 방향이 뒤바뀝니다 (계정 전체가 아닌 이 브라우저에만 저장됨).</p>
+                                    {% call my_checkbox_row('my-setting-audio-right-dock-dim', 'AUDIO_RIGHT_DOCK_DIM_ENABLED', i18n_key='settings.audio_right_dock_dim_enabled_label') %}오디오 오른쪽 패널 뒤 화면 어둡게 하기{% endcall %}
+                                    <p class="settings-checkbox-desc" data-i18n="settings.audio_right_dock_dim_enabled_desc">해제하면 오른쪽 패널만 표시되고 뒤 화면은 어두워지지 않습니다.</p>
 
                                     <!-- 체크박스 스위치 모음 -->
                                     <div class="settings-checkbox-group">
-                                        {% call my_checkbox_row('my-setting-show-sidebar-category-all', 'SHOW_SIDEBAR_CATEGORY_ALL', checked=True) %}사이드바에 '전체 도서 보기' 메뉴 표시{% endcall %}
+                                        {% call my_checkbox_row('my-setting-show-sidebar-category-all', 'SHOW_SIDEBAR_CATEGORY_ALL', checked=True, i18n_key='settings.show_all_books_menu') %}사이드바에 '전체 도서 보기' 메뉴 표시{% endcall %}
 
-                                        {% call my_checkbox_row('my-setting-hide-completed-in-history', 'HIDE_COMPLETED_IN_HISTORY') %}다 읽은 도서는 최근 읽은 도서에서 삭제{% endcall %}
+                                        {% call my_checkbox_row('my-setting-hide-completed-in-history', 'HIDE_COMPLETED_IN_HISTORY', i18n_key='settings.hide_completed_label') %}다 읽은 도서는 최근 읽은 도서에서 삭제{% endcall %}
 
-                                        {% call my_checkbox_row('my-setting-tag-filter-scope-all', 'TAG_FILTER_SEARCH_SCOPE_ALL') %}태그 선택 시 전체 목록에서 조회{% endcall %}
+                                        {% call my_checkbox_row('my-setting-tag-filter-scope-all', 'TAG_FILTER_SEARCH_SCOPE_ALL', i18n_key='settings.tag_filter_scope_all_label') %}태그 선택 시 전체 목록에서 조회{% endcall %}
 
-                                        {% call my_checkbox_row('my-setting-show-txt-no-cover-info-banner', 'SHOW_TXT_NO_COVER_INFO_BANNER', checked=True) %}TXT 무커버 안내 배너 표시{% endcall %}
+                                        {% call my_checkbox_row('my-setting-show-txt-no-cover-info-banner', 'SHOW_TXT_NO_COVER_INFO_BANNER', checked=True, i18n_key='settings.show_txt_no_cover_info_banner_label') %}표지 없는 TXT 도서 안내 배너 표시{% endcall %}
 
-                                        {% call my_checkbox_row('my-setting-smart-recommend-enabled', 'SMART_RECOMMEND_ENABLED', checked=True) %}스마트 추천 기능 사용 <span class="settings-checkbox-hint">(해제 시 사이드바 메뉴에서도 숨김)</span>{% endcall %}
+                                        {% call my_checkbox_row('my-setting-smart-recommend-enabled', 'SMART_RECOMMEND_ENABLED', checked=True, i18n_key='settings.smart_recommend_opt') %}스마트 추천 기능 사용 <span class="settings-checkbox-hint">(해제 시 사이드바 메뉴에서도 숨김)</span>{% endcall %}
 
-                                        {% call my_checkbox_row('my-setting-book-recommend-enabled', 'BOOK_RECOMMEND_ENABLED', checked=True) %}도서 상세 사이드바 위젯 표시 <span class="settings-checkbox-hint">(설치된 플러그인이 제공하는 '이 작가의 다른 도서' 등)</span>{% endcall %}
+                                        {% call my_checkbox_row('my-setting-book-recommend-enabled', 'BOOK_RECOMMEND_ENABLED', checked=True, i18n_key='settings.book_recommend_opt') %}도서 상세 사이드바 위젯 표시 <span class="settings-checkbox-hint">(설치된 플러그인이 제공하는 '이 작가의 다른 도서' 등)</span>{% endcall %}
 
-                                        {% call my_checkbox_row('my-setting-detail-volume-grid-view', 'DETAIL_VOLUME_GRID_VIEW') %}도서 상세 목록 그리드로 보기 <span class="settings-checkbox-hint">(커버+제목 그리드 형태)</span>{% endcall %}
+                                        {% call my_checkbox_row('my-setting-detail-volume-grid-view', 'DETAIL_VOLUME_GRID_VIEW', i18n_key='settings.detail_volume_grid_opt') %}도서 상세의 권 목록을 격자로 보기 <span class="settings-checkbox-hint">(표지와 제목)</span>{% endcall %}
 
-                                        {% call my_checkbox_row('my-setting-collapse-detail-genre-tags', 'COLLAPSE_DETAIL_GENRE_TAGS') %}도서 상세 태그/장르 축소 <span class="settings-checkbox-hint">(기본 1개 표출 후 +N 클릭 시 전체 펼침)</span>{% endcall %}
+                                        {% call my_checkbox_row('my-setting-collapse-detail-genre-tags', 'COLLAPSE_DETAIL_GENRE_TAGS', i18n_key='settings.collapse_detail_tags_opt') %}도서 상세의 장르·태그 접기 <span class="settings-checkbox-hint">(하나만 보이고 +N을 누르면 모두 펼침)</span>{% endcall %}
 
-                                        {% call my_checkbox_row('my-setting-show-content-rating-badge', 'SHOW_CONTENT_RATING_BADGE') %}도서 상세페이지에 콘텐츠 등급 배지 표시 <span class="settings-checkbox-hint">(전체이용가/15세/18세/성인망가/포르노)</span>{% endcall %}
+                                        {% call my_checkbox_row('my-setting-show-content-rating-badge', 'SHOW_CONTENT_RATING_BADGE', i18n_key='settings.show_content_rating_opt') %}도서 상세페이지에 콘텐츠 등급 배지 표시 <span class="settings-checkbox-hint">(전체이용가/15세/18세/성인망가/성인라노벨/성인웹소설/포르노)</span>{% endcall %}
 
 
-                                        {% call my_checkbox_row('my-setting-home-dashboard-plugin-mode', 'HOME_DASHBOARD_PLUGIN_MODE') %}홈 화면을 플러그인 배치 모드로 전환 <span class="settings-checkbox-hint">(코어 위젯과 플러그인 위젯을 함께 드래그로 재배치)</span>{% endcall %}
+                                        {% call my_checkbox_row('my-setting-home-dashboard-plugin-mode', 'HOME_DASHBOARD_PLUGIN_MODE', i18n_key='settings.home_plugin_layout_opt') %}홈 화면 위젯 직접 배치 <span class="settings-checkbox-hint">(기본 위젯과 플러그인 위젯을 끌어서 순서 변경)</span>{% endcall %}
                                     </div>
                                 </div>
                             </div>
 
-                            <div style="margin-top: 0.5rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 1rem; display: flex; justify-content: flex-end;">
-                                <button type="submit" class="btn-submit" style="display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.7rem 1.8rem; font-size: 0.95rem; font-weight: 700; border-radius: 6px; background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, black) 100%); color: var(--app-accent-contrast); border: none; cursor: pointer;">
-                                    <i class="fa-regular fa-floppy-disk"></i> <span data-i18n="settings.btn_save_config">설정 저장</span>
+                            <div>
+                                <h4 data-i18n="settings.device_preferences">이 브라우저에 저장하는 설정</h4>
+                                <!-- 화면 언어 - 계정이 아닌 이 브라우저에 저장(localStorage + bookoasis_lang 쿠키). 목록은 i18n.js가 그린다. -->
+                                <div class="library-form-group my-settings-language">
+                                    <label for="my-setting-language" class="my-settings-field-label">
+                                        <i class="fa-solid fa-language" aria-hidden="true"></i> <span data-i18n="settings.language_label">언어 설정 (Language)</span>
+                                    </label>
+                                    <div id="settings-i18n-container"></div>
+                                    <p id="my-setting-language-desc" class="my-settings-language-desc" data-i18n="settings.language_desc">화면 문구의 언어입니다. 이 브라우저에만 저장됩니다. 일부 목록과 알림은 새로고침한 뒤에 바뀝니다.</p>
+                                </div>
+                                <!-- 뷰어 물리 키(볼륨/채널) 방향 반전 - 기기마다 매핑이 달라 계정이 아닌 이 브라우저/기기에만 저장 -->
+                                <div class="settings-checkbox-row">
+                                    <input type="checkbox" id="my-setting-reverse-hw-nav-keys" data-role="my-reverse-hw-nav-keys">
+                                    <label for="my-setting-reverse-hw-nav-keys" data-i18n="settings.reverse_hw_nav_keys_label">뷰어 볼륨/채널 키 방향 반전</label>
+                                </div>
+                                <p class="settings-checkbox-desc" data-i18n="settings.reverse_hw_nav_keys_desc">일부 안드로이드 태블릿과 전자종이 단말기는 볼륨·채널 키의 페이지 넘김 방향이 반대입니다. 켜면 이 기기에서만 다음·이전 방향이 바뀝니다(계정이 아닌 이 브라우저에만 저장).</p>
+                            </div>
+
+                            <div class="my-settings-actions" style="margin-top: 0.5rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 1rem; display: flex; justify-content: flex-end;">
+                                <div id="my-settings-save-status" class="my-settings-save-status" role="status" aria-live="polite"></div>
+                                <button type="submit" class="btn-submit" style="display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.7rem 1.8rem; font-size: 0.95rem; font-weight: 700; border-radius: 6px; background: linear-gradient(135deg, var(--app-accent) 0%, var(--app-accent-deep) 100%); color: var(--app-accent-contrast); border: none; cursor: pointer;">
+                                    <i class="fa-regular fa-floppy-disk" aria-hidden="true"></i> <span data-i18n="settings.btn_save_config">설정 저장</span>
                                 </button>
                             </div>
+                            </fieldset>
                         </form>
+
+                        {# 독서 앱 연결: 저장 대상이 아닌 안내·복사 영역이라 폼(fieldset disabled) 밖에 둔다 #}
+                        {% include "components/settings/reader_apps_section.html" %}
                     </div>
                 </div>
             </div>

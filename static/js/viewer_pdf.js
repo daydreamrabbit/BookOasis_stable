@@ -3,10 +3,11 @@ import { state } from './state.js';
 import { pdfTextRects } from './viewer/pdf_text_hit.js';
 import { ensurePdfJs, pdfJsAssetBase } from './utils/script_loader.js';
 import { showViewerLoading, hideViewerLoading, showViewerError, showViewerBoundaryNotice } from './view_manager.js';
-import { saveProgress } from './viewer_progress.js?rev=20260927-tts-session-v8';
+import { saveProgress } from './viewer_progress.js';
 import { getComicPageStep, getComicReadingDirection, getSpreadShiftOffset, resetSpreadShiftOffset } from './viewer_comic.js';
 import { initPageStep, setSpreadShiftOffset } from './viewer/reader_settings.js';
 import { getAdjacentSpreadPage, getSpreadAnchor, getSpreadPageSlots } from './viewer/spread_layout.js';
+import { notifySessionExpired } from './utils/session_response.js';
 
 function destroyPdfDocument(doc) {
   const target = typeof doc?.destroy === 'function' ? doc : doc?.loadingTask;
@@ -14,6 +15,15 @@ function destroyPdfDocument(doc) {
     try { Promise.resolve(target.destroy()).catch(error => console.warn('[Viewer-Pdf] Destroy failed:', error)); }
     catch (error) { console.warn('[Viewer-Pdf] Destroy failed:', error); }
   }
+}
+
+// PDF를 열지 못한 까닭의 안내. PDF.js 예외의 원문(영어이고 서버 주소가 들어 있기도 하다)은 화면에 보이지 않고 콘솔에만 남긴다.
+// 손상·PDF 아님(InvalidPDFException), 암호(PasswordException), 로그인 풀림(ResponseException 401), 그 밖(파일 없음·연결·서버 오류).
+export function pdfOpenFailureHint(error) {
+  if (error?.name === 'InvalidPDFException') return i18n.t('viewer.error_pdf_invalid');
+  if (error?.name === 'PasswordException') return i18n.t('viewer.error_pdf_password');
+  if (error?.name === 'ResponseException' && error.status === 401) return i18n.t('api.login_required');
+  return i18n.t('viewer.chrome.check_file_and_reopen');
 }
 
 export let pdfDoc = null;
@@ -108,7 +118,10 @@ export async function initPdfViewer(bookId, pagesRead, totalPages) {
       if (!isCurrent()) return;
       isInitializingPdfProgress = false;
       hideViewerLoading();
-      showViewerError(i18n.t("viewer.error_pdf_title"), err.message);
+      console.error('[Viewer-Pdf] Could not open the PDF:', err);
+      // 로그인이 풀렸으면 다른 화면처럼 세션 만료 안내(session_notice.js)를 띄운다. 뷰어는 떠나지 않는다.
+      if (err?.name === 'ResponseException' && err.status === 401) notifySessionExpired(false);
+      showViewerError(i18n.t("viewer.error_pdf_title"), pdfOpenFailureHint(err));
     });
 }
 

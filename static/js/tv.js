@@ -8,11 +8,12 @@
   var DRAWER_AUTOHIDE_MS = 6000;
 
   var SORT_CYCLE = { asc: 'desc', desc: 'date_desc', date_desc: 'date_asc', date_asc: 'asc' };
+  // 정렬 이름은 목록 화면과 같은 사전 문구를 쓴다(book_list.sort_*).
   var SORT_LABELS = {
-    asc: { icon: 'fa-sort-alpha-down', label: '가나다 오름차순' },
-    desc: { icon: 'fa-sort-alpha-up', label: '가나다 내림차순' },
-    date_desc: { icon: 'fa-sort-numeric-down-alt', label: '최신 추가순' },
-    date_asc: { icon: 'fa-sort-numeric-up', label: '과거 추가순' }
+    asc: { icon: 'fa-sort-alpha-down', key: 'book_list.sort_asc', fallback: '가나다 오름차순' },
+    desc: { icon: 'fa-sort-alpha-up', key: 'book_list.sort_desc', fallback: '가나다 내림차순' },
+    date_desc: { icon: 'fa-sort-numeric-down-alt', key: 'book_list.sort_date_desc', fallback: '최신 추가순' },
+    date_asc: { icon: 'fa-sort-numeric-up', key: 'book_list.sort_date_asc', fallback: '과거 추가순' }
   };
 
   var state = {
@@ -26,6 +27,16 @@
   var loginPopupOpenedForUnauthorized = false;
 
   function $(id) { return document.getElementById(id); }
+
+  // 화면 문구: 사전(i18n.js)이 있으면 고른 언어, 없거나 키가 없으면 한국어 기본 문구. {name} 같은 자리는 채운다.
+  function tr(key, fallback, vars) {
+    var i18n = window.i18n;
+    var text = (i18n && typeof i18n.t === 'function') ? i18n.t(key, vars || {}, fallback) : fallback;
+    if (!text || text === key) text = fallback;
+    return String(text).replace(/\{([^{}]+)\}/g, function (match, name) {
+      return vars && Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match;
+    });
+  }
 
   function escapeHtml(str) {
     return String(str == null ? '' : str)
@@ -81,7 +92,7 @@
     card.className = 'tv-card';
     card.tabIndex = 0;
 
-    var title = item.series_alias || item.series_name || item.title_alias || item.title || '제목 없음';
+    var title = item.series_alias || item.series_name || item.title_alias || item.title || tr('tv.untitled', '제목 없음');
     var cover = resolveCoverSrc(item.cover_image);
     var pagesRead = Number(item.pages_read || 0);
     var totalPages = Number(item.total_pages || 0);
@@ -112,7 +123,7 @@
     if (!track) return;
     track.innerHTML = '';
     if (!items || items.length === 0) {
-      track.innerHTML = '<div class="tv-empty">표시할 항목이 없습니다.</div>';
+      track.innerHTML = '<div class="tv-empty">' + escapeHtml(tr('tv.empty_row', '표시할 항목이 없습니다.')) + '</div>';
       return;
     }
     var fragment = document.createDocumentFragment();
@@ -160,7 +171,7 @@
     $('tv-home-view').style.display = 'none';
     $('tv-category-view').style.display = '';
     $('tv-category-title').textContent = name;
-    $('tv-category-grid').innerHTML = '<div class="tv-row-loading">불러오는 중...</div>';
+    $('tv-category-grid').innerHTML = '<div class="tv-row-loading">' + escapeHtml(tr('tv.loading', '불러오는 중...')) + '</div>';
     $('tv-category-more').style.display = 'none';
     setActiveDrawerItem(triggerEl || null);
     loadCategoryPage(false);
@@ -171,7 +182,7 @@
     var toggle = $('tv-sort-toggle');
     if (!toggle) return;
     toggle.querySelector('i').className = 'fa-solid ' + info.icon;
-    $('tv-sort-label').textContent = info.label;
+    $('tv-sort-label').textContent = tr(info.key, info.fallback);
   }
 
   function cycleSort() {
@@ -184,7 +195,7 @@
 
   function loadCategoryPage(append) {
     if (!state.category) return;
-    if (!append) $('tv-category-grid').innerHTML = '<div class="tv-row-loading">불러오는 중...</div>';
+    if (!append) $('tv-category-grid').innerHTML = '<div class="tv-row-loading">' + escapeHtml(tr('tv.loading', '불러오는 중...')) + '</div>';
     var url = '/api/media/list?type=' + TV_TYPE +
       '&library_id=' + encodeURIComponent(state.category.id) +
       '&sort=' + encodeURIComponent(state.sort) +
@@ -194,7 +205,7 @@
       var items = (data.success && data.series) ? data.series : [];
       if (!append) grid.innerHTML = '';
       if (!items || items.length === 0) {
-        if (!append) grid.innerHTML = '<div class="tv-empty">이 카테고리에 콘텐츠가 없습니다.</div>';
+        if (!append) grid.innerHTML = '<div class="tv-empty">' + escapeHtml(tr('tv.empty_category', '이 카테고리에 콘텐츠가 없습니다.')) + '</div>';
         $('tv-category-more').style.display = 'none';
         return;
       }
@@ -205,7 +216,7 @@
       $('tv-category-more').style.display = data.has_more ? '' : 'none';
       if (!append) focusFirstCard(grid);
     }).catch(function () {
-      if (!append) $('tv-category-grid').innerHTML = '<div class="tv-empty">불러오지 못했습니다.</div>';
+      if (!append) $('tv-category-grid').innerHTML = '<div class="tv-empty">' + escapeHtml(tr('tv.load_failed', '불러오지 못했습니다.')) + '</div>';
     });
   }
 
@@ -232,23 +243,23 @@
     groups.forEach(function (group) {
       var groupLibs = byGroup[String(group.id)] || [];
       if (groupLibs.length === 0) return;
-      html += '<div class="tv-drawer-group-header"><i class="fa-solid ' + escapeHtml(group.icon || 'fa-folder') + '"></i>' + escapeHtml(group.name || '') + '</div>';
+      html += '<div class="tv-drawer-group-header"><i aria-hidden="true" class="fa-solid ' + escapeHtml(group.icon || 'fa-folder') + '"></i>' + escapeHtml(group.name || '') + '</div>';
       groupLibs.forEach(function (lib) {
-        html += '<button type="button" class="tv-drawer-item" data-library-id="' + lib.id + '" data-name="' + escapeHtml(lib.name || '') + '"><i class="fa-solid ' + escapeHtml(lib.icon || 'fa-book') + '"></i><span>' + escapeHtml(lib.name || '') + '</span></button>';
+        html += '<button type="button" class="tv-drawer-item" data-library-id="' + lib.id + '" data-name="' + escapeHtml(lib.name || '') + '"><i aria-hidden="true" class="fa-solid ' + escapeHtml(lib.icon || 'fa-book') + '"></i><span>' + escapeHtml(lib.name || '') + '</span></button>';
       });
     });
     ungrouped.forEach(function (lib) {
-      html += '<button type="button" class="tv-drawer-item" data-library-id="' + lib.id + '" data-name="' + escapeHtml(lib.name || '') + '"><i class="fa-solid ' + escapeHtml(lib.icon || 'fa-book') + '"></i><span>' + escapeHtml(lib.name || '') + '</span></button>';
+      html += '<button type="button" class="tv-drawer-item" data-library-id="' + lib.id + '" data-name="' + escapeHtml(lib.name || '') + '"><i aria-hidden="true" class="fa-solid ' + escapeHtml(lib.icon || 'fa-book') + '"></i><span>' + escapeHtml(lib.name || '') + '</span></button>';
     });
 
     if (plugins.length > 0) {
-      html += '<div class="tv-drawer-group-header"><i class="fa-solid fa-puzzle-piece"></i>플러그인</div>';
+      html += '<div class="tv-drawer-group-header"><i aria-hidden="true" class="fa-solid fa-puzzle-piece"></i>' + escapeHtml(tr('tv.plugins', '플러그인')) + '</div>';
       plugins.forEach(function (plugin) {
-        html += '<button type="button" class="tv-drawer-item" data-plugin-id="' + escapeHtml(plugin.id) + '" data-name="' + escapeHtml(plugin.title || plugin.name || '') + '"><i class="' + escapeHtml(plugin.icon || 'fa-solid fa-puzzle-piece') + '"></i><span>' + escapeHtml(plugin.title || plugin.name || '') + '</span></button>';
+        html += '<button type="button" class="tv-drawer-item" data-plugin-id="' + escapeHtml(plugin.id) + '" data-name="' + escapeHtml(plugin.title || plugin.name || '') + '"><i aria-hidden="true" class="' + escapeHtml(plugin.icon || 'fa-solid fa-puzzle-piece') + '"></i><span>' + escapeHtml(plugin.title || plugin.name || '') + '</span></button>';
       });
     }
 
-    list.innerHTML = html || '<div class="tv-empty" style="padding:1rem 1.4rem;">카테고리가 없습니다.</div>';
+    list.innerHTML = html || '<div class="tv-empty" style="padding:1rem 1.4rem;">' + escapeHtml(tr('tv.no_categories', '카테고리가 없습니다.')) + '</div>';
 
     list.querySelectorAll('.tv-drawer-item[data-library-id]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -307,7 +318,7 @@
   function updateAccountBadge() {
     var nameEl = $('tv-account-name');
     var user = window.__tvUser;
-    nameEl.textContent = user ? user.username : '로그인';
+    nameEl.textContent = user ? user.username : tr('tv.login', '로그인');
   }
 
   function renderAccountPopupState() {
@@ -317,7 +328,7 @@
     if (user) {
       userBox.style.display = '';
       loginForm.style.display = 'none';
-      $('tv-account-popup-username').textContent = user.username + (user.role === 'admin' ? ' (관리자)' : '');
+      $('tv-account-popup-username').textContent = user.role === 'admin' ? tr('tv.user_admin', '{name} (관리자)', { name: user.username }) : user.username;
     } else {
       userBox.style.display = 'none';
       loginForm.style.display = '';
@@ -368,19 +379,13 @@
       return res.json().then(function (data) { return { ok: res.ok, data: data }; });
     }).then(function (result) {
       if (result.ok && result.data.success) {
-        window.__tvUser = { username: username, role: result.data.role };
-        loginPopupOpenedForUnauthorized = false;
-        updateAccountBadge();
-        closeAccountPopup();
-        $('tv-login-password').value = '';
-        loadDrawer();
-        loadHomeRows();
+        window.location.reload();
       } else {
-        errorEl.textContent = (result.data && result.data.error) || '로그인에 실패했습니다.';
+        errorEl.textContent = (result.data && result.data.error) || tr('tv.login_failed', '로그인에 실패했습니다.');
         errorEl.style.display = '';
       }
     }).catch(function () {
-      errorEl.textContent = '서버에 연결할 수 없습니다.';
+      errorEl.textContent = tr('tv.server_unreachable', '서버에 연결할 수 없습니다.');
       errorEl.style.display = '';
     });
   }
@@ -633,11 +638,17 @@
 
     document.addEventListener('keydown', handleGlobalKeydown);
 
-    updateAccountBadge();
-    updateSortToggleUI();
-    showHomeView();
-    loadHomeRows();
-    loadDrawer();
+    // 고른 언어의 사전을 받은 뒤 화면을 그린다(문서 언어도 i18n.js가 맞춘다). 받지 못해도 한국어로 그린다.
+    var i18n = window.i18n;
+    var ready = (i18n && typeof i18n.init === 'function') ? Promise.resolve().then(function () { return i18n.init(); }) : Promise.resolve();
+    ready.catch(function () {}).then(function () {
+      if (i18n && typeof i18n.translateDOM === 'function') i18n.translateDOM();
+      updateAccountBadge();
+      updateSortToggleUI();
+      showHomeView();
+      loadHomeRows();
+      loadDrawer();
+    });
   }
 
   document.addEventListener('DOMContentLoaded', init);

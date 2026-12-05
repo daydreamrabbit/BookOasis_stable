@@ -1,13 +1,20 @@
 # -*- coding: utf-8 -*-
 import mimetypes
 import os
+from services.scanned_artwork import scoped_reference
 import re
 from urllib.parse import quote
 
 from repositories.opds_repository import OpdsRepository
+from utils.drive_helper import is_gdrive_url, split_gdrive_file_id
 
 
 EMPTY_SERIES_TOKEN = '__empty_series__'
+
+
+def _catalog_media_path(path):
+    """Drop a Drive file identifier before deriving a catalog filename or media type."""
+    return split_gdrive_file_id(path)[0] if is_gdrive_url(path) else path
 
 
 def _guess_mime_type(file_path: str) -> str:
@@ -32,6 +39,21 @@ def _guess_mime_type(file_path: str) -> str:
 
 def _encode_url_segment(value: str) -> str:
     return quote(str(value), safe='')
+
+
+def _series_feed_href(prefix, library_id, name):
+    # Path separators and dot segments can be normalized by a reader or HTTP proxy.
+    if name and ('/' in name or name in ('.', '..', EMPTY_SERIES_TOKEN)):
+        return f'{prefix}/{library_id}/{EMPTY_SERIES_TOKEN}?series_title={_encode_url_segment(name)}'
+    return f'{prefix}/{library_id}/{_encode_url_segment(name or EMPTY_SERIES_TOKEN)}'
+
+
+def resolve_series_feed(path_name, args):
+    """Resolve the title and preserve its query parameter when paging a feed."""
+    if path_name != EMPTY_SERIES_TOKEN:
+        return path_name, {}
+    name = args.get('series_title', '')
+    return name, {'series_title': name} if name else {}
 
 
 def _build_fallback_cover_href(title: str, file_format: str = 'text') -> str:
@@ -73,23 +95,23 @@ def _is_corrupted_title(title: str) -> bool:
     return bool(re.match(r'^\d+\s*-\s*\d+$', title.strip()))
 
 
-def get_library_list(db_type: str):
-    return OpdsRepository.get_library_list(db_type)
+def get_library_list(db_type: str, *, account=None, include_counts=False):
+    return OpdsRepository.get_library_list(db_type, account=account, include_counts=include_counts)
 
 
-def get_series_entries(db_type: str, lib_id: int, prefix: str, urn_prefix: str):
-    rows = OpdsRepository.get_series_entries(db_type, lib_id)
+def get_series_entries(db_type: str, lib_id: int, prefix: str, urn_prefix: str, *, account=None):
+    rows = OpdsRepository.get_series_entries(db_type, lib_id, account=account)
     return [
         {
-            'id': f"urn:{urn_prefix}:series:{lib_id}:{i}",
+            'id': f"urn:{urn_prefix}:series:{lib_id}:name:{_encode_url_segment(s['series_name'] or '')}",
             'title': s['series_name'] or '기타',
             'type': 'navigation',
-            'href': f"{prefix}/{lib_id}/{_encode_url_segment(s['series_name'] if s['series_name'] else EMPTY_SERIES_TOKEN)}",
-            'cover': s['cover_image'],
+            'href': _series_feed_href(prefix, lib_id, s['series_name']),
+            'cover': scoped_reference(db_type, s.get('cover_book_id'), 'cover', s['cover_image']),
             'cover_url': None if s['cover_image'] else _build_fallback_cover_href(s['series_name'] or '기타', 'text'),
             'cover_mime': 'image/svg+xml' if not s['cover_image'] else None,
         }
-        for i, s in enumerate(rows)
+        for s in rows
     ]
 
 
@@ -123,41 +145,43 @@ def _attach_pse_links(db_type: str, entries: list, is_app_opds: bool) -> None:
             entry['pse_count'] = count
 
 
-def _build_stream_href(file_path: str, db_type: str, book_id: int, is_app_opds: bool = False) -> str:
+def _app_stream_link(path: str, db_type: str, book_id: int, is_app_opds: bool) -> dict:
     if not is_app_opds:
-        return None
-    ext = os.path.splitext(file_path or '')[1].lower()
-    prefix = '/app-opds'
-    if ext in ('.zip', '.cbz', '.imgdir') or file_path.lower().endswith('.imgdir'):
-        return f"{prefix}/api/media/stream?db_type={db_type}&book_id={book_id}&page_idx=0"
-    elif ext == '.txt':
-        return f"{prefix}/api/media/txt?db_type={db_type}&book_id={book_id}"
-    elif ext in ('.epub', '.pdf'):
-        return f"{prefix}/api/media/pdf?db_type={db_type}&book_id={book_id}"
-    return None
+        return {}
+    ext = os.path.splitext(path or '')[1].lower()
+    query = f'db_type={db_type}&book_id={book_id}'
+    if ext in PSE_STREAM_EXTENSIONS or path.lower().endswith('.imgdir'):
+        return {'stream_href': f'/app-opds/api/media/stream?{query}&page_idx=0&format=jpeg',
+                'stream_mime': 'image/jpeg'}
+    if ext == '.txt':
+        return {'stream_href': f'/app-opds/api/media/txt?{query}'}
+    if ext in ('.epub', '.pdf'):
+        return {'stream_href': f'/app-opds/api/media/pdf?{query}'}
+    return {}
 
 
-def get_book_entries(db_type: str, lib_id: int, series_name: str, download_prefix: str, urn_prefix: str, limit: int = None, offset: int = 0):
-    total = OpdsRepository.get_book_entries_count(db_type, lib_id, series_name)
-    books = OpdsRepository.get_book_entries(db_type, lib_id, series_name, limit, offset)
+def get_book_entries(db_type: str, lib_id: int, series_name: str, download_prefix: str, urn_prefix: str, limit: int = None, offset: int = 0, *, account=None):
+    total = OpdsRepository.get_book_entries_count(db_type, lib_id, series_name, account=account)
+    books = OpdsRepository.get_book_entries(db_type, lib_id, series_name, limit, offset, account=account)
     is_app_opds = 'app' in urn_prefix
 
     entries = []
     for b in books:
-        ext = os.path.splitext(b['file_path'] or '')[1].lower().replace('.', '') or 'text'
-        mime = _guess_mime_type(b['file_path'])
-        stream_href = _build_stream_href(b['file_path'], db_type, b['id'], is_app_opds)
+        media_path = _catalog_media_path(b['file_path']) or ''
+        ext = os.path.splitext(media_path)[1].lower().replace('.', '') or 'text'
+        mime = _guess_mime_type(media_path)
         entries.append({
             'id': f"urn:{urn_prefix}:book:{b['id']}",
             'title': b['title'],
             'summary': b['summary'],
             'type': 'acquisition',
             'href': f"{download_prefix}/{b['id']}",
-            'stream_href': stream_href,
+            **_app_stream_link(media_path, db_type, b['id'], is_app_opds),
             'book_id': b['id'],
-            'file_path': b['file_path'],
+            'file_path': media_path,
+            'author': b.get('author'),
             'mime': mime,
-            'cover': b['cover_image'],
+            'cover': scoped_reference(db_type, b.get('id'), 'cover', b['cover_image']),
             'cover_url': None if b['cover_image'] else _build_fallback_cover_href(b['title'], ext),
             'cover_mime': 'image/svg+xml' if not b['cover_image'] else None,
         })
@@ -165,24 +189,36 @@ def get_book_entries(db_type: str, lib_id: int, series_name: str, download_prefi
     return entries, total
 
 
-def get_recently_added_entries(db_type: str, download_prefix: str, urn_prefix: str):
-    books = OpdsRepository.get_recently_added_entries(db_type)
+def get_recently_added_entries(db_type: str, download_prefix: str, urn_prefix: str, *, account=None):
+    books = OpdsRepository.get_recently_added_entries(db_type, account=account)
+    return _book_acquisition_entries(db_type, download_prefix, urn_prefix, books)
+
+
+def get_favorite_books_page(db_type, download_prefix, urn_prefix, account, limit, offset):
+    from repositories.opds_visibility import favorite_books
+
+    rows = favorite_books(db_type, account, limit + 1, offset)
+    return _book_acquisition_entries(db_type, download_prefix, urn_prefix, rows[:limit]), len(rows) > limit
+
+
+def _book_acquisition_entries(db_type, download_prefix, urn_prefix, books):
     is_app_opds = 'app' in urn_prefix
     entries = []
-    for i, b in enumerate(books):
-        ext = os.path.splitext(b['file_path'] or '')[1].lower().replace('.', '') or 'text'
-        stream_href = _build_stream_href(b['file_path'], db_type, b['id'], is_app_opds)
+    for b in books:
+        media_path = _catalog_media_path(b['file_path']) or ''
+        ext = os.path.splitext(media_path)[1].lower().replace('.', '') or 'text'
         entries.append({
-            'id': f"urn:{urn_prefix}:new:{i}",
+            'id': f"urn:{urn_prefix}:book:{b['id']}",
             'title': b['title'],
             'summary': '',
             'type': 'acquisition',
             'href': f"{download_prefix}/{b['id']}",
-            'stream_href': stream_href,
+            **_app_stream_link(media_path, db_type, b['id'], is_app_opds),
             'book_id': b['id'],
-            'file_path': b['file_path'],
-            'mime': _guess_mime_type(b['file_path']),
-            'cover': b['cover_image'],
+            'file_path': media_path,
+            'author': b.get('author'),
+            'mime': _guess_mime_type(media_path),
+            'cover': scoped_reference(db_type, b.get('id'), 'cover', b['cover_image']),
             'cover_url': None if b['cover_image'] else _build_fallback_cover_href(b['title'], ext),
             'cover_mime': 'image/svg+xml' if not b['cover_image'] else None,
         })
@@ -190,13 +226,13 @@ def get_recently_added_entries(db_type: str, download_prefix: str, urn_prefix: s
     return entries
 
 
-def get_favorite_entries(db_type: str, download_prefix: str, urn_prefix: str, user_id: int):
-    books = OpdsRepository.get_favorite_entries(db_type, user_id)
+def get_favorite_entries(db_type: str, download_prefix: str, urn_prefix: str, user_id: int, *, account=None):
+    books = OpdsRepository.get_favorite_entries(db_type, user_id, account=account)
     is_app_opds = 'app' in urn_prefix
     entries = []
-    for i, b in enumerate(books):
-        ext = os.path.splitext(b['file_path'] or '')[1].lower().replace('.', '') or 'text'
-        stream_href = _build_stream_href(b['file_path'], db_type, b['id'], is_app_opds)
+    for b in books:
+        media_path = _catalog_media_path(b['file_path']) or ''
+        ext = os.path.splitext(media_path)[1].lower().replace('.', '') or 'text'
         cnt = int(b.get('book_count', 1) or 1)
         if cnt > 1:
             series_name = b['title']
@@ -207,27 +243,28 @@ def get_favorite_entries(db_type: str, download_prefix: str, urn_prefix: str, us
             else:
                 feed_prefix = download_prefix.replace('/download', '/series')
             entries.append({
-                'id': f"urn:{urn_prefix}:favorite:series:{i}",
+                'id': f"urn:{urn_prefix}:favorite:series:name:{_encode_url_segment(series_name)}",
                 'title': f"{series_name} ({cnt}권)",
                 'summary': f"총 {cnt}권 포함",
                 'type': 'navigation',
-                'href': f"{feed_prefix}/all/{_encode_url_segment(series_name)}",
-                'cover': b['cover_image'],
+                'href': _series_feed_href(feed_prefix, 'all', series_name),
+                'cover': scoped_reference(db_type, b.get('id'), 'cover', b['cover_image']),
                 'cover_url': None if b['cover_image'] else _build_fallback_cover_href(series_name, 'text'),
                 'cover_mime': 'image/svg+xml' if not b['cover_image'] else None,
             })
         else:
             entries.append({
-                'id': f"urn:{urn_prefix}:favorite:{i}",
+                'id': f"urn:{urn_prefix}:book:{b['id']}",
                 'title': b['title'],
                 'summary': '',
                 'type': 'acquisition',
                 'href': f"{download_prefix}/{b['id']}",
-                'stream_href': stream_href,
+                **_app_stream_link(media_path, db_type, b['id'], is_app_opds),
                 'book_id': b['id'],
-                'file_path': b['file_path'],
-                'mime': _guess_mime_type(b['file_path']),
-                'cover': b['cover_image'],
+                'file_path': media_path,
+                'author': b.get('author'),
+                'mime': _guess_mime_type(media_path),
+                'cover': scoped_reference(db_type, b.get('id'), 'cover', b['cover_image']),
                 'cover_url': None if b['cover_image'] else _build_fallback_cover_href(b['title'], ext),
                 'cover_mime': 'image/svg+xml' if not b['cover_image'] else None,
             })
@@ -235,7 +272,7 @@ def get_favorite_entries(db_type: str, download_prefix: str, urn_prefix: str, us
     return entries
 
 
-def get_recently_read_entries(db_type: str, download_prefix: str, urn_prefix: str, user_id: int = None):
+def get_recently_read_entries(db_type: str, download_prefix: str, urn_prefix: str, user_id: int = None, *, account=None):
     # 표시 건수 설정 조회
     from repositories.reading_progress_repository import ReadingProgressRepository
     row_limit = ReadingProgressRepository.get_settings_value(db_type, 'RECENT_BOOKS_LIMIT')
@@ -246,27 +283,28 @@ def get_recently_read_entries(db_type: str, download_prefix: str, urn_prefix: st
     if user_id is None:
         books = OpdsRepository.get_recently_read_entries_all(db_type, limit)
     else:
-        books = OpdsRepository.get_recently_read_entries_by_user(db_type, user_id, limit)
+        books = OpdsRepository.get_recently_read_entries_by_user(db_type, user_id, limit, account=account)
 
     is_app_opds = 'app' in urn_prefix
     entries = []
-    for i, b in enumerate(books):
+    for b in books:
+        media_path = _catalog_media_path(b['file_path']) or ''
         title = b['title']
         if _is_corrupted_title(title):
-            title = _extract_title_from_path(b['file_path'])
-        ext = os.path.splitext(b['file_path'] or '')[1].lower().replace('.', '') or 'text'
-        stream_href = _build_stream_href(b['file_path'], db_type, b['id'], is_app_opds)
+            title = _extract_title_from_path(media_path)
+        ext = os.path.splitext(media_path)[1].lower().replace('.', '') or 'text'
         entries.append({
-            'id': f"urn:{urn_prefix}:read:{i}",
+            'id': f"urn:{urn_prefix}:book:{b['id']}",
             'title': title,
             'summary': '',
             'type': 'acquisition',
             'href': f"{download_prefix}/{b['id']}",
-            'stream_href': stream_href,
+            **_app_stream_link(media_path, db_type, b['id'], is_app_opds),
             'book_id': b['id'],
-            'file_path': b['file_path'],
-            'mime': _guess_mime_type(b['file_path']),
-            'cover': b['cover_image'],
+            'file_path': media_path,
+            'author': b.get('author'),
+            'mime': _guess_mime_type(media_path),
+            'cover': scoped_reference(db_type, b.get('id'), 'cover', b['cover_image']),
             'cover_url': None if b['cover_image'] else _build_fallback_cover_href(title, ext),
             'cover_mime': 'image/svg+xml' if not b['cover_image'] else None,
         })
@@ -275,15 +313,16 @@ def get_recently_read_entries(db_type: str, download_prefix: str, urn_prefix: st
 
 
 def search_books_entries(db_type: str, query: str, download_prefix: str, urn_prefix: str,
-                         limit: int = 100, offset: int = 0, user_id=None, role=None):
+                         limit: int = 100, offset: int = 0, user_id=None, role=None, *, account=None):
     books, total = OpdsRepository.search_books_like(
-        db_type, query, limit, offset, user_id=user_id, role=role
+        db_type, query, limit, offset, user_id=user_id, role=role, account=account
     )
     is_app_opds = 'app' in urn_prefix
     
     entries = []
     for b in books:
-        format_label, format_term = _get_search_format_info(b['file_path'], b.get('file_format', ''))
+        media_path = _catalog_media_path(b['file_path']) or ''
+        format_label, format_term = _get_search_format_info(media_path, b.get('file_format', ''))
         desc = b['summary'] or ""
         if not desc:
             meta = []
@@ -293,22 +332,22 @@ def search_books_entries(db_type: str, query: str, download_prefix: str, urn_pre
                 meta.append(f"저자: {b['author']}")
             desc = " / ".join(meta) if meta else "상세 설명 없음"
         desc = f"형식: {format_label} · {desc}"
-        ext = os.path.splitext(b['file_path'] or '')[1].lower().replace('.', '') or 'text'
-        stream_href = _build_stream_href(b['file_path'], db_type, b['id'], is_app_opds)
+        ext = os.path.splitext(media_path)[1].lower().replace('.', '') or 'text'
             
         entries.append({
-            'id': f"urn:{urn_prefix}:search:{b['id']}",
+            'id': f"urn:{urn_prefix}:book:{b['id']}",
             'title': f"[{format_label}] {b['title']}",
             'summary': desc,
             'format_label': format_label,
             'format_term': format_term,
             'type': 'acquisition',
             'href': f"{download_prefix}/{b['id']}",
-            'stream_href': stream_href,
+            **_app_stream_link(media_path, db_type, b['id'], is_app_opds),
             'book_id': b['id'],
-            'file_path': b['file_path'],
-            'mime': _guess_mime_type(b['file_path']),
-            'cover': b['cover_image'],
+            'file_path': media_path,
+            'author': b.get('author'),
+            'mime': _guess_mime_type(media_path),
+            'cover': scoped_reference(db_type, b.get('id'), 'cover', b['cover_image']),
             'cover_url': None if b['cover_image'] else _build_fallback_cover_href(b['title'], ext),
             'cover_mime': 'image/svg+xml' if not b['cover_image'] else None,
         })

@@ -15,6 +15,9 @@ import threading
 
 import yaml
 
+from utils.http_errors import failure_details
+from utils.i18n import _t
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 THEMES_DIR = os.path.join(BASE_DIR, 'themes')
 
@@ -36,7 +39,7 @@ RGB_TRIPLET_VARS = {'app-panel-rgb', 'app-panel-border-rgb'}
 BUILTIN_THEME_IDS = {'purple', 'dark', 'light', 'sepia', 'blue', 'aquamarine', 'ironman', 'epaper'}
 
 ID_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,31}$')
-HEX_RE = re.compile(r'^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?([0-9a-fA-F]{2})?$')
+HEX_RE = re.compile(r'^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$')
 RGB_TRIPLET_RE = re.compile(r'^\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*$')
 
 _lock = threading.Lock()
@@ -74,7 +77,7 @@ def _validate_theme_dict(data, filename):
 
     unknown_keys = set(raw_vars.keys()) - REQUIRED_VARS_SET
     if unknown_keys:
-        return False, f"화이트리스트에 없는 키 포함: {', '.join(sorted(unknown_keys))}", None
+        return False, '지원하지 않는 색상 키가 있습니다.', None
 
     missing_keys = REQUIRED_VARS_SET - set(raw_vars.keys())
     if missing_keys:
@@ -88,17 +91,17 @@ def _validate_theme_dict(data, filename):
         value = value.strip()
         if key in RGB_TRIPLET_VARS:
             if not _validate_rgb_triplet(value):
-                return False, f"'{key}' 값이 'R, G, B'(0-255) 형식이 아님: {value}", None
+                return False, f"'{key}' 값이 'R, G, B'(0-255) 형식이 아님", None
         else:
             if not HEX_RE.match(value):
-                return False, f"'{key}' 값이 hex 색상(#rgb/#rrggbb/#rrggbbaa)이 아님: {value}", None
+                return False, f"'{key}' 값이 hex 색상(#rgb/#rrggbb/#rrggbbaa)이 아님", None
         cleaned_vars[key] = value
 
     return True, None, {'id': theme_id, 'label': label.strip(), 'vars': cleaned_vars}
 
 
-def load_themes():
-    """themes/*.yaml, *.yml 을 스캔해 캐시를 갱신한다. (loaded_count, rejected_count) 반환."""
+def rescan_themes():
+    """Refresh the cache and return the count and rejections from this scan."""
     themes = []
     rejected = []
     seen_ids = set()
@@ -113,8 +116,15 @@ def load_themes():
             try:
                 with open(full_path, 'r', encoding='utf-8') as fh:
                     data = yaml.safe_load(fh)
-            except Exception as e:
-                rejected.append({'file': entry, 'reason': f'YAML 파싱 실패: {e}'})
+            except (yaml.YAMLError, UnicodeError) as error:
+                mark = getattr(error, 'problem_mark', None)
+                reason = (_t('api.err_theme_yaml_at', line=mark.line + 1, column=mark.column + 1)
+                          if mark is not None else _t('api.err_theme_yaml'))
+                rejected.append({'file': entry, 'reason': reason})
+                continue
+            except Exception as error:
+                details = failure_details(error, 'theme_file_read_failed', 'api.err_theme_file_read')
+                rejected.append({'file': entry, 'reason': details['error'], 'error_id': details['error_id']})
                 continue
 
             ok, reason, cleaned = _validate_theme_dict(data, entry)
@@ -133,7 +143,12 @@ def load_themes():
         _cache['themes'] = themes
         _cache['rejected'] = rejected
 
-    return len(themes), len(rejected)
+    return len(themes), list(rejected)
+
+
+def load_themes():
+    loaded, rejected = rescan_themes()
+    return loaded, len(rejected)
 
 
 def get_themes():
@@ -146,6 +161,52 @@ def get_last_rejected():
         return list(_cache['rejected'])
 
 
+def _opaque_rgb(value):
+    digits = value[1:]
+    if len(digits) == 3:
+        digits = ''.join(char * 2 for char in digits)
+    if len(digits) == 8 and digits[6:].lower() != 'ff':
+        return None
+    return tuple(int(digits[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _relative_luminance(rgb):
+    srgb = (component / 255 for component in rgb)
+    linear = (channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+              for channel in srgb)
+    return sum(channel * weight for channel, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+
+def _accent_deep(accent, ink):
+    accent_rgb = _opaque_rgb(accent)
+    ink_rgb = _opaque_rgb(ink)
+    if accent_rgb is None or ink_rgb is None:
+        # With translucent colors the container sets the effective colors.
+        # Avoid darkening a configured pair differently at the two ends.
+        return 'var(--app-accent)'
+
+    ink_luminance = _relative_luminance(ink_rgb)
+    accent_luminance = _relative_luminance(accent_rgb)
+    lighter_background = accent_luminance >= ink_luminance
+
+    def contrast(background):
+        lighter, darker = (background, ink_luminance) if lighter_background else (ink_luminance, background)
+        return (lighter + 0.05) / (darker + 0.05)
+
+    if contrast(accent_luminance) < 4.5:
+        return None
+    # Account for 8-bit rendering at the end of the gradient. Rounding in
+    # the direction of the foreground gives the lowest possible contrast.
+    rounding = 0 if lighter_background else 99
+    for percent in range(70, 100):
+        mixed = ((channel * percent + rounding) // 100 for channel in accent_rgb)
+        if contrast(_relative_luminance(mixed)) >= 4.5:
+            if percent == 70:
+                return None
+            return f'color-mix(in srgb, var(--app-accent) {percent}%, black)'
+    return 'var(--app-accent)'
+
+
 def generate_css():
     """검증 통과한 테마들을 `[data-app-theme="id"] { --app-x: value; }` CSS 텍스트로 변환."""
     parts = []
@@ -153,6 +214,9 @@ def generate_css():
         lines = [f'[data-app-theme="{theme["id"]}"] {{']
         for key, value in theme['vars'].items():
             lines.append(f'    --{key}: {value};')
+        accent_deep = _accent_deep(theme['vars']['app-accent'], theme['vars']['app-accent-contrast'])
+        if accent_deep:
+            lines.append(f'    --app-accent-deep: {accent_deep};')
         lines.append('}')
         parts.append('\n'.join(lines))
     return '\n\n'.join(parts)

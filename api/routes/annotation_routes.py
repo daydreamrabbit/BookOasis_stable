@@ -1,94 +1,77 @@
-# -*- coding: utf-8 -*-
-from flask import Blueprint, request, jsonify, session
+from flask import Blueprint, g, jsonify, request
+
+from api.helpers.reader_notes import (
+    prepare_reader_notes_request, private_reader_notes, reject_reader_note,
+)
+from api.query_errors import query_failure
+from utils.http_errors import request_rejection
+from utils.reader_note_errors import ReaderNoteInputError
 from services.annotation_service import AnnotationService
 
+
 annotation_bp = Blueprint('annotations', __name__)
+annotation_bp.before_request(prepare_reader_notes_request)
+annotation_bp.after_request(private_reader_notes)
 
-def _get_current_user_info():
-    user_id = session.get('user_id')
-    role = session.get('role')
-    if not user_id:
-        user_dict = session.get('user')
-        if isinstance(user_dict, dict):
-            user_id = user_dict.get('id')
-            role = user_dict.get('role')
-    return user_id, role
-
-def _get_target_db():
-    raw_type = request.args.get('db_type', 'general')
-    if raw_type not in ('general', 'adult'):
-        return 'general'
-    return raw_type
 
 @annotation_bp.route('/api/v1/books/<int:book_id>/annotations', methods=['GET'])
 def get_book_annotations(book_id):
-    user_id, role = _get_current_user_info()
-    if not user_id:
-        return jsonify({'error': '로그인이 필요합니다.'}), 401
-
-    db_type = _get_target_db()
+    db_type, user_id = g.reader_note_access
     try:
         annotations = AnnotationService.get_book_annotations(db_type, book_id, user_id)
-        return jsonify({'success': True, 'annotations': annotations})
-    except Exception as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify(success=True, annotations=annotations)
+    except Exception as error:
+        return query_failure(error)
+
 
 @annotation_bp.route('/api/v1/books/<int:book_id>/annotations', methods=['POST'])
 def create_annotation(book_id):
-    user_id, role = _get_current_user_info()
-    if not user_id:
-        return jsonify({'error': '로그인이 필요합니다.'}), 401
-
-    db_type = _get_target_db()
-    data = request.get_json() or {}
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return request_rejection(400, 'expected_json_object', 'api.expected_json_object')
+    db_type, user_id = g.reader_note_access
     try:
         annotation_id = AnnotationService.create_annotation(
             db_type, book_id, user_id,
-            format=data.get('format'),
-            chapter_idx=data.get('chapter_idx'),
-            start_offset=data.get('start_offset'),
-            end_offset=data.get('end_offset'),
-            quote=data.get('quote'),
-            prefix=data.get('prefix'),
-            suffix=data.get('suffix'),
-            color=data.get('color'),
-            note=data.get('note'),
+            format=payload.get('format'),
+            chapter_idx=payload.get('chapter_idx'),
+            start_offset=payload.get('start_offset'),
+            end_offset=payload.get('end_offset'),
+            quote=payload.get('quote'),
+            prefix=payload.get('prefix'),
+            suffix=payload.get('suffix'),
+            color=payload.get('color'),
+            note=payload.get('note'),
         )
-        return jsonify({'success': True, 'annotation_id': annotation_id})
-    except ValueError as e:
-        return jsonify({'error': str(e)}), 400
-    except Exception as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify(success=True, annotation_id=annotation_id)
+    except ReaderNoteInputError as error:
+        return reject_reader_note(error)
+    except Exception as error:
+        return query_failure(error)
+
 
 @annotation_bp.route('/api/v1/annotations/<int:annotation_id>', methods=['PUT'])
 def update_annotation(annotation_id):
-    user_id, role = _get_current_user_info()
-    if not user_id:
-        return jsonify({'error': '로그인이 필요합니다.'}), 401
-
-    db_type = _get_target_db()
-    data = request.get_json() or {}
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return request_rejection(400, 'expected_json_object', 'api.expected_json_object')
+    db_type, user_id = g.reader_note_access
     try:
         success = AnnotationService.update_annotation(
-            db_type, annotation_id, user_id,
-            color=data.get('color'),
-            note=data.get('note'),
+            db_type, annotation_id, user_id, color=payload.get('color'), note=payload.get('note'),
         )
-        return jsonify({'success': success})
-    except ValueError as e:
-        return jsonify({'error': str(e)}), 400
-    except Exception as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify(success=success)
+    except ReaderNoteInputError as error:
+        return reject_reader_note(error)
+    except Exception as error:
+        return query_failure(error)
+
 
 @annotation_bp.route('/api/v1/annotations/<int:annotation_id>', methods=['DELETE'])
 def delete_annotation(annotation_id):
-    user_id, role = _get_current_user_info()
-    if not user_id:
-        return jsonify({'error': '로그인이 필요합니다.'}), 401
-
-    db_type = _get_target_db()
+    db_type, user_id = g.reader_note_access
     try:
         success = AnnotationService.delete_annotation(db_type, annotation_id, user_id)
-        return jsonify({'success': success})
-    except Exception as e:
-        return jsonify({'error': str(e)}), 400
+        return jsonify(success=success)
+    except Exception as error:
+        return query_failure(error)

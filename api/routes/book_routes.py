@@ -1,16 +1,24 @@
-from api.helpers.route_helpers import error_response
 # -*- coding: utf-8 -*-
 import os
 import mimetypes
-from flask import Blueprint, request, jsonify, session, send_file
+from flask import Blueprint, current_app, request, jsonify, session, send_file
 
 from services.book_service import BookService
 from services.book_detail_service import BookDetailService
 from services.metadata_service import MetadataService
 from services.book_info_service import BookInfoService
-from services.series_delete_service import SeriesDeleteService
+from services.series_delete_service import SeriesDeleteBusy, SeriesDeleteInputError, SeriesDeleteService
 from api.auth import login_required, check_adult_permission, check_download_permission, check_book_rating_permission, admin_required
+from api.helpers.validation import parse_media_id
+from api.query_errors import database_busy, query_failure
+from utils.http_errors import failure_response, protect_reference, request_rejection
+from repositories.category_repository import CategoryRepository
+from repositories.opds_visibility import book_file
+from repositories.series_delete_repository_shared import SeriesDeleteSelectionError
 from utils.i18n import _t
+from utils.media_types import MEDIA_DB_TYPES
+from utils.request_reference import request_reference
+from werkzeug.exceptions import RequestedRangeNotSatisfiable
 
 book_routes_bp = Blueprint('media_book_routes', __name__)
 
@@ -21,44 +29,88 @@ def series_cover_ratios():
     """Personal, persistent display preferences, isolated by user and DB type."""
     import hashlib
     import database
-    payload = request.get_json(silent=True) or {}
+    reading = request.method in ('GET', 'HEAD')
+    payload = {} if reading else request.get_json(silent=True)
     if not isinstance(payload, dict):
-        return jsonify(success=False, error='JSON 객체가 필요합니다.'), 400
-    db_type = request.args.get('type') if request.method == 'GET' else payload.get('type')
-    if db_type not in ('general', 'adult', 'audiobook', 'video'):
-        return jsonify(success=False, error='잘못된 도서 유형입니다.'), 400
+        return request_rejection(400, 'expected_json_object', 'api.expected_json_object')
+    db_type = request.args.get('type') if reading else payload.get('type')
+    if db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'invalid_media_type', 'api.err_invalid_media_type')
     if not check_adult_permission(db_type):
-        return jsonify(success=False, error='접근 권한이 없습니다.'), 403
-    prefix = f'series-cover-ratio:{int(session["user_id"])}:'
-    with database.connection(db_type) as conn:
-        cur = conn.cursor()
-        if request.method == 'GET':
-            cur.execute('SELECT `key`,value FROM settings WHERE `key` LIKE ?', (prefix+'%',))
-            return jsonify(success=True, ratios={r['key'][len(prefix):]: r['value'] for r in cur.fetchall()})
-        ratio = payload.get('ratio')
-        if ratio not in ('inherit', '16:9'):
-            return jsonify(success=False, error='잘못된 표지 비율입니다.'), 400
+        return request_rejection(403, 'media_access_forbidden', 'api.err_no_adult_access')
+    user_id = session['user_id']
+    prefix = f'series-cover-ratio:{int(user_id)}:'
+    if reading:
         try:
-            book_id = int(payload.get('book_id'))
-        except (ValueError, TypeError):
-            return jsonify(success=False, error='도서를 선택해 주세요.'), 400
+            with database.connection(db_type) as conn:
+                cur = conn.cursor()
+                cur.execute('SELECT `key`,value FROM settings WHERE `key` LIKE ?', (prefix + '%',))
+                ratios = {row['key'][len(prefix):]: row['value'] for row in cur.fetchall()}
+            data = {'success': True, 'ratios': ratios}
+            if request.args.get('include_library_defaults') == '1':
+                libraries = CategoryRepository.get_libraries_by_user_permissions(db_type, user_id)
+                data['library_defaults'] = [
+                    {
+                        'id': library['id'],
+                        'cover_aspect_ratio': library.get('cover_aspect_ratio') or '4:3',
+                        'content_kind': library.get('content_kind') or 'unspecified',
+                    }
+                    for library in libraries if not int(library.get('pending_delete') or 0)
+                ]
+        except Exception as error:
+            return query_failure(error)
+        response = jsonify(data)
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+        return response
+
+    ratio = payload.get('ratio')
+    if ratio not in ('inherit', '16:9'):
+        return request_rejection(400, 'series_cover_ratio_invalid', 'api.series_cover_ratio_invalid')
+    book_id = parse_media_id(payload.get('book_id'))
+    if book_id is None:
+        return request_rejection(400, 'series_cover_book_invalid', 'api.card_book_invalid')
+    try:
         from services.category_service import CategoryService
-        allowed = {int(lib['id']) for lib in CategoryService.get_libraries(db_type, user_id=session['user_id'], role=session.get('role'))}
-        cur.execute('SELECT library_id,series_name FROM books WHERE id=? AND COALESCE(is_deleted,0)=0', (book_id,))
-        book = cur.fetchone()
-        if not book or book['library_id'] not in allowed or not check_book_rating_permission(db_type, book_id):
-            return jsonify(success=False, error='도서 접근 권한이 없습니다.'), 403
-        identity = str(book['library_id']) + '\n' + (str(book['series_name'] or '').strip() or f'book:{book_id}')
-        digest = hashlib.sha256(identity.encode()).hexdigest()
-        key = prefix + digest
-        if ratio == 'inherit':
-            cur.execute('DELETE FROM settings WHERE `key`=?', (key,))
-        elif database.is_mariadb_mode():
-            cur.execute('INSERT INTO settings (`key`,value) VALUES (?,?) ON DUPLICATE KEY UPDATE value=VALUES(value)', (key,ratio))
-        else:
-            cur.execute('INSERT INTO settings (`key`,value) VALUES (?,?) ON CONFLICT(`key`) DO UPDATE SET value=excluded.value', (key,ratio))
-        conn.commit()
+        allowed = {
+            int(library['id']) for library in CategoryService.get_libraries(
+                db_type, user_id=user_id, role=session.get('role')
+            )
+        }
+        with database.connection(db_type) as conn:
+            cur = conn.cursor()
+            cur.execute('SELECT library_id,series_name FROM books WHERE id=? AND COALESCE(is_deleted,0)=0', (book_id,))
+            book = cur.fetchone()
+            if not book or book['library_id'] not in allowed or not check_book_rating_permission(db_type, book_id):
+                return request_rejection(403, 'series_cover_forbidden', 'api.series_cover_forbidden')
+            identity = str(book['library_id']) + '\n' + (str(book['series_name'] or '').strip() or f'book:{book_id}')
+            digest = hashlib.sha256(identity.encode()).hexdigest()
+            key = prefix + digest
+            if ratio == 'inherit':
+                cur.execute('DELETE FROM settings WHERE `key`=?', (key,))
+            elif database.is_mariadb_mode():
+                cur.execute('INSERT INTO settings (`key`,value) VALUES (?,?) ON DUPLICATE KEY UPDATE value=VALUES(value)', (key, ratio))
+            else:
+                cur.execute('INSERT INTO settings (`key`,value) VALUES (?,?) ON CONFLICT(`key`) DO UPDATE SET value=excluded.value', (key, ratio))
+            conn.commit()
+    except Exception as error:
+        return query_failure(error)
     return jsonify(success=True, key=digest, ratio=ratio)
+
+
+def _series_delete_rejection(code, status=400):
+    return request_rejection(status, f'series_delete_{code}', f'api.series_delete.{code}')
+
+
+def _series_delete_failure(error):
+    if isinstance(error, SeriesDeleteInputError):
+        return _series_delete_rejection(error.code)
+    if isinstance(error, SeriesDeleteSelectionError):
+        return _series_delete_rejection('selection_changed')
+    if isinstance(error, SeriesDeleteBusy) or database_busy(error):
+        return failure_response(error, 503, 'series_delete_busy', 'api.err_query_busy')
+    return failure_response(error, 500, 'series_delete_failed', 'api.series_delete.failed')
 
 
 @book_routes_bp.route('/api/media/series/delete-data-batch', methods=['POST'])
@@ -66,51 +118,45 @@ def series_cover_ratios():
 def delete_series_data_batch():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
-        return jsonify(success=False, error='JSON 객체가 필요합니다.'), 400
+        return request_rejection(400, 'expected_json_object', 'api.expected_json_object')
     try:
         result = SeriesDeleteService.delete_series_batch(data.get('type', 'general'), data.get('targets'))
-        return jsonify(success=True, **result)
-    except ValueError as exc:
-        return jsonify(success=False, error=str(exc)), 400
-    except RuntimeError as exc:
-        return jsonify(success=False, error=str(exc)), 409
-    except Exception:
-        return jsonify(success=False, error='시리즈 일괄 삭제 중 오류가 발생했습니다.'), 500
+    except Exception as error:
+        return _series_delete_failure(error)
+    for item in result['results']:
+        if not item['success']:
+            item.update(error=_t('api.series_delete.not_found'), error_code='series_delete_not_found')
+    return protect_reference(jsonify(success=True, **result), request_reference())
 
 
 @book_routes_bp.route('/api/media/series/delete-data', methods=['POST'])
 @admin_required
 def delete_series_data():
     """원본 도서 파일은 유지하고 시리즈의 DB 데이터와 생성 이미지 파일만 삭제한다."""
-    data = request.get_json(silent=True) or request.form
+    data = request.get_json(silent=True) if request.is_json else request.form
+    if request.is_json and not isinstance(data, dict):
+        return request_rejection(400, 'expected_json_object', 'api.expected_json_object')
     db_type = str(data.get('type', 'general') or '').strip().lower()
-
-    try:
-        book_id = int(data.get('book_id'))
-        library_id = int(data.get('library_id'))
-        if book_id <= 0 or library_id <= 0:
-            raise ValueError
-    except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': '올바른 도서와 라이브러리를 선택해 주세요.'}), 400
+    book_id = parse_media_id(data.get('book_id'))
+    library_id = parse_media_id(data.get('library_id'))
+    if book_id is None or library_id is None:
+        return _series_delete_rejection('invalid_target')
 
     try:
         result = SeriesDeleteService.delete_series_data(db_type, book_id, library_id)
-        if not result:
-            return jsonify({'success': False, 'error': '삭제할 시리즈를 찾을 수 없습니다.'}), 404
-        return jsonify({
-            'success': True,
-            'message': (
-                f'"{result["series_name"]}" 시리즈의 DB 데이터 {result["deleted_count"]}권과 '
-                f'생성 이미지 {result["deleted_media_count"]}개를 삭제했습니다. 원본 도서 파일은 유지됩니다.'
-            ),
-            'result': result,
-        })
-    except ValueError as exc:
-        return jsonify({'success': False, 'error': str(exc)}), 400
-    except RuntimeError as exc:
-        return jsonify({'success': False, 'error': str(exc)}), 409
-    except Exception as exc:
-        return jsonify({'success': False, 'error': f'시리즈 데이터 삭제 중 오류가 발생했습니다: {exc}'}), 500
+    except Exception as error:
+        return _series_delete_failure(error)
+    if not result:
+        return _series_delete_rejection('not_found', 404)
+    message = _t('api.series_delete.deleted', name=result['series_name'],
+                 books=result['deleted_count'], images=result['deleted_media_count'])
+    return protect_reference(jsonify(success=True, message=message, result=result), request_reference())
+
+def _metadata_edit_form_rejection(code, key, field):
+    response = request_rejection(400, code, key, invalid_field=field)
+    current_app.logger.warning('%s [%s] at %s', code, response.headers['X-Request-ID'], request.endpoint)
+    return response
+
 
 @book_routes_bp.route('/api/media/detail/edit', methods=['POST'])
 @admin_required
@@ -128,14 +174,27 @@ def edit_media_detail():
     tags        = request.form.get('tags', '').strip()
     books_lv    = request.form.get('books_lv', '').strip()
     cover_file  = request.files.get('cover_image')
-    audiobook_id = request.form.get('audiobook_id', '').strip()
+    audiobook_id = None
+    selected_audio = request.form.get('audiobook_id')
+    if db_type == 'audiobook' and selected_audio is not None:
+        audiobook_id = parse_media_id(selected_audio)
+        if audiobook_id is None:
+            return _metadata_edit_form_rejection('invalid_audiobook_id', 'api.err_edition_context', 'audiobook_id')
 
     if not series_name:
-        return jsonify({'success': False, 'error': _t('api.err_series_name_required')}), 400
+        return _metadata_edit_form_rejection('series_required', 'api.err_series_name_required', 'series')
 
     from services.content_rating_service import ALLOWED_BOOKS_LV_VALUES
     if books_lv and books_lv not in ALLOWED_BOOKS_LV_VALUES:
-        return jsonify({'success': False, 'error': _t('api.err_invalid_books_lv')}), 400
+        return _metadata_edit_form_rejection('metadata_edit_invalid_rating', 'api.err_invalid_books_lv', 'books_lv')
+
+    scope = {}
+    for name in ('library_id', 'representative_book_id'):
+        value = request.form.get(name, '').strip()
+        if value:
+            if not value.isascii() or not value.isdecimal() or len(value) > 18 or int(value) < 1:
+                return _metadata_edit_form_rejection('metadata_edit_invalid_edition', 'api.err_edition_context', name)
+            scope[name] = int(value)
 
     try:
         success, message = BookDetailService.update_media_detail(
@@ -151,32 +210,41 @@ def edit_media_detail():
             cover_file=cover_file,
             series_alias=series_alias,
             books_lv=books_lv or None,
-            audiobook_id=int(audiobook_id) if audiobook_id.isdigit() else None
+            audiobook_id=audiobook_id,
+            **scope,
         )
-        if success:
-            try:
-                from services.advanced_search_service import invalidate_options_cache
-                invalidate_options_cache(db_type)
-            except Exception:
-                pass
-            try:
-                from utils.redis_helper import redis_delete_pattern
-                redis_delete_pattern(f"cache:history*:{db_type}:*")
-                redis_delete_pattern(f"cache:recent_added*:{db_type}:*")
-            except Exception:
-                pass
-        return jsonify({'success': success, 'message': message if success else None, 'error': message if not success else None})
+        if not success:
+            reference = request_reference()
+            code = 'metadata_edit_rejected'
+            current_app.logger.warning('%s [%s] at %s', code, reference, request.endpoint)
+            response = jsonify(success=False, message=None, error=message, error_code=code, error_id=reference)
+            return protect_reference(response, reference)
+
+        try:
+            from utils.redis_helper import redis_delete_pattern
+            redis_delete_pattern(f"cache:history*:{db_type}:*")
+            redis_delete_pattern(f"cache:recent_added*:{db_type}:*")
+        except Exception:
+            pass
+        return jsonify(success=True, message=message, error=None)
     except Exception as e:
-        return error_response(e)
+        return query_failure(e)
 
 @book_routes_bp.route('/api/media/series/alias', methods=['POST', 'PATCH'])
 @admin_required
 def update_series_alias():
     """시리즈 전용 표시 별칭(series_alias) 수정 API"""
-    data = request.get_json(silent=True) or request.form
-    db_type      = data.get('type', 'general')
-    series_name  = data.get('series', '').strip()
-    series_alias = data.get('series_alias', '').strip()
+    data = request.get_json(silent=True)
+    if data is None:
+        data = request.form
+    if not isinstance(data, dict):
+        return request_rejection(400, 'invalid_alias_fields', 'api.book_mutation_request.invalid_alias_fields')
+    db_type = data.get('type', 'general')
+    series_name = data.get('series', '')
+    series_alias = data.get('series_alias', '')
+    if db_type not in MEDIA_DB_TYPES or not isinstance(series_name, str) or not isinstance(series_alias, str):
+        return request_rejection(400, 'invalid_alias_fields', 'api.book_mutation_request.invalid_alias_fields')
+    series_name, series_alias = series_name.strip(), series_alias.strip()
 
     if not series_name:
         return jsonify({'success': False, 'error': _t('api.err_series_name_required')}), 400
@@ -191,16 +259,23 @@ def update_series_alias():
         except Exception:
             pass
         return jsonify({'success': True, 'message': f'"{series_name}" 시리즈 별칭이 수정되었습니다.', 'series_alias': series_alias})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return failure_response(error, 500, 'series_alias_save_failed', 'api.book_mutation_request.series_alias_failed')
 
 @book_routes_bp.route('/api/media/books/<int:book_id>/alias', methods=['POST', 'PATCH'])
 @admin_required
 def update_book_alias(book_id):
     """단일 권수/도서 전용 표시 별칭(title_alias) 수정 API"""
-    data = request.get_json(silent=True) or request.form
-    db_type     = data.get('type', 'general')
-    title_alias = data.get('title_alias', '').strip()
+    data = request.get_json(silent=True)
+    if data is None:
+        data = request.form
+    if not isinstance(data, dict):
+        return request_rejection(400, 'invalid_alias_fields', 'api.book_mutation_request.invalid_alias_fields')
+    db_type = data.get('type', 'general')
+    title_alias = data.get('title_alias', '')
+    if db_type not in MEDIA_DB_TYPES or not isinstance(title_alias, str):
+        return request_rejection(400, 'invalid_alias_fields', 'api.book_mutation_request.invalid_alias_fields')
+    title_alias = title_alias.strip()
 
     try:
         from repositories.book_repository import BookRepository
@@ -212,14 +287,16 @@ def update_book_alias(book_id):
         except Exception:
             pass
         return jsonify({'success': True, 'message': f'도서(ID: {book_id}) 별칭이 수정되었습니다.', 'title_alias': title_alias})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return failure_response(error, 500, 'book_alias_save_failed', 'api.book_mutation_request.book_alias_failed')
 
 @book_routes_bp.route('/api/media/meta/recommend', methods=['GET'])
 @login_required
 def get_media_meta_recommend():
     """상세 설명이 비어있을 때, 유사한 시리즈 이름을 가진 메타데이터 추천"""
-    db_type     = request.args.get('type', 'general')
+    db_type = request.args.get('type', 'general')
+    if db_type not in MEDIA_DB_TYPES:
+        return jsonify(success=False, error=_t('api.err_invalid_media_type')), 400
     if not check_adult_permission(db_type):
         return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
     series_name = request.args.get('series', '')
@@ -228,206 +305,244 @@ def get_media_meta_recommend():
         return jsonify({'success': False, 'error': _t('api.err_series_name_missing')}), 400
         
     try:
-        recommends = MetadataService.get_meta_recommend(db_type, series_name)
+        account = {'id': session['user_id'], 'content_rating_max': session.get('content_rating_max', 18)}
+        recommends = MetadataService.get_meta_recommend(db_type, series_name, account)
         return jsonify({'success': True, 'recommends': recommends})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return failure_response(error, 500, 'library_query_failed', 'api.err_internal')
 
 @book_routes_bp.route('/api/media/meta/copy', methods=['POST'])
 @admin_required
 def copy_media_metadata():
-    """추천받은 메타데이터(저자, 출판사, 줄거리 등)를 지정 도서 시리즈에 수동으로 복사 복원"""
-    db_type       = request.form.get('type', 'general')
+    """Copy recommended metadata to the selected active series."""
+    db_type = request.form.get('type', 'general')
+    if db_type not in ('general', 'adult'):
+        return request_rejection(400, 'invalid_media_type', 'api.err_invalid_media_type', invalid_field='type')
+
     target_series = request.form.get('target_series', '').strip()
-    target_lib_id = request.form.get('target_library_id', '').strip()
-    source_book_id = request.form.get('source_book_id', '').strip()
-    
-    if not target_series or not target_lib_id or not source_book_id:
-        return jsonify({'success': False, 'error': _t('api.err_missing_params')}), 400
-        
+    if not target_series:
+        return request_rejection(400, 'series_required', 'api.err_series_name_required', invalid_field='target_series')
+    target_lib_id = parse_media_id(request.form.get('target_library_id'))
+    if target_lib_id is None:
+        return request_rejection(400, 'invalid_library_id', 'api.err_edition_context', invalid_field='target_library_id')
+    source_book_id = parse_media_id(request.form.get('source_book_id'))
+    if source_book_id is None:
+        return request_rejection(400, 'invalid_book_id', 'api.err_book_id_required', invalid_field='source_book_id')
+
     try:
-        success, message = MetadataService.copy_metadata(db_type, target_series, target_lib_id, source_book_id)
-        if success:
-            return jsonify({'success': True, 'message': message})
-        else:
-            return jsonify({'success': False, 'error': message}), 404
-    except Exception as e:
-        return error_response(e)
+        missing = MetadataService.copy_metadata(db_type, target_series, target_lib_id, source_book_id)
+        if missing:
+            code = f'metadata_copy_{missing}_missing'
+            return request_rejection(404, code, f'api.book_mutation_request.{code}')
+        return jsonify(success=True, message=_t('api.book_mutation_request.metadata_copy_saved', series=target_series))
+    except Exception as error:
+        if database_busy(error):
+            return query_failure(error)
+        return failure_response(error, 500, 'book_metadata_copy_failed', 'api.book_mutation_request.metadata_copy_failed')
+
+
+_BOOK_READ_ENDPOINTS = {'get_next_book_api', 'get_book_info', 'get_book_reader_info', 'download_book',
+                        'get_media_meta_recommend'}
+
+
+@book_routes_bp.after_request
+def private_book_read(response):
+    if request.endpoint and request.endpoint.rsplit('.', 1)[-1] in _BOOK_READ_ENDPOINTS:
+        response.cache_control.public = False
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+    return response
+
+
+def _lookup_reader_book(db_type, book_id, *, download=False, reader_info=False):
+    """Return a live book on an assigned, open shelf with this session's media and rating limits."""
+    if db_type not in ('general', 'adult'):
+        return None, request_rejection(404, 'book_not_found', 'api.err_book_not_found')
+    book_id = parse_media_id(book_id)
+    if book_id is None:
+        return None, request_rejection(400, 'invalid_book_id', 'api.err_book_id_required', invalid_field='book_id')
+    if not check_adult_permission(db_type):
+        return None, request_rejection(403, 'media_access_denied', 'api.err_no_adult_access')
+    if download and not check_download_permission():
+        return None, request_rejection(403, 'book_download_forbidden', 'api.err_no_download_access')
+    book = book_file(db_type, book_id, session['user_id'], reader_info=reader_info)
+    if book and not check_book_rating_permission(db_type, book_id):
+        return None, request_rejection(403, 'book_rating_forbidden', 'api.err_no_rating_access')
+    return book, None
+
 
 @book_routes_bp.route('/api/media/next-book', methods=['GET'])
 @login_required
 def get_next_book_api():
     """시리즈 내 다음 도서 권 정보 조회 API"""
     db_type = request.args.get('type', 'general')
-    if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
     book_id = request.args.get('book_id')
-    user_id = session.get('user_id', 1)
-    
     if not book_id:
-        return jsonify({'success': False, 'error': _t('api.err_book_id_missing')}), 400
-        
+        return request_rejection(400, 'invalid_book_id', 'api.err_book_id_missing', invalid_field='book_id')
     try:
-        next_book = BookService.get_next_book(db_type, book_id, user_id=user_id)
-        return jsonify({'success': True, 'next_book': next_book})
-    except Exception as e:
-        return error_response(e)
+        current, error = _lookup_reader_book(db_type, book_id)
+        if error:
+            return error
+        next_book = None
+        if current:
+            next_book = BookService.get_next_book(db_type, book_id, user_id=session['user_id'], current_book=current)
+        if next_book:
+            # The next item can use a different rating group (e.g. an image directory).
+            visible, denied = _lookup_reader_book(db_type, next_book['id'])
+            if (denied or not visible or visible['library_id'] != current['library_id']
+                    or visible['series_name'] != current['series_name'] or visible['file_path'] != next_book['file_path']):
+                next_book = None
+        return jsonify(success=True, next_book=next_book)
+    except Exception as error:
+        return query_failure(error)
+
 
 @book_routes_bp.route('/api/media/books/<int:book_id>/info', methods=['GET'])
 @login_required
 def get_book_info(book_id):
     """단일 도서의 메타정보 조회 (Viewer에서 total_pages=0일 때 동적 계산용)"""
     db_type = request.args.get('type', 'general')
-    if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-    if not check_book_rating_permission(db_type, book_id):
-        return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
-    
     try:
-        info = BookInfoService.get_viewer_info(db_type, book_id)
+        book, error = _lookup_reader_book(db_type, book_id, reader_info=True)
+        if error:
+            return error
+        info = BookInfoService.get_viewer_info(db_type, book_id, book=book) if book else None
         if info is None:
-            return jsonify({'success': False, 'error': 'Book not found'}), 404
-        return jsonify({
-            'success': True,
-            'total_pages': info.get('total_pages', 0),
-            'cover_image': info.get('cover_image')
-        })
-    except Exception as e:
-        return error_response(e)
+            return request_rejection(404, 'book_not_found', 'api.err_book_not_found')
+        return jsonify(success=True, total_pages=info.get('total_pages', 0), cover_image=info.get('cover_image'))
+    except Exception as error:
+        return query_failure(error)
+
 
 @book_routes_bp.route('/api/media/books/<int:book_id>/reader-info', methods=['GET'])
 @login_required
 def get_book_reader_info(book_id):
     """book_id만으로 openReader()를 즉시 호출할 수 있도록 제목/포맷/읽기 진척도를 반환 (킷오스크 모드 등 외부 딥링크용)"""
     db_type = request.args.get('type', 'general')
-    if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-    if not check_book_rating_permission(db_type, book_id):
-        return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
-
-    user_id = session.get('user_id')
     try:
-        info = BookInfoService.get_reader_info(db_type, book_id, user_id=user_id)
+        book, error = _lookup_reader_book(db_type, book_id, reader_info=True)
+        if error:
+            return error
+        info = BookInfoService.get_reader_info(db_type, book_id, book=book) if book else None
         if info is None:
-            return jsonify({'success': False, 'error': 'Book not found'}), 404
-        return jsonify({'success': True, 'book': info})
-    except Exception as e:
-        return error_response(e)
+            return request_rejection(404, 'book_not_found', 'api.err_book_not_found')
+        return jsonify(success=True, book=info)
+    except Exception as error:
+        return query_failure(error)
+
+
+def _save_favorite(update, message_key, *, book_id=None, name_field=None, name_error_key=None):
+    """Apply the requested state using the same validation for every favorite endpoint."""
+    values = request.get_json(silent=True) if request.is_json else request.form
+    if request.is_json and not isinstance(values, dict):
+        return jsonify(success=False, error_code='invalid_request',
+                       error=_t('api.favorite_json_object_required')), 400
+
+    db_type = values.get('type', 'general')
+    if db_type not in MEDIA_DB_TYPES:
+        return jsonify(success=False, error_code='invalid_media_type',
+                       error=_t('api.favorite_invalid_media_type')), 400
+    if not check_adult_permission(db_type):
+        return jsonify(success=False, error_code='media_access_denied',
+                       error=_t('api.err_no_adult_access')), 403
+
+    target = book_id
+    if name_field:
+        supplied = values.get(name_field)
+        target = supplied.strip() if isinstance(supplied, str) else ''
+        if not target:
+            return jsonify(success=False, error_code=f'{name_field}_required',
+                           error=_t(name_error_key)), 400
+
+    flag = values.get('is_favorite')
+    if type(flag) not in (bool, int, str) or flag not in (0, 1, '0', '1'):
+        return jsonify(success=False, error_code='invalid_favorite_state',
+                       error=_t('api.favorite_state_required')), 400
+
+    try:
+        update(db_type, target, int(flag), user_id=session['user_id'])
+        from services.series_service import SeriesService
+        SeriesService.invalidate_all_books_cache()
+        return jsonify(success=True, message=_t(message_key))
+    except Exception as error:
+        if database_busy(error):
+            return query_failure(error)
+        return failure_response(error, 500, 'favorite_write_failed', 'modal.fav_fail')
+
 
 @book_routes_bp.route('/api/media/books/<int:book_id>/favorite', methods=['POST', 'PATCH'])
 @login_required
 def toggle_book_favorite(book_id):
     """특정 도서의 즐겨찾기 상태 변경"""
-    db_type = request.form.get('type', 'general')
-    if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-    user_id = session.get('user_id', 1)
-    try:
-        is_favorite = int(request.form.get('is_favorite', 0))
-    except ValueError:
-        is_favorite = 0
+    return _save_favorite(BookService.update_favorite, 'api.msg_favorite_updated', book_id=book_id)
 
-    try:
-        BookService.update_favorite(db_type, book_id, is_favorite, user_id=user_id)
-        from services.series_service import SeriesService
-        SeriesService.invalidate_all_books_cache()
-        return jsonify({'success': True, 'message': _t('api.msg_favorite_updated')})
-    except Exception as e:
-        return error_response(e)
 
 @book_routes_bp.route('/api/media/books/<int:book_id>/cover-align', methods=['POST', 'PATCH'])
-@login_required
+@admin_required
 def update_book_cover_align(book_id):
     """도서 1권의 커버 썸네일 정렬(왼쪽/중앙/오른쪽) 변경 — 이중 페이지 스캔본 대응"""
-    db_type = request.form.get('type', 'general')
+    values = request.get_json(silent=True) if request.is_json else request.form
+    if request.is_json and not isinstance(values, dict):
+        return request_rejection(400, 'expected_json_object', 'api.expected_json_object')
+    db_type = values.get('type', 'general')
+    if db_type not in ('general', 'adult'):
+        return request_rejection(400, 'invalid_media_type', 'api.err_invalid_media_type', invalid_field='type')
     if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-    align = request.form.get('align', 'center').strip()
+        return request_rejection(403, 'media_access_denied', 'api.err_no_adult_access')
+    if parse_media_id(book_id) is None:
+        return request_rejection(400, 'invalid_book_id', 'api.err_book_id_required')
+    align = values.get('align')
+    align = align.strip().lower() if isinstance(align, str) else None
+    if align not in ('left', 'center', 'right'):
+        return request_rejection(400, 'invalid_cover_alignment', 'api.book_mutation_request.cover_alignment_invalid',
+                                 invalid_field='align')
 
     try:
         updated = BookService.update_cover_align(db_type, book_id, align)
         if not updated:
-            return jsonify({'success': False, 'error': f'해당 book_id={book_id}를 찾을 수 없습니다 (type={db_type}).'}), 404
+            return request_rejection(404, 'book_not_found', 'api.err_book_not_found')
         from services.series_service import SeriesService
-        SeriesService.invalidate_all_books_cache()
+        SeriesService.invalidate_all_books_cache(db_type=db_type)
         return jsonify({'success': True})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        if database_busy(error):
+            return failure_response(error, 503, 'book_cover_alignment_busy', 'api.err_query_busy')
+        return failure_response(error, 500, 'book_cover_alignment_save_failed', 'api.book_mutation_request.cover_alignment_failed')
 
 @book_routes_bp.route('/api/media/series/favorite', methods=['POST', 'PATCH'])
 @login_required
 def toggle_series_favorite_api():
     """특정 시리즈 전체의 즐겨찾기 상태 변경"""
-    db_type = request.form.get('type', 'general')
-    if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-    user_id = session.get('user_id', 1)
-    series_name = request.form.get('series_name', '').strip()
-    try:
-        is_favorite = int(request.form.get('is_favorite', 0))
-    except ValueError:
-        is_favorite = 0
+    return _save_favorite(BookService.update_series_favorite, 'api.msg_series_favorite_updated',
+                          name_field='series_name', name_error_key='api.err_series_name_required')
 
-    if not series_name:
-        return jsonify({'success': False, 'error': 'series_name이 누락되었습니다.'}), 400
-
-    try:
-        BookService.update_series_favorite(db_type, series_name, is_favorite, user_id=user_id)
-        from services.series_service import SeriesService
-        SeriesService.invalidate_all_books_cache()
-        return jsonify({'success': True, 'message': _t('api.msg_series_favorite_updated')})
-    except Exception as e:
-        return error_response(e)
 
 @book_routes_bp.route('/api/media/author/favorite', methods=['POST', 'PATCH'])
 @login_required
 def toggle_author_favorite_api():
-    """작가별 모음 카드 - 해당 작가(정규화 키)의 모든 작품 즐겨찾기 일괄 등록/해제"""
-    db_type = request.form.get('type', 'general')
-    if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-    user_id = session.get('user_id', 1)
-    author_key = request.form.get('author_key', '').strip()
-    try:
-        is_favorite = int(request.form.get('is_favorite', 0))
-    except ValueError:
-        is_favorite = 0
+    """작가별 모음 카드의 즐겨찾기 상태 변경"""
+    return _save_favorite(BookService.update_author_favorite, 'api.msg_author_favorite_updated',
+                          name_field='author_key', name_error_key='api.favorite_author_required')
 
-    if not author_key:
-        return jsonify({'success': False, 'error': 'author_key가 누락되었습니다.'}), 400
-
-    try:
-        BookService.update_author_favorite(db_type, author_key, is_favorite, user_id=user_id)
-        from services.series_service import SeriesService
-        SeriesService.invalidate_all_books_cache()
-        return jsonify({'success': True, 'message': _t('api.msg_series_favorite_updated')})
-    except Exception as e:
-        return error_response(e)
 
 @book_routes_bp.route('/api/media/books/<int:book_id>/download', methods=['GET'])
 @login_required
 def download_book(book_id):
     """다운로드 권한이 있는 사용자가 원본 도서 파일을 내려받습니다."""
     db_type = request.args.get('type', 'general')
-    if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-    if not check_download_permission():
-        return jsonify({'success': False, 'error': _t('api.err_no_download_access')}), 403
-    if not check_book_rating_permission(db_type, book_id):
-        return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
-
     try:
-        from repositories.book_repository import BookRepository
-        row = BookRepository.get_book_basic_info(db_type, book_id)
-
+        row, error = _lookup_reader_book(db_type, book_id, download=True)
+        if error:
+            return error
         if not row:
-            return jsonify({'success': False, 'error': _t('api.err_book_not_found')}), 404
+            return request_rejection(404, 'book_not_found', 'api.err_book_not_found')
 
         file_path = row['file_path']
         file_format = (row['file_format'] or '').lower()
 
         if not os.path.isfile(file_path):
-            return jsonify({'success': False, 'error': _t('api.err_file_not_found')}), 404
+            return request_rejection(404, 'book_file_not_found', 'api.err_file_not_found')
 
         filename = os.path.basename(file_path)
         mime_type, _ = mimetypes.guess_type(file_path)
@@ -448,48 +563,95 @@ def download_book(book_id):
             file_path,
             as_attachment=True,
             download_name=filename,
-            mimetype=mime_type
+            mimetype=mime_type,
+            conditional=True,
         )
-    except Exception as e:
-        import traceback
-        print(f"[Download API] 오류:\n{traceback.format_exc()}")
-        return error_response(e)
+    except RequestedRangeNotSatisfiable as error:
+        response = request_rejection(416, 'book_range_invalid', 'api.err_pdf_range')
+        if error.length is not None:
+            response.headers['Content-Range'] = f'bytes */{error.length}'
+        return response
+    except Exception as error:
+        return query_failure(error)
+
+
+@book_routes_bp.route('/api/media/lock-metadata', methods=['POST'])
+@admin_required
+def lock_media_metadata():
+    from api.query_errors import query_failure
+    from repositories.book_metadata_lock import set_metadata_lock
+
+    kind = request.form.get('type', 'general')
+    library_id = parse_media_id(request.form.get('library_id'))
+    name = request.form.get('series_name') or ''
+    book_id = parse_media_id(request.form.get('book_id'))
+    raw_anchor = request.form.get('representative_book_id')
+    anchor = parse_media_id(raw_anchor)
+    if (kind not in ('general', 'adult') or not library_id or not (name or book_id)
+            or (raw_anchor is not None and (anchor is None or not name))):
+        return request_rejection(400, 'metadata_lock_target_required', 'api.book_mutation_request.metadata_lock_target_required')
+    if not check_adult_permission(kind):
+        return request_rejection(403, 'media_access_forbidden', 'api.err_no_adult_access')
+    try:
+        if not set_metadata_lock(kind, library_id, name, book_id, locked=True, representative_book_id=anchor):
+            return request_rejection(404, 'metadata_lock_target_missing', 'api.err_book_not_found')
+    except Exception as error:
+        return query_failure(error)
+    _invalidate_metadata_lock_cache(kind)
+    return jsonify(success=True)
+
+
+def _invalidate_metadata_lock_cache(kind):
+    from services.series_service import SeriesService
+    from utils.redis_helper import redis_delete_pattern
+    try:
+        SeriesService.invalidate_all_books_cache(kind)
+        redis_delete_pattern(f"cache:history*:{kind}:*")
+        redis_delete_pattern(f"cache:recent_added*:{kind}:*")
+    except Exception:
+        pass
+
 
 @book_routes_bp.route('/api/media/unlock-metadata', methods=['POST'])
-@login_required
+@admin_required
 def unlock_media_metadata():
     """도서 및 시리즈 메타데이터 잠금 해제 (metadata_locked = 0)"""
     db_type = request.form.get('type', 'general')
     series_name = request.form.get('series_name')
     library_id = request.form.get('library_id')
     book_id = request.form.get('book_id')
+    raw_anchor = request.form.get('representative_book_id')
+    anchor = parse_media_id(raw_anchor)
 
+    if db_type not in ('general', 'adult', 'audiobook'):
+        return request_rejection(400, 'invalid_media_type', 'api.err_invalid_media_type')
     if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
+        return request_rejection(403, 'media_access_forbidden', 'api.err_no_adult_access')
+
+    if raw_anchor is not None and (anchor is None or not series_name or not parse_media_id(library_id)
+                                   or db_type == 'audiobook'):
+        return request_rejection(400, 'metadata_unlock_target_invalid', 'api.book_mutation_request.metadata_unlock_target_invalid')
 
     try:
         if db_type == 'audiobook':
             from repositories.audiobook_repository import AudiobookRepository
-            success = bool(book_id) and str(book_id).isdigit() and AudiobookRepository.unlock_metadata(int(book_id))
-            if success:
-                return jsonify({'success': True, 'message': '메타데이터 잠금이 해제되었습니다.'})
-            return jsonify({'success': False, 'error': '해당 오디오북을 찾을 수 없거나 이미 해제되었습니다.'}), 404
+
+            audiobook_id = parse_media_id(book_id)
+            if audiobook_id is not None and AudiobookRepository.unlock_metadata(audiobook_id):
+                return jsonify(success=True, message=_t('api.book_mutation_request.metadata_unlocked'))
+            return request_rejection(404, 'metadata_unlock_audio_missing', 'api.book_mutation_request.metadata_unlock_audio_missing')
+
         from repositories.book_repository import BookRepository
         success = BookRepository.unlock_media_metadata(
             db_type=db_type,
             series_name=series_name,
             library_id=library_id,
-            book_id=book_id
+            book_id=book_id,
+            representative_book_id=anchor,
         )
         if success:
-            try:
-                from utils.redis_helper import redis_delete_pattern
-                redis_delete_pattern(f"cache:history*:{db_type}:*")
-                redis_delete_pattern(f"cache:recent_added*:{db_type}:*")
-            except Exception:
-                pass
-            return jsonify({'success': True, 'message': '메타데이터 잠금이 해제되었습니다.'})
-        else:
-            return jsonify({'success': False, 'error': '해당 도서/시리즈를 찾을 수 없거나 이미 해제되었습니다.'}), 404
-    except Exception as e:
-        return error_response(e)
+            _invalidate_metadata_lock_cache(db_type)
+            return jsonify(success=True, message=_t('api.book_mutation_request.metadata_unlocked'))
+        return request_rejection(404, 'metadata_unlock_target_missing', 'api.book_mutation_request.metadata_unlock_target_missing')
+    except Exception as error:
+        return failure_response(error, 500, 'book_metadata_unlock_failed', 'api.book_mutation_request.metadata_unlock_failed')

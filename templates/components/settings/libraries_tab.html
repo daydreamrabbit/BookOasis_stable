@@ -1,0 +1,25 @@
+<link rel="stylesheet" href="{{ static_asset_url('css/settings_libraries.css') }}">
+<div id="settings-tab-libraries" class="settings-tab-content" style="display: none;">
+    <div class="settings-library-heading">
+        <h3 class="section-title settings-library-type"></h3>
+        <div class="settings-library-actions">
+            <button type="button" class="btn-toggle" id="settings-library-refresh" data-i18n="queue.btn_refresh">새로고침</button>
+            <button type="button" class="btn-toggle active" id="settings-library-add" data-i18n="settings.libraries_add" disabled>서재 추가</button>
+        </div>
+    </div>
+    <div role="status" class="settings-library-status"></div>
+    <ul class="settings-library-list"></ul>
+    <template id="settings-library-row">
+        <li>
+            <div class="settings-library-meta">
+                <strong></strong>
+                <span class="settings-library-path"></span>
+                <span class="settings-library-count"></span>
+            </div>
+            <div class="settings-library-actions">
+                <button type="button" class="btn-toggle" data-action="edit" data-i18n="settings.libraries_edit">편집</button>
+                <button type="button" class="btn-toggle" data-action="scan" data-i18n="settings.btn_scan">스캔</button>
+            </div>
+        </li>
+    </template>
+</div>

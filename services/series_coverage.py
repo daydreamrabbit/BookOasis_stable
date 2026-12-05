@@ -2,9 +2,8 @@
 from decimal import Decimal, InvalidOperation
 import re
 
-MAX_ORDINAL = 1000000
-# Existing standalone/special sort keys start at 100000; they are not volume ordinals.
-MAX_VOLUME_ORDINAL = 99999
+from repositories.series_metadata_utils import MAX_ORDINAL, MAX_VOLUME_ORDINAL
+
 AMBIGUOUS_MARKERS = ('합본', '전권', '옴니버스', 'omnibus', '~', '～', '–', '—', '-', '_', '상권', '하권', '중권')
 EXTRA_MARKERS = ('외전', '번외', '특별편')
 
@@ -80,6 +79,19 @@ def missing_sql(alias='c'):
             f"OR ({alias}.volumes=0 AND {alias}.chapters>0 AND {alias}.chapters<{alias}.last_chapter)))")
 
 
+def has_numbered_parts(rows):
+    for row in rows:
+        for field, maximum in (('document_volume_index', MAX_VOLUME_ORDINAL),
+                               ('document_number', MAX_ORDINAL)):
+            try:
+                value = Decimal(str(row.get(field)))
+            except (InvalidOperation, ValueError, TypeError):
+                continue
+            if value.is_finite() and 0 < value <= maximum:
+                return True
+    return False
+
+
 def resolve_status_label(rows, publication_status='', book_count=None):
     """Resolve display status from saved source status and file-level evidence."""
     rows = list(rows or ())
@@ -104,26 +116,12 @@ def resolve_status_label(rows, publication_status='', book_count=None):
         and value <= MAX_VOLUME_ORDINAL
     }
     expected = max((ordinal(row.get('document_volume_count')) or 0 for row in rows), default=0)
-    expected_volumes = {value for value in volumes if value <= expected}
-    if expected > 0 and len(expected_volumes) == expected:
+    if expected > 0 and len(volumes) == expected and max(volumes) == expected:
         return '완결'
 
     labels = {'0': '연재', '1': '휴재', '2': '완결'}
-    status = str(publication_status or '').strip()
+    status = str(publication_status if publication_status is not None else '').strip()
     if status in labels:
         return labels[status]
 
-    has_volume_or_chapter = False
-    for row in rows:
-        for field, maximum in (('document_volume_index', MAX_VOLUME_ORDINAL),
-                               ('document_number', MAX_ORDINAL)):
-            try:
-                value = Decimal(str(row.get(field)))
-            except (InvalidOperation, ValueError, TypeError):
-                continue
-            if value.is_finite() and 0 < value <= maximum:
-                has_volume_or_chapter = True
-                break
-        if has_volume_or_chapter:
-            break
-    return '연재' if has_volume_or_chapter else '알 수 없음'
+    return '연재' if has_numbered_parts(rows) else '알 수 없음'

@@ -88,15 +88,17 @@ services:
       REDIS_URL: redis://redis:6379/0
       LOG_ARCHIVE_MAX_FILES: "10"
       LOG_ARCHIVE_MAX_MB: "200"
-      DB_ENGINE: ${DB_ENGINE:-sqlite}
+      DB_ENGINE: ${DB_ENGINE-${DBMS:-sqlite}}
     depends_on:
       bookoasis-volume-check:
         condition: service_healthy
       redis:
         condition: service_started
     healthcheck:
-      test:
-        ["CMD", "python3", "/app/tools/check_volume_paths.py", "/app/db", "/app/covers", "/app/cache", "/app/plugins", "/app/rclone", "/app/logs", "/app/static/fonts/custom", "/book", "/data/comics"]
+      test: >-
+        python3 /app/tools/check_volume_paths.py /app/db /app/covers /app/cache /app/plugins
+        /app/rclone /app/logs /app/static/fonts/custom /book /data/comics &&
+        curl --noproxy '*' -fsS --max-time 3 --output /dev/null http://127.0.0.1:5930/health
       interval: 30s
       timeout: 10s
       retries: 3

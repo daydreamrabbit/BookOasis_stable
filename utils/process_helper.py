@@ -1,15 +1,14 @@
-# -*- coding: utf-8 -*-
-"""
-process_helper.py - OS 프로세스 생존 여부를 PID 재사용(reuse) 오탐 없이 검증하기 위한 공용 헬퍼.
-"""
+"""Identify scanner processes by their Python entry point and installation directory."""
 import os
+import re
+import sys
 
-# 이 설치본의 루트 디렉터리 (utils/의 상위). 같은 호스트에 네이티브 설치본과
-# 별개의 Docker 컨테이너(예: ad-hoc 테스트용)가 동시에 떠 있는 경우, cmdline에
-# 'scanner_worker.py'가 포함된 프로세스가 host PID namespace에 여러 개 보일 수 있다.
-# PID가 재사용되면 그 중 "우리 것이 아닌" scanner_worker.py 프로세스를 우리 워커로
-# 오인할 수 있으므로, cwd까지 함께 대조해 진짜 이 설치본의 워커인지 확인한다.
+import psutil
+
+
 _APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_PYTHON = re.compile(r'(?:pythonw?|pypy)(?:\d+(?:\.\d+)*)?t?(?:\.exe)?', re.IGNORECASE)
+_PROCESS_GONE = (psutil.NoSuchProcess, psutil.AccessDenied, OSError)
 
 
 def should_enable_embedded_scanner_worker():
@@ -22,50 +21,182 @@ def should_enable_embedded_scanner_worker():
     return not os.path.exists('/.dockerenv')
 
 
-def is_scanner_worker_pid_alive(pid):
-    """
-    주어진 PID가 실제로 살아있는, 그리고 '이 설치본'의 scanner_worker.py 프로세스인지 확인합니다.
+def _python_script(args):
+    """Return the interpreter's script argument. A later argument may be arbitrary user data."""
+    args = iter(args[1:])
+    for arg in args:
+        if arg == '--':
+            return next(args, None)
+        if arg in ('-W', '-X', '--check-hash-based-pycs'):
+            next(args, None)
+        elif arg.startswith(('-W', '-X')) or re.fullmatch(r'-[bBdEiIOPqRsSuvx]+', arg):
+            continue
+        elif arg.startswith('-'):
+            return None
+        else:
+            return arg
+    return None
 
-    단순 PID 존재 여부(os.kill(pid, 0) / psutil.pid_exists)만으로는, 워커 프로세스가
-    죽은 뒤 OS가 같은 PID를 완전히 무관한 다른 프로세스에 재사용(PID reuse)했을 때
-    "살아있다"고 오판할 수 있다. 이 경우 scanner_tasks 행이 영원히 running/exit_pending
-    상태로 고착되어(cleanup_stale_tasks가 정화하지 못하고, try_acquire_task도 새 워커의
-    선점을 계속 거부함) 재시작 후에도 스캔이 재개되지 않는 것처럼 보이는 문제로 이어진다.
-    cmdline까지 함께 검사해 진짜 scanner_worker.py 프로세스인지 확인하고, 나아가 같은
-    호스트의 다른 설치본(예: ad-hoc 테스트 Docker 컨테이너)이 재사용된 PID에 우연히
-    scanner_worker.py를 띄우고 있는 경우까지 걸러내기 위해 cwd도 이 설치본 경로와 대조한다.
-    """
-    if not pid:
+
+def _is_scanner(process, script_name):
+    try:
+        if not _PYTHON.fullmatch(os.path.basename(process.exe())):
+            return False
+        entry = _python_script(process.cmdline())
+        if not entry or os.path.normcase(os.path.basename(entry)) != os.path.normcase(script_name):
+            return False
+        cwd = process.cwd()
+        if not os.path.samefile(cwd, _APP_DIR):
+            return False
+        # A host PID namespace may expose another container with the same '/app' pathname.
+        if sys.platform.startswith('linux') and not os.path.samefile(
+                f'/proc/{process.pid}/ns/mnt', '/proc/self/ns/mnt'):
+            return False
+        return os.path.samefile(os.path.join(cwd, entry), os.path.join(_APP_DIR, 'tools', script_name))
+    except _PROCESS_GONE + (ValueError,):
+        return False
+
+
+def is_scanner_worker_pid_alive(pid):
+    """A PID recorded by the queue must still belong to this installation's scanner."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
     try:
-        import psutil
-        try:
-            proc = psutil.Process(pid)
-            cmdline = proc.cmdline()
-            if not any('scanner_worker.py' in str(arg) for arg in cmdline):
-                return False
+        return _is_scanner(psutil.Process(pid), 'scanner_worker.py')
+    except _PROCESS_GONE:
+        return False
 
+
+def is_scanner_worker_running_os():
+    return any(_is_scanner(process, 'scanner_worker.py') for process in psutil.process_iter())
+
+
+def stop_owned_scanners(worker):
+    """Signal just this server's worker and lazy descendants, using PID/creation-time handles."""
+    root = psutil.Process()
+    try:
+        descendants = root.children(recursive=True)
+    except _PROCESS_GONE:
+        return
+    worker_pid = worker.pid if worker is not None and worker.poll() is None else None
+    targets = []
+    for child in descendants:
+        try:
+            own_worker = child.pid == worker_pid and child.ppid() == root.pid
+            if _is_scanner(child, 'lazy_scanner.py') or (own_worker and _is_scanner(child, 'scanner_worker.py')):
+                targets.append(child)
+        except _PROCESS_GONE:
+            continue
+
+    _stop_processes(targets, timeout=5)
+
+
+def _stop_processes(targets, timeout, force=False):
+    # psutil retains creation time and checks PID reuse on terminate/kill.
+    signalled = []
+    for child in targets:
+        try:
+            if child.is_running():
+                child.terminate()
+                signalled.append(child)
+        except _PROCESS_GONE:
+            continue
+    if signalled:
+        _, remaining = psutil.wait_procs(signalled, timeout=timeout)
+        if force:
+            for child in remaining:
+                try:
+                    child.kill()
+                except _PROCESS_GONE:
+                    continue
+            psutil.wait_procs(remaining, timeout=2)
+
+
+def _supervised_child(parent, token):
+    # The Linux entrypoint records /proc stat field 22 when it starts each job.
+    if not re.fullmatch(r'[1-9][0-9]*:[0-9]+', token):
+        return None
+    pid, start = token.split(':')
+    try:
+        child = psutil.Process(int(pid))
+        with open(f'/proc/{pid}/stat', encoding='utf8', errors='replace') as stat:
+            fields = stat.read().rsplit(') ', 1)[1].split()
+        if fields[19] == start and child.ppid() == parent.pid and child.is_running():
+            return child
+    except _PROCESS_GONE + (IndexError, ValueError):
+        pass
+    return None
+
+
+def _container_scanner_kind(child):
+    # Docker root often lacks CAP_SYS_PTRACE for /proc/exe, cwd and mount
+    # namespaces of a PUID worker. Inspect as that service user, then restore
+    # root before sending signals. Only the single-threaded PID-1 helper calls this.
+    caller_uid, caller_gid = os.geteuid(), os.getegid()
+    try:
+        service_uid, service_gid = child.uids().effective, child.gids().effective
+        try:
+            if caller_uid == 0:
+                if service_gid != caller_gid:
+                    os.setegid(service_gid)
+                if service_uid != caller_uid:
+                    os.seteuid(service_uid)
+            for script in ('scanner_worker.py', 'lazy_scanner.py'):
+                if _is_scanner(child, script):
+                    return script
+        finally:
+            if os.geteuid() != caller_uid:
+                os.seteuid(caller_uid)
+            if os.getegid() != caller_gid:
+                os.setegid(caller_gid)
+    except _PROCESS_GONE:
+        pass
+    return None
+
+
+def _container_shutdown(watchdog_token, web_token):
+    parent = psutil.Process(os.getppid())
+    watchdog = _supervised_child(parent, watchdog_token)
+    web = _supervised_child(parent, web_token)
+    # Freeze the restart loop while the complete process tree is still attached.
+    if watchdog:
+        try:
+            watchdog.suspend()
+        except psutil.NoSuchProcess:
+            watchdog = None
+    try:
+        workers, lazy = [], []
+        for job in (watchdog, web):
+            if job is None:
+                continue
             try:
-                proc_cwd = proc.cwd()
-            except (psutil.AccessDenied, OSError):
-                # cwd를 알 수 없는 환경(권한 제한 등)에서는 cmdline 일치만으로 판단(기존 동작 유지)
-                return True
+                children = job.children(recursive=True)
+            except psutil.NoSuchProcess:
+                continue
+            for child in children:
+                kind = _container_scanner_kind(child)
+                if kind == 'scanner_worker.py':
+                    workers.append(child)
+                elif kind == 'lazy_scanner.py':
+                    lazy.append(child)
+    finally:
+        if watchdog:
+            try:
+                watchdog.terminate()
+            except psutil.NoSuchProcess:
+                pass
+            finally:
+                try:
+                    watchdog.resume()
+                except psutil.NoSuchProcess:
+                    pass
+    _stop_processes(workers + lazy, timeout=15, force=True)
+    if web is not None:
+        # The shipped Gunicorn command can spend 15 seconds draining requests.
+        _stop_processes([web], timeout=20, force=True)
 
-            if os.path.normcase(os.path.normpath(proc_cwd)) != os.path.normcase(os.path.normpath(_APP_DIR)):
-                print(
-                    f"[ProcessHelper WARNING] PID {pid}에 scanner_worker.py 프로세스가 있지만 "
-                    f"작업 디렉터리가 이 설치본과 다릅니다 (found='{proc_cwd}', expected='{_APP_DIR}'). "
-                    f"PID 재사용으로 다른 설치본(예: 테스트 Docker 컨테이너)의 워커를 우리 워커로 오인할 뻔했습니다 - 다른 프로세스로 간주합니다."
-                )
-                return False
 
-            return True
-        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-            return False
-    except ImportError:
-        # psutil 미설치 환경: cmdline 검증이 불가하므로 기존 방식(PID 존재 여부)으로 폴백.
-        try:
-            os.kill(pid, 0)
-            return True
-        except (OSError, ProcessLookupError, ValueError):
-            return False
+if __name__ == '__main__':
+    if len(sys.argv) != 3:
+        raise SystemExit('Expected the scanner supervisor and web process identity tokens')
+    _container_shutdown(*sys.argv[1:])

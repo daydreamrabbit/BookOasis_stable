@@ -2,46 +2,49 @@
 <div id="library-form-modal" class="library-modal" style="display: none;">
     <div class="library-modal-content">
         <div class="library-modal-header">
-            <h3 id="library-modal-title" data-i18n="modal.add_category">카테고리 추가</h3>
+            <h3 id="library-modal-title" data-i18n="modal.add_category">서재 추가</h3>
             <span class="library-modal-close" data-role="library-modal-close">&times;</span>
         </div>
         <form id="library-crud-form">
             <input type="hidden" id="library-form-id" name="id">
             <div class="library-form-row-2col">
                 <div class="library-form-group">
-                    <label for="library-form-name" data-i18n="modal.category_name_label">카테고리 이름</label>
+                    <label for="library-form-name" data-i18n="modal.category_name_label">서재 이름</label>
                     <input type="text" id="library-form-name" name="name" required maxlength="25" data-i18n-placeholder="modal.category_name_placeholder" placeholder="예: 판타지 소설, 코믹스 등">
+                    <div class="library-form-error" id="library-form-name-error" role="alert" hidden></div>
                 </div>
                 <div class="library-form-group">
-                    <label for="library-form-group-id">상위 그룹</label>
+                    <label for="library-form-group-id" data-i18n="modal.parent_group_label">상위 그룹</label>
                     <select id="library-form-group-id" name="group_id">
-                        <option value="">미분류</option>
+                        <option value="" data-i18n="modal.group_none">미분류</option>
                     </select>
                 </div>
             </div>
             <div class="library-form-group">
-                <label for="library-form-content-kind" data-i18n="modal.content_kind_label">속성</label>
+                <label for="library-form-content-kind" data-i18n="modal.content_kind_label">작품 유형</label>
                 <div style="display: flex; gap: 0.5rem;">
                     <select id="library-form-content-kind" name="content_kind" style="flex: 1;">
                         <option value="" data-i18n="modal.content_kind_unspecified">미지정</option>
                     </select>
-                    <button type="button" id="btn-manage-kinds" class="library-kind-btn" data-role="library-manage-kinds" data-i18n="modal.content_kind_manage">속성 관리</button>
+                    <button type="button" id="btn-manage-kinds" class="library-kind-btn" data-role="library-manage-kinds" data-i18n="modal.content_kind_manage">작품 유형 관리</button>
                 </div>
-                <small style="display: block; margin-top: 0.25rem; color: var(--app-text-muted);" data-i18n="modal.content_kind_help">만화·소설·도서·웹툰처럼 카테고리를 분류하는 값입니다(선택). 연관작품 검색 등 플러그인이 분류 기준으로 사용할 수 있습니다.</small>
+                <small style="display: block; margin-top: 0.25rem; color: var(--app-text-muted);" data-i18n="modal.content_kind_help">만화·소설처럼 이 서재 자료를 나누는 분류입니다. 보관함 종류(일반 도서·성인 도서)와는 별개입니다.</small>
+                <div class="library-form-error" id="library-form-content-kind-error" role="alert" hidden></div>
             </div>
             <div class="library-form-group">
-                <label for="library-form-path" id="library-form-path-label">서버 물리 경로{% if develop_mode %} / 구글 드라이브 공유 링크{% endif %} (엔터로 여러 개 입력 가능{% if develop_mode %}, 혼합 가능{% endif %})</label>
+                <label for="library-form-path" id="library-form-path-label" data-i18n="modal.category_path_label{% if develop_mode %}_dev{% endif %}">서버 물리 경로{% if develop_mode %} / 구글 드라이브 공유 링크{% endif %} (엔터로 여러 개 입력 가능{% if develop_mode %}, 혼합 가능{% endif %})</label>
                 <div style="display: flex; gap: 0.5rem; margin-bottom: 0.5rem;">
-                    <textarea id="library-form-path" name="physical_path" required rows="3" maxlength="8192" placeholder="예: C:\library\fantasy&#10;/home/user/manga{% if develop_mode %}&#10;https://drive.google.com/drive/folders/1A2B3C4D5E6F7G8H9I{% endif %}" style="flex: 1;"></textarea>
-                    <button type="button" id="btn-browse-paths" class="btn-browse-paths ui-hover-library-browse" data-role="library-open-path-browser" style="padding: 0.5rem 1rem; background: rgba(168, 85, 247, 0.2); border: 1px solid rgba(168, 85, 247, 0.5); color: #a855f7; border-radius: 4px; cursor: pointer; font-weight: 600; white-space: nowrap; align-self: flex-start; transition: all 0.2s;" title="찾아보기">
-                        <i class="fa-solid fa-folder-open"></i> 찾아보기
+                    <textarea id="library-form-path" name="physical_path" required rows="3" maxlength="8192" data-i18n-placeholder="modal.category_path_placeholder{% if develop_mode %}_dev{% endif %}" placeholder="예: C:\library\fantasy&#10;/home/user/manga{% if develop_mode %}&#10;https://drive.google.com/drive/folders/1A2B3C4D5E6F7G8H9I{% endif %}" style="flex: 1;"></textarea>
+                    <button type="button" id="btn-browse-paths" class="btn-browse-paths ui-hover-library-browse" data-role="library-open-path-browser" style="padding: 0.5rem 1rem; background: rgba(168, 85, 247, 0.2); border: 1px solid rgba(168, 85, 247, 0.5); color: color-mix(in srgb, #a855f7 50%, var(--app-text-primary)); border-radius: 4px; cursor: pointer; font-weight: 600; white-space: nowrap; align-self: flex-start; transition: all 0.2s;">
+                        <i class="fa-solid fa-folder-open" aria-hidden="true"></i> <span data-i18n="modal.browse_paths">찾아보기</span>
                     </button>
                     {% if develop_mode %}
-                    <button type="button" id="btn-test-gdrive-links" class="btn-test-gdrive-links ui-hover-library-gdrive" data-role="library-test-gdrive" style="padding: 0.5rem 1rem; background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.5); color: #60a5fa; border-radius: 4px; cursor: pointer; font-weight: 600; white-space: nowrap; align-self: flex-start; transition: all 0.2s;" title="링크 연결 테스트">
-                        <i class="fa-solid fa-bolt"></i> <span data-i18n="modal.btn_test_gdrive_link">연결 테스트</span>
+                    <button type="button" id="btn-test-gdrive-links" class="btn-test-gdrive-links ui-hover-library-gdrive" data-role="library-test-gdrive" style="padding: 0.5rem 1rem; background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.5); color: color-mix(in srgb, #60a5fa 50%, var(--app-text-primary)); border-radius: 4px; cursor: pointer; font-weight: 600; white-space: nowrap; align-self: flex-start; transition: all 0.2s;">
+                        <i class="fa-solid fa-bolt" aria-hidden="true"></i> <span data-i18n="modal.btn_test_gdrive_link">링크 연결 테스트</span>
                     </button>
                     {% endif %}
                 </div>
+                <div class="library-form-error" id="library-form-path-error" role="alert" hidden></div>
             </div>
 <style>
 .library-form-info-icon {
@@ -155,9 +158,9 @@
             <!-- 원격/고급 설정 (접이식) — 원격 드라이브 체크박스, rclone RC 주소, 구글드라이브 복사 리모트/경로 -->
             <details class="library-form-group library-form-collapsible" id="library-form-advanced-details" style="margin-top: 1rem;">
                 <summary class="library-form-collapsible-summary">
-                    <span>원격 / 고급 설정</span>
+                    <span data-i18n="modal.section_remote">원격 / 고급 설정</span>
                     <span id="library-form-advanced-status-dot" class="library-form-status-dot"></span>
-                    <i class="fa-solid fa-chevron-down library-form-collapsible-chevron"></i>
+                    <i class="fa-solid fa-chevron-down library-form-collapsible-chevron" aria-hidden="true"></i>
                 </summary>
                 <div style="margin-top: 0.8rem;">
                     <div class="library-form-group-row" id="library-form-remote-row">
@@ -168,7 +171,7 @@
                     <div class="library-form-group" id="library-form-rclone-url-group" style="display: none; margin-top: 0.8rem;">
                         <label for="library-form-rclone-url" data-i18n="modal.rclone_url_label">Rclone RC API 주소 (VFS 캐시 갱신용)</label>
                         <input type="text" id="library-form-rclone-url" name="rclone_rc_url" data-i18n-placeholder="modal.rclone_url_placeholder" placeholder="예: http://localhost:5572">
-                        <div id="library-form-remote-warning" style="margin-top: 0.5rem; padding: 0.7rem; background: rgba(239, 68, 68, 0.1); border-left: 3px solid #ef4444; color: #ef4444; font-weight: 600; font-size: 10pt; display: none;" data-i18n="modal.remote_path_warning">원격 디렉토리(rclone등)가 하나라도 있다면 VFS 및 RC 주소를 꼭 입력하세요</div>
+                        <div id="library-form-remote-warning" style="margin-top: 0.5rem; padding: 0.7rem; background: rgba(239, 68, 68, 0.1); border-left: 3px solid #ef4444; color: color-mix(in srgb, #ef4444 65%, var(--app-text-primary)); font-weight: 600; font-size: 10pt; display: none;" data-i18n="modal.remote_path_warning">원격 디렉토리(rclone등)가 하나라도 있다면 VFS 및 RC 주소를 꼭 입력하세요</div>
                     </div>
 
                 </div>
@@ -179,29 +182,29 @@
                  순수 rclone 원격 등록 시에는 불필요하므로 기본은 접힌 상태로 둔다. -->
             <details class="library-form-group library-form-collapsible" id="library-form-gdrive-copy-details" style="margin-top: 1rem;">
                 <summary class="library-form-collapsible-summary">
-                    <span>구글 드라이브 사본 뷰어 연결</span>
+                    <span data-i18n="modal.section_gdrive_copy">구글 드라이브 사본 뷰어 연결</span>
                     <span id="library-form-gdrive-copy-status-dot" class="library-form-status-dot"></span>
-                    <i class="fa-solid fa-chevron-down library-form-collapsible-chevron"></i>
+                    <i class="fa-solid fa-chevron-down library-form-collapsible-chevron" aria-hidden="true"></i>
                 </summary>
                 <div style="margin-top: 0.8rem;">
                     <div class="library-form-group" id="library-form-gdrive-copy-group">
-                        <div style="margin-bottom: 0.7rem; padding: 0.6rem 0.8rem; background: rgba(59, 130, 246, 0.08); border-left: 3px solid #60a5fa; border-radius: 4px; color: var(--app-text-muted); font-size: 0.82rem;">
-                            물리 경로에 구글 드라이브 공유 링크가 있는 카테고리 전용 설정입니다. 책을 열 때마다 그 1권만 아래 리모트(내 드라이브 계정)로 복사해 보여줍니다 — 별도 입력 없이 <strong>지정된 경로 하위에 임시 디렉토리가 자동 생성</strong>됩니다. 폴더 전체를 미리 복사해두고 싶다면 카테고리와 무관한 "Drive에서 복사해오기"를 따로 사용하세요.
-                        </div>
-                        <label for="library-form-gdrive-copy-remote" id="library-form-gdrive-copy-remote-label">연결할 내 구글 드라이브 리모트 (선택, 실험적)</label>
+                        <div style="margin-bottom: 0.7rem; padding: 0.6rem 0.8rem; background: rgba(59, 130, 246, 0.08); border-left: 3px solid #60a5fa; border-radius: 4px; color: var(--app-text-muted); font-size: 0.82rem;" data-i18n="modal.gdrive_copy_help">물리 경로에 구글 드라이브 공유 링크가 있는 서재 전용 설정입니다. 책을 열 때마다 그 1권만 아래 리모트(내 드라이브 계정)로 복사해 보여 줍니다. 따로 입력하지 않아도 <strong>지정한 경로 아래에 임시 폴더가 자동으로 만들어집니다</strong>. 폴더 전체를 미리 복사해 두려면 서재와 상관없는 "Drive에서 복사해오기"를 따로 쓰세요.</div>
+                        <label for="library-form-gdrive-copy-remote" id="library-form-gdrive-copy-remote-label" data-i18n="modal.gdrive_copy_remote_label">연결할 내 구글 드라이브 리모트 (선택, 실험적)</label>
                         <select id="library-form-gdrive-copy-remote" name="gdrive_copy_remote">
-                            <option value="">사용 안 함</option>
+                            <option value="" data-i18n="modal.gdrive_copy_remote_none">사용 안 함</option>
                         </select>
-                        <div id="library-form-gdrive-copy-remote-empty" style="display: none; margin-top: 0.4rem; color: var(--app-text-muted); font-size: 0.85rem;">쓰기 가능한 rclone Drive 리모트를 찾지 못했습니다.</div>
+                        <div id="library-form-gdrive-copy-remote-empty" style="display: none; margin-top: 0.4rem; color: var(--app-text-muted); font-size: 0.85rem;" data-i18n="modal.gdrive_copy_remote_empty">쓰기 가능한 rclone Drive 리모트를 찾지 못했습니다.</div>
 
                         <div id="library-form-gdrive-view-mirror-group" style="display: none; margin-top: 0.6rem;">
-                            <label for="library-form-gdrive-view-mirror-path">이 리모트의 로컬 마운트 루트 (자동 감지)
-                                <i class="fa-solid fa-circle-info library-form-info-icon" title="이 rclone 리모트 전체가 마운트된 서버 내 경로입니다. 리모트를 선택하면 자동으로 감지를 시도하고(리모트 이름만으로 조회하므로 물리 경로 입력이 불필요), 실패했을 때만 직접 입력하면 됩니다. Drive 루트가 지저분해지는 게 싫다면 자동 감지된 값 뒤에 원하는 하위 폴더 이름을 이어붙이세요 — 예: '/mnt/sjva' → '/mnt/sjva/tempview'. 그 폴더가 Drive 쪽에도 그대로 만들어져 안에 정리됩니다."></i>
+                            <label for="library-form-gdrive-view-mirror-path"><span data-i18n="modal.gdrive_mount_root_label">이 리모트의 로컬 마운트 루트 (자동 감지)</span>
+                                <i class="fa-solid fa-circle-info library-form-info-icon" aria-hidden="true" data-i18n-title="modal.gdrive_mount_root_help" title="이 rclone 리모트 전체가 마운트된 서버 안의 경로입니다. 리모트를 고르면 자동으로 감지를 시도하고(리모트 이름만으로 조회하므로 물리 경로를 입력할 필요가 없습니다), 실패했을 때만 직접 입력하면 됩니다. Drive 루트가 어지러워지는 게 싫다면 자동 감지된 값 뒤에 원하는 하위 폴더 이름을 이어 붙이세요. 예: '/mnt/sjva' → '/mnt/sjva/tempview'. 그 폴더가 Drive 쪽에도 그대로 만들어져 그 안에 정리됩니다."></i>
                             </label>
+                            <!-- 안내 아이콘의 title과 같은 글. 화면 낭독기가 입력란 설명으로 읽는다. -->
+                            <span id="library-form-gdrive-mount-root-help" class="sr-only" data-i18n="modal.gdrive_mount_root_help">이 rclone 리모트 전체가 마운트된 서버 안의 경로입니다. 리모트를 고르면 자동으로 감지를 시도하고(리모트 이름만으로 조회하므로 물리 경로를 입력할 필요가 없습니다), 실패했을 때만 직접 입력하면 됩니다. Drive 루트가 어지러워지는 게 싫다면 자동 감지된 값 뒤에 원하는 하위 폴더 이름을 이어 붙이세요. 예: '/mnt/sjva' → '/mnt/sjva/tempview'. 그 폴더가 Drive 쪽에도 그대로 만들어져 그 안에 정리됩니다.</span>
                             <div style="display: flex; gap: 0.5rem;">
-                                <input type="text" id="library-form-gdrive-view-mirror-path" name="gdrive_view_local_mirror_path" maxlength="1024" placeholder="리모트 선택 시 자동 감지, 실패하면 직접 입력" style="flex: 1;">
-                                <button type="button" data-role="library-detect-gdrive-mount-root" style="padding: 0.5rem 1rem; background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.5); color: #60a5fa; border-radius: 4px; cursor: pointer; font-weight: 600; white-space: nowrap;" title="rclone RC로 마운트 루트 자동 감지">
-                                    <i class="fa-solid fa-magnifying-glass"></i> 자동 감지
+                                <input type="text" id="library-form-gdrive-view-mirror-path" aria-describedby="library-form-gdrive-mount-root-help" name="gdrive_view_local_mirror_path" maxlength="1024" data-i18n-placeholder="modal.gdrive_mount_root_placeholder" placeholder="리모트를 고르면 자동 감지, 실패하면 직접 입력" style="flex: 1;">
+                                <button type="button" data-role="library-detect-gdrive-mount-root" style="padding: 0.5rem 1rem; background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.5); color: color-mix(in srgb, #60a5fa 50%, var(--app-text-primary)); border-radius: 4px; cursor: pointer; font-weight: 600; white-space: nowrap;" data-i18n-title="modal.gdrive_detect_title" title="rclone RC로 마운트 루트 자동 감지">
+                                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> <span data-i18n="modal.gdrive_detect">자동 감지</span>
                                 </button>
                             </div>
                         </div>
@@ -213,61 +216,61 @@
             <!-- 표시 설정 (접이식) — 아이콘, 색상, 커버 감추기. 평소엔 미리보기만 노출해 세로 길이를 줄임 -->
             <details class="library-form-group library-form-collapsible" style="margin-top: 1rem;">
                 <summary class="library-form-collapsible-summary">
-                    <span>표시 설정</span>
-                    <span id="library-form-appearance-preview-icon" class="library-form-appearance-preview-icon"><i class="fa-solid fa-book"></i></span>
-                    <span id="library-form-appearance-preview-color" class="library-form-appearance-preview-color" style="background-color: #94a3b8;"></span>
-                    <i class="fa-solid fa-chevron-down library-form-collapsible-chevron"></i>
+                    <span data-i18n="modal.section_display">표시 설정</span>
+                    <span id="library-form-appearance-preview-icon" class="library-form-appearance-preview-icon" aria-hidden="true"><i aria-hidden="true" class="fa-solid fa-book"></i></span>
+                    <span id="library-form-appearance-preview-color" class="library-form-appearance-preview-color" style="background-color: #94a3b8;" aria-hidden="true"></span>
+                    <i class="fa-solid fa-chevron-down library-form-collapsible-chevron" aria-hidden="true"></i>
                 </summary>
                 <div style="margin-top: 0.8rem;">
                     <div class="library-form-group-row">
                         <input type="checkbox" id="library-form-hide-cover" name="hide_cover">
-                        <label for="library-form-hide-cover">이 카테고리 커버 감추기</label>
+                        <label for="library-form-hide-cover" style="white-space: normal; min-width: 0; overflow-wrap: anywhere;" data-i18n="modal.hide_cover_label">이 서재의 표지 감추기</label>
                     </div>
 
                     <div id="library-form-hide-title-row" class="library-form-group-row" style="margin-top: 0.4rem;">
                         <input type="checkbox" id="library-form-hide-title" name="hide_title">
-                        <label for="library-form-hide-title">제목 감추기 (썸네일만 표시, 넷플릭스 스타일)</label>
+                        <label for="library-form-hide-title" style="white-space: normal; min-width: 0; overflow-wrap: anywhere;" data-i18n="modal.hide_title_label">제목 감추기 (썸네일만 표시, 넷플릭스 스타일)</label>
                     </div>
 
                     <div id="library-form-folder-cover-row" class="library-form-group-row" style="margin-top: 0.4rem;">
                         <input type="checkbox" id="library-form-use-folder-cover" name="use_folder_cover">
-                        <label for="library-form-use-folder-cover">폴더 내 cover.jpg를 모든 도서 표지로 사용 (없으면 첫 권 표지 공유)</label>
+                        <label for="library-form-use-folder-cover" style="white-space: normal; min-width: 0; overflow-wrap: anywhere;" data-i18n="modal.folder_cover_label">폴더 안 cover.jpg를 모든 도서 표지로 사용 (없으면 첫 권 표지 공유)</label>
                     </div>
 
-                    <div id="library-form-cover-ratio-row" class="library-form-group-row" style="margin-top: 0.6rem;">
-                        <label style="margin-right: 0.6rem;">커버 화면비율</label>
+                    <div id="library-form-cover-ratio-row" class="library-form-group-row" style="margin-top: 0.6rem; flex-wrap: wrap; row-gap: 0.4rem;" role="radiogroup" aria-labelledby="library-form-cover-ratio-label">
+                        <label id="library-form-cover-ratio-label" style="margin-right: 0.6rem;" data-i18n="modal.cover_ratio_label">표지 화면비율</label>
                         <label style="font-weight: normal; margin-right: 0.8rem;">
                             <input type="radio" name="cover_aspect_ratio" value="4:3" id="library-form-cover-ratio-4-3" checked>
-                            기본(4:3)
+                            <span data-i18n="modal.cover_ratio_default">기본(4:3)</span>
                         </label>
                         <label style="font-weight: normal;">
                             <input type="radio" name="cover_aspect_ratio" value="16:9" id="library-form-cover-ratio-16-9">
-                            와이드(16:9)
+                            <span data-i18n="modal.cover_ratio_wide">와이드(16:9)</span>
                         </label>
                         <label style="font-weight: normal; margin-left: 0.8rem;">
                             <input type="radio" name="cover_aspect_ratio" value="1:1" id="library-form-cover-ratio-1-1">
-                            정사각(1:1)
+                            <span data-i18n="modal.cover_ratio_square">정사각(1:1)</span>
                         </label>
                     </div>
 
-                    <label data-i18n="modal.category_icon_label" style="margin-top: 1rem; display: block;">카테고리 아이콘</label>
+                    <label data-i18n="modal.category_icon_label" style="margin-top: 1rem; display: block;">서재 아이콘</label>
                     <div class="category-icon-selector" style="display: grid; grid-template-columns: repeat(6, 1fr); gap: 0.5rem; margin-top: 0.4rem;">
-                        <div class="icon-option active" data-role="library-icon-option" data-icon="fa-book"><i class="fa-solid fa-book"></i></div>
-                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-book-open"><i class="fa-solid fa-book-open"></i></div>
-                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-bookmark"><i class="fa-solid fa-bookmark"></i></div>
-                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-images"><i class="fa-solid fa-images"></i></div>
-                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-masks-theater"><i class="fa-solid fa-masks-theater"></i></div>
-                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-newspaper"><i class="fa-solid fa-newspaper"></i></div>
-                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-file-lines"><i class="fa-solid fa-file-lines"></i></div>
-                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-pen-nib"><i class="fa-solid fa-pen-nib"></i></div>
-                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-compass"><i class="fa-solid fa-compass"></i></div>
-                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-music"><i class="fa-solid fa-music"></i></div>
-                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-film"><i class="fa-solid fa-film"></i></div>
-                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-star"><i class="fa-solid fa-star"></i></div>
+                        <div class="icon-option active" data-role="library-icon-option" data-icon="fa-book"><i aria-hidden="true" class="fa-solid fa-book"></i></div>
+                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-book-open"><i aria-hidden="true" class="fa-solid fa-book-open"></i></div>
+                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-bookmark"><i aria-hidden="true" class="fa-solid fa-bookmark"></i></div>
+                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-images"><i aria-hidden="true" class="fa-solid fa-images"></i></div>
+                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-masks-theater"><i aria-hidden="true" class="fa-solid fa-masks-theater"></i></div>
+                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-newspaper"><i aria-hidden="true" class="fa-solid fa-newspaper"></i></div>
+                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-file-lines"><i aria-hidden="true" class="fa-solid fa-file-lines"></i></div>
+                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-pen-nib"><i aria-hidden="true" class="fa-solid fa-pen-nib"></i></div>
+                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-compass"><i aria-hidden="true" class="fa-solid fa-compass"></i></div>
+                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-music"><i aria-hidden="true" class="fa-solid fa-music"></i></div>
+                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-film"><i aria-hidden="true" class="fa-solid fa-film"></i></div>
+                        <div class="icon-option" data-role="library-icon-option" data-icon="fa-star"><i aria-hidden="true" class="fa-solid fa-star"></i></div>
                     </div>
                     <input type="hidden" id="library-form-icon" name="icon" value="fa-book">
 
-                    <label data-i18n="modal.category_color_label" style="margin-top: 1rem; display: block;">카테고리 색상</label>
+                    <label data-i18n="modal.category_color_label" style="margin-top: 1rem; display: block;">서재 색상</label>
                     <div class="category-color-selector" style="display: flex; gap: 0.6rem; margin-top: 0.4rem; flex-wrap: wrap;">
                         <div class="color-option active" data-role="library-color-option" data-color="#94a3b8" style="background-color: #94a3b8;"></div>
                         <div class="color-option" data-role="library-color-option" data-color="#a855f7" style="background-color: #a855f7;"></div>
@@ -282,9 +285,11 @@
                 </div>
             </details>
 
+            <!-- 입력란을 가리킬 수 없는 저장 실패(서버 오류·연결 실패)와 문의 번호 -->
+            <div class="library-form-error" id="library-form-error" role="alert" hidden></div>
             <div class="library-modal-footer">
                 <button type="button" class="btn-cancel" data-role="library-modal-close" data-i18n="common.cancel">취소</button>
-                <button type="button" class="btn-move ui-hover-library-move" id="library-form-move-btn" data-role="library-move" style="display: none; background: rgba(245, 158, 11, 0.2); border: 1px solid rgba(245, 158, 11, 0.5); color: #f59e0b; padding: 0.5rem 1rem; border-radius: 4px; font-weight: 600; cursor: pointer; transition: all 0.2s;">이동</button>
+                <button type="button" class="btn-move ui-hover-library-move" id="library-form-move-btn" data-role="library-move" style="display: none; background: rgba(245, 158, 11, 0.2); border: 1px solid rgba(245, 158, 11, 0.5); color: color-mix(in srgb, #f59e0b 50%, var(--app-text-primary)); padding: 0.5rem 1rem; border-radius: 4px; font-weight: 600; cursor: pointer; transition: all 0.2s;" data-i18n="modal.move_to_adult">성인 도서로 이동</button>
                 <button type="submit" class="btn-submit" id="library-form-submit-btn" data-role="library-form-submit" data-i18n="common.save">저장</button>
             </div>
         </form>
@@ -293,30 +298,30 @@
 
 <!-- 경로 탐색 팝업 -->
 <div id="path-browser-modal" class="library-modal" style="display: none; z-index: 10001;">
-    <div class="library-modal-content" style="width: 90%; max-width: 600px; max-height: 70vh; display: flex; flex-direction: column;">
+    <div class="library-modal-content" style="width: 90%; max-width: min(600px, calc(100% - 3rem - 2px)); max-height: 70vh; display: flex; flex-direction: column;">
         <div class="library-modal-header">
-            <h3 style="margin: 0;">경로 탐색</h3>
+            <h3 style="margin: 0;" data-i18n="modal.path_browser_title">경로 탐색</h3>
             <span class="library-modal-close" data-role="path-browser-close">&times;</span>
         </div>
         
         <!-- 현재 경로 표시 및 입력 -->
         <div style="padding: 0.8rem; background: rgba(168, 85, 247, 0.05); border-bottom: 1px solid rgba(168, 85, 247, 0.2); display: flex; gap: 0.5rem; align-items: center;">
-            <label style="flex-shrink: 0; color: #a855f7; font-weight: 600;">경로:</label>
-            <input type="text" id="path-browser-input" value="" maxlength="1024" style="flex: 1; background: rgba(var(--app-panel-rgb), 0.8); border: 1px solid rgba(var(--app-panel-border-rgb), 0.15); color: var(--app-text-primary); padding: 0.5rem 0.8rem; border-radius: 4px; font-size: 0.85rem;" placeholder="경로를 입력하거나 아래에서 선택하세요">
-            <button type="button" data-role="path-browser-refresh" style="padding: 0.5rem 0.8rem; background: rgba(168, 85, 247, 0.2); border: 1px solid rgba(168, 85, 247, 0.5); color: #a855f7; border-radius: 4px; cursor: pointer; font-size: 0.85rem;">
-                <i class="fa-solid fa-rotate"></i> 새로고침
+            <label for="path-browser-input" style="flex-shrink: 0; color: color-mix(in srgb, #a855f7 50%, var(--app-text-primary)); font-weight: 600;" data-i18n="modal.path_browser_path_label">경로:</label>
+            <input type="text" id="path-browser-input" value="" maxlength="1024" style="flex: 1; min-width: 0; background: rgba(var(--app-panel-rgb), 0.8); border: 1px solid rgba(var(--app-panel-border-rgb), 0.15); color: var(--app-text-primary); padding: 0.5rem 0.8rem; border-radius: 4px; font-size: 0.85rem;" data-i18n-placeholder="modal.path_browser_placeholder" placeholder="경로를 입력하거나 아래에서 고르세요">
+            <button type="button" data-role="path-browser-refresh" style="padding: 0.5rem 0.8rem; background: rgba(168, 85, 247, 0.2); border: 1px solid rgba(168, 85, 247, 0.5); color: color-mix(in srgb, #a855f7 50%, var(--app-text-primary)); border-radius: 4px; cursor: pointer; font-size: 0.85rem;">
+                <i class="fa-solid fa-rotate" aria-hidden="true"></i> <span data-i18n="modal.path_browser_refresh">새로고침</span>
             </button>
         </div>
         
         <!-- 디렉토리 목록 -->
         <div id="path-browser-list" style="flex: 1; overflow-y: auto; padding: 0.8rem; border-bottom: 1px solid rgba(255, 255, 255, 0.1);">
-            <div style="text-align: center; color: var(--app-text-muted); padding: 2rem;">로딩 중...</div>
+            <div style="text-align: center; color: var(--app-text-muted); padding: 2rem;" data-i18n="common.loading">불러오는 중...</div>
         </div>
         
         <!-- 하단 버튼 -->
         <div style="padding: 0.8rem; display: flex; gap: 0.5rem; justify-content: flex-end;">
-            <button type="button" class="btn-cancel" data-role="path-browser-close" style="padding: 0.5rem 1rem; background: rgba(100, 116, 139, 0.2); border: 1px solid rgba(100, 116, 139, 0.5); color: var(--app-text-muted); border-radius: 4px; cursor: pointer;">취소</button>
-            <button type="button" data-role="path-browser-select" style="padding: 0.5rem 1rem; background: var(--app-accent); border: 1px solid var(--app-accent); color: var(--app-accent-contrast); border-radius: 4px; cursor: pointer; font-weight: 600;">선택</button>
+            <button type="button" class="btn-cancel" data-role="path-browser-close" style="padding: 0.5rem 1rem; background: rgba(100, 116, 139, 0.2); border: 1px solid rgba(100, 116, 139, 0.5); color: var(--app-text-muted); border-radius: 4px; cursor: pointer;" data-i18n="common.cancel">취소</button>
+            <button type="button" data-role="path-browser-select" style="padding: 0.5rem 1rem; background: var(--app-accent); border: 1px solid var(--app-accent); color: var(--app-accent-contrast); border-radius: 4px; cursor: pointer; font-weight: 600;" data-i18n="modal.path_browser_select">선택</button>
         </div>
     </div>
 </div>

@@ -5,6 +5,7 @@ tv_routes.py – 태블릿/TV 거치용 킷오스크 뷰어 화면 라우터
 사이드바 없이 리더만 바로 여는 킷오스크 모드(/?kiosk=1)를 제공한다.
 """
 from flask import Blueprint, render_template, session
+from services.settings_service import SettingsService
 
 tv_bp = Blueprint('tv', __name__)
 
@@ -20,5 +21,6 @@ def tv_index():
     return render_template(
         'tv.html',
         tv_username=session.get('username'),
-        tv_role=session.get('role')
+        tv_role=session.get('role'),
+        dashboard_theme=SettingsService.get_effective('DASHBOARD_THEME', session['user_id'], 'purple') if session.get('user_id') else 'purple',
     )

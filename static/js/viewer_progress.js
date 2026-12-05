@@ -1,7 +1,7 @@
 // viewer_progress.js – 독서 진행률 API 전송 디바운싱 및 동기화 모듈
 import { state } from './state.js';
 import { updateOpenViewerProgress } from './viewer/open_session.js';
-import { flushReadReport, noteReadActivity } from './viewer/tts_sync.js?rev=20260927-tts-session-v8';
+import { flushReadReport, noteReadActivity } from './viewer/tts_sync.js';
 
 let progressTimeout = null;
 let pendingProgress = null;

@@ -2,13 +2,15 @@
 import { state } from '../state.js';
 import { syncReaderSettingsUI } from './reader_settings.js';
 import { ComicViewer, clearComicViewer } from '../viewer_comic.js';
-import { TxtViewer } from '../viewer_txt.js?rev=20260927-tts-session-v8';
+import { TxtViewer } from '../viewer_txt.js';
 import { PdfViewer, clearPdfViewer } from '../viewer_pdf.js';
 import { tryAutoFullscreenOnOpen, exitFullscreenIfNeeded } from './fullscreen_controller.js';
 import { shouldAutoFullscreenForFormat } from './platform_profile.js';
-import { flushProgress, resetPreloadState, setProgressSnapshotProvider } from '../viewer_progress.js?rev=20260927-tts-session-v8';
-import { setAnnotationUiEnabled } from './annotation_ui.js?rev=20260922-reader-session-v45';
+import { flushProgress, resetPreloadState, setProgressSnapshotProvider } from '../viewer_progress.js';
+import { setAnnotationUiEnabled } from './annotation_ui.js';
 import { rememberOpenViewer, forgetOpenViewer } from './open_session.js';
+import { vt } from './viewer_i18n.js';
+import { focusViewerOnOpen, restoreFocusAfterViewerClose } from './viewer_focus.js';
 
 let deps = {
   initViewerSeekBar: () => {},
@@ -31,7 +33,7 @@ function resetViewerSeekbarForOpen() {
     slider.dataset.seekMode = 'page';
   }
   if (slider) slider.disabled = true;
-  if (label) label.textContent = '페이지 불러오는 중…';
+  if (label) label.textContent = vt('viewer.chrome.loading_pages', '페이지 불러오는 중…');
   if (tooltip) tooltip.classList.remove('visible');
 }
 
@@ -87,6 +89,8 @@ export function openReader(bookId, format, title, pagesRead, totalPages) {
   }
 
   viewerModal.style.display = 'flex';
+  // 뒤의 상세 화면에 남은 초점을 뷰어로 옮긴다. Tab과 화면 낭독기가 뷰어 안에서 시작한다.
+  focusViewerOnOpen(viewerModal);
   const viewerTitle = document.getElementById('viewer-title-text');
   if (viewerTitle) {
     // 실제 작품명을 넣은 뒤 전역 i18n 재적용이 기본 문구("독서 중…")로 다시
@@ -264,6 +268,7 @@ export function closeMediaViewer(triggerBack = true, isTransitioning = false, op
     const loadingOverlay = document.getElementById('viewer-common-overlay');
     if (loadingOverlay) loadingOverlay.style.display = 'none';
     document.dispatchEvent(new CustomEvent('viewer-closed'));
+    if (!keepFullscreen) restoreFocusAfterViewerClose(viewerModal);
     const fullscreenIcon = document.getElementById('fullscreen-icon');
     if (fullscreenIcon && !keepFullscreen) fullscreenIcon.className = 'fa-solid fa-expand';
 
@@ -340,9 +345,9 @@ export function closeMediaViewer(triggerBack = true, isTransitioning = false, op
     }
     console.log('[Viewer-Core] DB Progress flush 완료. 화면 데이터 갱신을 실행합니다.');
     if (state.currentLibraryId === 'home') {
-      import('../dashboard.js?v=20260926-home-layout-type-cache-v1').then((d) => d.loadDashboardData({ force: true }));
+      import('../dashboard.js').then((d) => d.loadDashboardData({ force: true }));
     } else if (state.currentLibraryId === 'history') {
-      import('../book_list.js?rev=20260920-mobile-request-cancel-v4').then((b) => b.loadReadingHistory());
+      import('../book_list.js').then((b) => b.loadReadingHistory());
     }
 
     const detailView = document.getElementById('book-detail-view');
@@ -375,7 +380,7 @@ export function closeMediaViewer(triggerBack = true, isTransitioning = false, op
   return Promise.resolve(fullscreenExitPromise);
 }
 
-export function handleBookDeletedFallback(reason = '해당 도서(카테고리)가 서버에서 삭제되었습니다.') {
+export function handleBookDeletedFallback(reason = vt('viewer.chrome.book_deleted', '해당 도서(카테고리)가 서버에서 삭제되었습니다.')) {
   console.warn(`[Viewer-Fallback] 도서 삭제 감지 404: ${reason}`);
   
   // 1. 진행 중인 뷰어 닫기
@@ -385,9 +390,9 @@ export function handleBookDeletedFallback(reason = '해당 도서(카테고리)�
   
   // 2. 사용자용 알림 표출
   if (typeof window.showToast === 'function') {
-    window.showToast(`⚠️ ${reason} 목록 화면으로 이동합니다.`, 'error');
+    window.showToast(vt('viewer.chrome.returning_to_list', '{reason} 목록 화면으로 이동합니다.', { reason }), 'error');
   } else {
-    alert(`⚠️ ${reason}\n목록 화면으로 이동합니다.`);
+    alert(vt('viewer.chrome.returning_to_list', '{reason} 목록 화면으로 이동합니다.', { reason }));
   }
 
   // 3. 해시 정리 및 목록으로 안전 이동

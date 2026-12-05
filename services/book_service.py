@@ -6,9 +6,10 @@ from utils.cover_helper import get_cover_image_with_t
 
 class BookService:
     @staticmethod
-    def get_next_book(db_type, book_id, user_id=1):
+    def get_next_book(db_type, book_id, user_id=1, *, current_book=None):
         # 1. 대상 책의 series_name, library_id, file_path 조회
-        current_book = BookRepository.get_book_basic_info(db_type, book_id)
+        if current_book is None:
+            current_book = BookRepository.get_book_basic_info(db_type, book_id)
         if not current_book:
             return None
 

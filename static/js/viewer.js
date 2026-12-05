@@ -2,29 +2,31 @@
 import { state } from './state.js';
 import { restoreViewerPreferences } from './viewer/preference_restore.js';
 import { getTapZoneDirection } from './viewer_comic.js';
-import { dismissViewerChromeOnContentTap, isViewerTextPoint } from './viewer/input_controller.js?rev=20260927-tts-session-v8';
+import { dismissViewerChromeOnContentTap, isViewerTextPoint } from './viewer/input_controller.js';
 import { nextComicPage, prevComicPage, setComicFitMode, toggleComicOverlay, markAsCompleted as markComicAsCompleted, getComicReadingDirection, initReadingDirection, toggleComicReadingDirection, toggleComicPageStep, comicJumpToFirstPage, comicJumpToLastPage, setTapZoneDirection, toggleTapZoneDirection, initTapZoneDirection, toggleComicSplitSpread, toggleSpreadShiftOffset, loadComicPage, initPageStep, resetSpreadShiftOffset } from './viewer_comic.js';
-import { prevTxtPage, nextTxtPage, applyTxtSettings, txtJumpToFirstPage, txtJumpToLastPage } from './viewer_txt.js?rev=20260927-tts-session-v8';
-import { openEpubTocPanel } from './viewer/txt_toc.js?rev=20261125-reading-note-delete-v1';
+import { prevTxtPage, nextTxtPage, applyTxtSettings, txtJumpToFirstPage, txtJumpToLastPage } from './viewer_txt.js';
+import { openEpubTocPanel } from './viewer/txt_toc.js';
 import { openInlineTts, openInlineTtsSettings } from './viewer/inline_tts.js';
-import { initViewerBookmarkController, toggleCurrentPageBookmark } from './viewer/bookmark_controller.js';
+import { initViewerBookmarkController, toggleCurrentPageBookmark, syncCurrentBookmarkButton } from './viewer/bookmark_controller.js';
+import { vt, translateViewerChrome, onViewerLanguageChange } from './viewer/viewer_i18n.js';
+import { syncReaderSettingsUI } from './viewer/reader_settings.js';
 import { closeViewerSidePanels, openViewerSearchPanel, openImageReadingNotesPanel } from './viewer/ridi_panels.js';
 import { nextPdfPage, prevPdfPage, pdfJumpToFirstPage, pdfJumpToLastPage, renderPdfPage } from './viewer_pdf.js';
 import { initFullscreenStateSync, isViewerInFullscreen, toggleFullscreenViewer } from './viewer/fullscreen_controller.js';
-import { initViewerSeekBar, rememberViewerPosition, returnToPreviousViewerPosition } from './viewer/seekbar_controller.js?rev=20260927-tts-session-v8';
+import { initViewerSeekBar, rememberViewerPosition, returnToPreviousViewerPosition } from './viewer/seekbar_controller.js';
 import {
   configureLifecycleController,
   getActiveViewerInstance,
   openReader,
   closeMediaViewer,
-} from './viewer/lifecycle_controller.js?rev=20260927-tts-session-v8';
+} from './viewer/lifecycle_controller.js';
 import {
   configureInputController,
   initKeyboardListener,
   initWheelListener,
   syncHotspotPointerEvents,
   initViewerClickToggle,
-} from './viewer/input_controller.js?rev=20260927-tts-session-v8';
+} from './viewer/input_controller.js';
 import {
   ViewerDisplayMode,
   getViewerDisplayMode,
@@ -33,7 +35,7 @@ import {
   initViewerChrome,
   resetViewerChrome,
   toggleViewerChrome,
-} from './viewer/display_mode.js?rev=20260922-reader-session-v45';
+} from './viewer/display_mode.js';
 export { toggleFullscreenViewer };
 export { initKeyboardListener, initWheelListener, syncHotspotPointerEvents, initViewerClickToggle };
 export { openReader, closeMediaViewer, initViewerSeekBar };
@@ -58,6 +60,16 @@ document.addEventListener('keydown', event => {
   }
 }, true);
 document.addEventListener('viewer-chrome-will-hide', () => closeViewerTools());
+// 보기 설정이 열려 있으면 Escape는 설정만 닫는다. 뷰어는 다음 Escape에서 닫힌다.
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+  if (event.target?.closest?.('#plugin-prompt-modal')) return;
+  const modal = document.getElementById('media-viewer-modal');
+  const menu = document.getElementById('comic-overlay-menu');
+  if (modal?.style.display !== 'flex' || menu?.style.display !== 'flex') return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  toggleComicOverlay({ suppressReopen: false, restoreFocus: true });
+}, true);
 document.addEventListener('viewer-closed', () => closeViewerTools());
 window.matchMedia('(max-width: 1200px)').addEventListener('change', () => closeViewerTools());
 
@@ -183,7 +195,11 @@ export function syncViewerSpreadSettingsUI() {
   if (gapButton) {
     gapButton.classList.toggle('is-active', gapRemoved);
     const label = gapButton.querySelector('span');
-    if (label) label.textContent = gapRemoved ? '가운데 여백 복원' : '가운데 여백 제거';
+    if (label) {
+      label.textContent = gapRemoved
+        ? vt('viewer.settings.restore_center_gap', '가운데 여백 복원')
+        : vt('viewer.settings.remove_center_gap', '가운데 여백 제거');
+    }
   }
   const shiftButton = document.getElementById('ridi-spread-shift-button');
   if (shiftButton) shiftButton.classList.toggle('is-active', localStorage.getItem('viewer_spread_cover_alone') === '0');
@@ -379,7 +395,7 @@ export function syncViewerThemeUI() {
 
   const label = document.getElementById('viewer-theme-label');
   if (label) {
-    label.textContent = themeObj.label || '다크';
+    label.textContent = vt(`viewer.settings.theme_${themeObj.name}`, themeObj.label || '다크');
   }
   syncViewerSettingsUI();
 }
@@ -522,10 +538,11 @@ window.setScrollMode = function (mode) {
       align-items: center;
       gap: 0.5rem;
     ">
-      <i class="fa-solid fa-arrows-rotate" style="color:var(--app-accent); font-size:1rem;"></i>
-      보기 모드 전환 중...
+      <i aria-hidden="true" class="fa-solid fa-arrows-rotate" style="color:var(--app-accent); font-size:1rem;"></i>
+      <span data-role="viewer-mode-switch-text"></span>
     </div>
   `;
+  banner.querySelector('[data-role="viewer-mode-switch-text"]').textContent = vt('viewer.chrome.switching_mode', '보기 모드 전환 중...');
   if (viewerBody) viewerBody.appendChild(banner);
 
   // 다음 프레임에서 실제 렌더링 (banner가 화면에 그려진 뒤 실행)
@@ -699,10 +716,10 @@ window.syncComicCenterGapButton = function () {
   if (label) {
     if (isGapRemoved) {
       label.setAttribute('data-i18n', 'viewer.center_gap_hide');
-      label.textContent = window.i18n ? window.i18n.t('viewer.center_gap_hide') : '중앙 여백 감춤';
+      label.textContent = vt('viewer.center_gap_hide', '중앙 여백 감춤');
     } else {
       label.setAttribute('data-i18n', 'viewer.center_gap_show');
-      label.textContent = window.i18n ? window.i18n.t('viewer.center_gap_show') : '중앙 여백';
+      label.textContent = vt('viewer.center_gap_show', '중앙 여백');
     }
   }
   syncViewerSpreadSettingsUI();
@@ -875,6 +892,19 @@ syncViewerDisplayModeUI(getViewerDisplayMode());
 syncViewerSettingsUI();
 hydrateViewerPreferences();
 
+// 뷰어 도구 모음과 보기 설정은 화면 언어를 따른다. 템플릿의 고정 문구는 data-i18n 키로,
+// 상태에 따라 바뀌는 문구는 각 sync 함수가 현재 언어로 다시 쓴다.
+function refreshViewerLanguage() {
+  translateViewerChrome();
+  syncReaderSettingsUI();
+  syncViewerThemeUI();
+  window.syncComicCenterGapButton?.();
+  if (document.getElementById('media-viewer-modal')?.style.display === 'flex') syncCurrentBookmarkButton();
+}
+refreshViewerLanguage();
+onViewerLanguageChange(refreshViewerLanguage);
+document.addEventListener('viewer-book-opened', () => translateViewerChrome());
+
 function openListenFromViewer() {
   if (!state.activeBookId || !['general', 'adult'].includes(String(state.currentLibraryType || '').toLowerCase())) return;
   return openInlineTts({ autoplay: true });
@@ -910,7 +940,7 @@ export function markAsCompleted() {
         totalPages = parseInt(parts[1].trim(), 10) || 100;
       }
     }
-    import('./viewer_progress.js?rev=20260927-tts-session-v8').then(m => {
+    import('./viewer_progress.js').then(m => {
       m.saveProgress(state.activeBookId, totalPages - 1, totalPages);
       m.flushProgress().then(() => {
         alert(window.i18n.t('viewer.read_completed'));
@@ -918,7 +948,7 @@ export function markAsCompleted() {
       });
     });
   } else if (fmt === 'epub') {
-    import('./viewer_progress.js?rev=20260927-tts-session-v8').then(m => {
+    import('./viewer_progress.js').then(m => {
       m.saveProgress(state.activeBookId, 100, 100);
       m.flushProgress().then(() => {
         alert(window.i18n.t('viewer.read_completed'));
@@ -934,7 +964,7 @@ export function markAsCompleted() {
         totalPages = parseInt(match[1].trim(), 10) || 100;
       }
     }
-    import('./viewer_progress.js?rev=20260927-tts-session-v8').then(m => {
+    import('./viewer_progress.js').then(m => {
       m.saveProgress(state.activeBookId, totalPages - 1, totalPages);
       m.flushProgress().then(() => {
         alert(window.i18n.t('viewer.read_completed'));

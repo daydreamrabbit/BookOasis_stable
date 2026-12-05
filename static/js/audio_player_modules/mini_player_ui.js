@@ -2,6 +2,15 @@
 import { getTrackCoverImage } from './track_cover.js';
 import { formatClockDuration } from '../utils/time.js';
 
+// 언어 팩 문구. 사전을 아직 못 읽었으면(키가 그대로 오면) 한국어 기본 문구를 쓴다.
+function playerText(key, fallback, vars = {}) {
+  const text = window.i18n?.t?.(key, vars);
+  if (text && text !== key) return text;
+  return String(fallback).replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
+}
+
+const trackNumberText = (number) => playerText('audio_player.track_number', 'Track {number}', { number });
+
 export function createMiniPlayerUiController(deps) {
   const {
     getCurrentViewMode,
@@ -14,6 +23,7 @@ export function createMiniPlayerUiController(deps) {
   } = deps;
 
   const AUDIO_MINI_BAR_POS_KEY = 'audio_mini_bar_pos_v1';
+  const MINI_BAR_KEY_STEPS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   const AUDIO_MINI_BAR_COLLAPSED_KEY_BASE = 'audio_mini_bar_collapsed_v2';
 
   let miniBarDragBound = false;
@@ -58,8 +68,11 @@ export function createMiniPlayerUiController(deps) {
     return formatClockDuration(raw);
   }
 
+  // 지금 곡은 색과 함께 aria-current로도 알린다(화면 낭독기는 색을 읽지 못한다).
   function applyMiniTrackItemVisual(item, active) {
     if (!item) return;
+    if (active) item.setAttribute('aria-current', 'true');
+    else item.removeAttribute('aria-current');
     item.style.background = active ? 'rgba(56, 189, 248, 0.16)' : 'rgba(255,255,255,0.03)';
     item.style.borderColor = active ? 'rgba(56, 189, 248, 0.55)' : 'rgba(255,255,255,0.08)';
     item.style.color = active ? '#e0f2fe' : '#cbd5e1';
@@ -113,6 +126,9 @@ export function createMiniPlayerUiController(deps) {
 
   function renderMiniTrackList(trackListEl, tracks, currentTrack) {
     if (!trackListEl) return;
+    // 목록 이름은 그릴 때마다 지금 언어로 단다.
+    trackListEl.setAttribute('role', 'group');
+    trackListEl.setAttribute('aria-label', playerText('audio_player.tracks', '트랙'));
 
     const trackCount = Array.isArray(tracks) ? tracks.length : 0;
     const renderKey = `${trackCount}:${tracks.map((t) => t && t.id).join(',')}`;
@@ -127,7 +143,7 @@ export function createMiniPlayerUiController(deps) {
         if (!trackId) return;
 
         const trackNo = Number(track.track_number) > 0 ? Number(track.track_number) : (idx + 1);
-        const title = String(track.title || `Track ${trackNo}`);
+        const title = String(track.title || trackNumberText(trackNo));
         const durationText = formatTrackLength(track);
 
         const item = document.createElement('button');
@@ -300,7 +316,32 @@ export function createMiniPlayerUiController(deps) {
     clampMiniBarToViewport(miniBar);
   }
 
+  // 오른쪽 패널을 접으면 화면 밖으로 밀어 둘 뿐이다. 접힌 동안 안의 단추는 inert로 두어 Tab과 화면 낭독기가 닿지 않게 하고,
+  // 접기·펼치기로 누른 단추가 사라지면 초점을 반대쪽 단추로 옮긴다.
+  // inert는 패널 자체가 아니라 자식에 단다. 패널 자체는 대화상자가 열릴 때 utils/focus_trap.js가 inert를 붙였다 떼는 요소다.
   function applyMiniBarCollapsedState() {
+    const miniBar = document.getElementById('audio-player-mini-bar');
+    if (!miniBar) return;
+    const expandButton = document.getElementById('audio-mini-right-expand');
+    const active = document.activeElement;
+    const focusWasInBar = !!active && miniBar.contains(active);
+    const focusWasOnExpand = !!active && active === expandButton;
+
+    applyMiniBarLayout();
+
+    const dockShown = isRightDockMiniPlayerMode() && getCurrentViewMode() === 'mini';
+    const hidden = dockShown && miniBarCollapsed;
+    const peekButton = miniBar.querySelector('[data-action="toggle-mini-peek"]');
+    [...miniBar.children].forEach((child) => child.toggleAttribute('inert', hidden));
+    if (peekButton) peekButton.setAttribute('aria-expanded', String(!hidden));
+    if (hidden && focusWasInBar && expandButton) {
+      expandButton.focus();
+    } else if (dockShown && !hidden && focusWasOnExpand && peekButton) {
+      peekButton.focus();
+    }
+  }
+
+  function applyMiniBarLayout() {
     const miniBar = document.getElementById('audio-player-mini-bar');
     if (!miniBar) return;
 
@@ -509,9 +550,13 @@ export function createMiniPlayerUiController(deps) {
     if (isMiniBarDragEnabled()) {
       miniBar.style.cursor = 'grab';
       if (dragHandle) {
+        // 오른쪽 패널에서 숨겼던 손잡이를 떠다니는 미니바로 돌아오면 다시 보인다.
+        dragHandle.style.display = 'inline-flex';
         dragHandle.style.opacity = '1';
         dragHandle.style.pointerEvents = 'auto';
         dragHandle.style.cursor = 'grab';
+        dragHandle.removeAttribute('tabindex');
+        dragHandle.removeAttribute('aria-hidden');
       }
       if (getCurrentViewMode() === 'mini') {
         if (!miniBar.style.left || !miniBar.style.left.endsWith('px')) {
@@ -528,6 +573,9 @@ export function createMiniPlayerUiController(deps) {
         dragHandle.style.display = rightDockMode ? 'none' : 'inline-flex';
         dragHandle.style.pointerEvents = 'none';
         dragHandle.style.cursor = 'default';
+        // 끌 수 없을 때는 눌러도 아무 일이 없으므로 Tab과 화면 낭독기에서 뺀다.
+        dragHandle.tabIndex = -1;
+        dragHandle.setAttribute('aria-hidden', 'true');
       }
       if (!rightDockMode) {
         resetMiniBarPosition(miniBar);
@@ -544,6 +592,22 @@ export function createMiniPlayerUiController(deps) {
     const tryBind = () => {
       const miniBar = document.getElementById('audio-player-mini-bar');
       if (!miniBar) return false;
+
+      // 키보드로도 옮긴다: 손잡이에 초점이 있을 때 화살표는 16px, Shift+화살표는 64px. 끌기와 같은 화면 안 제한과 저장을 쓴다.
+      miniBar.querySelector('[data-action="mini-drag-handle"]')?.addEventListener('keydown', (e) => {
+        const step = MINI_BAR_KEY_STEPS[e.key];
+        if (!step || e.altKey || e.ctrlKey || e.metaKey) return;
+        if (!isMiniBarDragEnabled() || getCurrentViewMode() !== 'mini') return;
+        e.preventDefault();
+        e.stopPropagation();
+        const size = e.shiftKey ? 64 : 16;
+        const rect = miniBar.getBoundingClientRect();
+        miniBar.style.left = `${rect.left + step[0] * size}px`;
+        miniBar.style.top = `${rect.top + step[1] * size}px`;
+        clampMiniBarToViewport(miniBar);
+        const moved = miniBar.getBoundingClientRect();
+        saveMiniBarPosition(moved.left, moved.top);
+      });
 
       miniBar.addEventListener('pointerdown', (e) => {
         if (!isMiniBarDragEnabled()) return;
@@ -720,17 +784,17 @@ export function createMiniPlayerUiController(deps) {
     const trackFooterEl = document.getElementById('audio-mini-track-footer');
     const trackListEl = document.getElementById('audio-mini-track-list');
 
-    if (titleEl) titleEl.textContent = meta.series_name || '오디오북';
-    if (subtitleEl) subtitleEl.textContent = track ? (track.title || `Track ${track.track_number || getCurrentTrackIndex() + 1}`) : (meta.author || 'BookOasis');
+    if (titleEl) titleEl.textContent = meta.series_name || playerText('audio_player.default_title', '오디오북');
+    if (subtitleEl) subtitleEl.textContent = track ? (track.title || trackNumberText(track.track_number || getCurrentTrackIndex() + 1)) : (meta.author || 'BookOasis');
 
     if (trackFooterEl) {
       if (track) {
         const trackNo = Number(track.track_number) > 0 ? Number(track.track_number) : (getCurrentTrackIndex() + 1);
         const totalTracks = tracks.length > 0 ? tracks.length : trackNo;
-        const trackTitle = track.title || `Track ${trackNo}`;
-        trackFooterEl.textContent = `트랙 ${trackNo}/${totalTracks} · ${trackTitle}`;
+        const trackTitle = track.title || trackNumberText(trackNo);
+        trackFooterEl.textContent = playerText('audio_player.track_position', '트랙 {number}/{total} · {title}', { number: trackNo, total: totalTracks, title: trackTitle });
       } else {
-        trackFooterEl.textContent = '트랙 정보 없음';
+        trackFooterEl.textContent = playerText('audio_player.no_track_info', '트랙 정보 없음');
       }
     }
 

@@ -13,23 +13,49 @@ SSRF 방어 로직을 통해서만 이루어진다.
 import os
 import re
 import time
-from urllib.parse import quote, urljoin
+from html import escape
+from html.parser import HTMLParser
+from itertools import count
+from urllib.parse import quote, urljoin, urlsplit
 
-from flask import Blueprint, request, jsonify, session, Response, stream_with_context
+from flask import Blueprint, current_app, request, jsonify, session, Response, stream_with_context, url_for
 
 from api.auth import login_required, admin_required
+from api.reader_requests import ReaderInput, integer
+from repositories.library_access import LibraryAccessUnavailable
 from repositories.category_repository import CategoryRepository
 from services.domain_whitelist_service import DomainWhitelistService, extract_host_from_url
 from services.content_rating_service import LEVEL_PORN
 from services.ssrf_guard import (
+    DownloadDestinationExists,
     SSRFBlockedError,
     fetch_with_redirect_revalidation,
     read_capped,
     write_capped_to_file,
 )
 from utils.drive_helper import is_gdrive_url
+from utils.http_errors import failure_details, failure_response, protect_reference, request_rejection
+from utils.i18n import _t
+from utils.media_types import MEDIA_DB_TYPES
+from utils.request_reference import request_reference
 
 plugin_webview_bp = Blueprint('plugin_webview', __name__)
+
+
+@plugin_webview_bp.after_request
+def isolate_external_document(response):
+    endpoint = request.endpoint.rsplit('.', 1)[-1]
+    if endpoint in ('get_whitelist', 'add_whitelist_domain', 'remove_whitelist_domain', 'check_external_url'):
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+    if endpoint in ('webview_proxy', 'hls_proxy'):
+        # Fetched documents can run their own scripts in an opaque browser origin.
+        response.headers['Content-Security-Policy'] = 'sandbox allow-scripts allow-forms'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.cache_control.no_store = True
+    return response
 
 
 @plugin_webview_bp.before_request
@@ -43,8 +69,7 @@ def enforce_external_content_rating():
     except (TypeError, ValueError):
         unrestricted = False
     if not unrestricted:
-        return jsonify(success=False, error='content_rating_restricted',
-                       message='외부 콘텐츠의 연령등급을 확인할 수 없어 이용이 제한됩니다.'), 403
+        return _error_response('content_rating_restricted')
 
 WEBVIEW_MAX_BYTES = 15 * 1024 * 1024       # 15MB — 웹뷰로 표시할 페이지 캡
 DOWNLOAD_MAX_BYTES = 500 * 1024 * 1024     # 500MB — 도서 다운로드 캡
@@ -55,36 +80,47 @@ DOWNLOAD_MAX_BYTES = 500 * 1024 * 1024     # 500MB — 도서 다운로드 캡
 PROXY_POST_BODY_MAX_BYTES = 256 * 1024       # 256KB — 릴레이할 요청 본문
 PROXY_POST_RESPONSE_MAX_BYTES = 1024 * 1024  # 1MB — 릴레이 응답 본문
 
-_ERROR_MESSAGES = {
-    'invalid_url': 'URL 형식이 올바르지 않습니다.',
-    'invalid_scheme': 'http/https 주소만 허용됩니다.',
-    'not_whitelisted': '이 도메인은 허용 목록에 없습니다. 설정에서 먼저 추가해주세요.',
-    'dns_resolve_failed': '도메인을 확인할 수 없습니다.',
-    'private_ip_resolved': '내부망/사설 IP로 연결되는 주소는 허용되지 않습니다.',
-    'redirect_without_location': '리다이렉트 응답에 대상 주소가 없습니다.',
-    'too_many_redirects': '리다이렉트가 너무 많습니다.',
-    'response_too_large': '응답 크기가 허용 한도를 초과했습니다.',
-    'requests_unavailable': '서버에 requests 모듈이 설치되어 있지 않습니다.',
-    'request_body_too_large': '요청 본문 크기가 허용 한도를 초과했습니다.',
-}
+_EXTERNAL_ERROR_CODES = frozenset({
+    'content_rating_restricted', 'dns_resolve_failed', 'fetch_failed', 'invalid_scheme', 'invalid_url',
+    'not_whitelisted', 'private_ip_resolved', 'redirect_without_location', 'request_body_too_large',
+    'requests_unavailable', 'response_too_large', 'too_many_redirects', 'download_upstream_status',
+})
 
 
-def _error_response(reason, status=403, host=None):
-    message = _ERROR_MESSAGES.get(reason, reason)
-    if reason == 'not_whitelisted' and host:
-        # apex 도메인만 등록해둔 상태에서 www.example.com 같은 서브도메인이 요청되면
-        # 별개 호스트로 취급되어 거부된다 — 정확히 어떤 호스트가 막혔는지 보여줘야
-        # 사용자가 무엇을 더 등록해야 할지 알 수 있다.
-        message = f"허용 목록에 없는 도메인입니다: {host} (설정에서 추가해주세요)"
-    return jsonify({'success': False, 'error': reason, 'message': message}), status
+def _error_response(code, status=403, host=None, *, cause=None, message_key=None):
+    code = code if code in _EXTERNAL_ERROR_CODES else 'fetch_failed'
+    key = message_key or f'api.webview.{code}'
+    if code == 'not_whitelisted' and host:
+        key = 'api.webview.not_whitelisted_host'
+    if cause is None:
+        message = _t(key, host=host)
+        reference = request_reference()
+        if status >= 500:
+            current_app.logger.warning('external_content_%s [%s] at %s', code, reference, request.endpoint)
+    else:
+        details = failure_details(cause, code, key)
+        message, reference = details['error'], details['error_id']
+    response = jsonify(success=False, error=code, message=message, error_code=code, error_id=reference)
+    return protect_reference(response, reference), status
+
+
+def _input_error(code, status=400):
+    return request_rejection(status, code, f'api.webview.{code}')
+
+
+def _allowlist_unavailable(error):
+    return failure_response(error, 503, 'webview_allowlist_unavailable', 'api.webview.domains_unavailable')
 
 
 def _relay_post_body(url, patterns):
     """POST 바디를 그대로 화이트리스트된 외부 URL로 릴레이하고 응답을 그대로 돌려준다.
     DRM 라이선스 요청처럼 CORS 때문에 브라우저에서 직접 POST할 수 없는 외부 API를
     우회하기 위한 용도 - 캐시/플레이리스트 재작성 없이 응답을 그대로 통과시킨다."""
-    body = request.get_data()
-    if len(body) > PROXY_POST_BODY_MAX_BYTES:
+    limit = PROXY_POST_BODY_MAX_BYTES
+    if request.content_length is not None and request.content_length > limit:
+        return _error_response('request_body_too_large', 413)
+    body = request.stream.read(limit + 1)
+    if len(body) > limit:
         return _error_response('request_body_too_large', 413)
 
     extra_headers = {}
@@ -98,18 +134,19 @@ def _relay_post_body(url, patterns):
         )
     except SSRFBlockedError as e:
         return _error_response(e.reason, host=e.host)
-    except Exception as e:
-        return jsonify({'success': False, 'error': 'fetch_failed', 'message': str(e)}), 502
+    except Exception as error:
+        return _error_response('fetch_failed', 502, cause=error)
 
     try:
         resp_body = read_capped(upstream, PROXY_POST_RESPONSE_MAX_BYTES)
-    except SSRFBlockedError as e:
+        status_code = upstream.status_code
+        resp_content_type = upstream.headers.get('Content-Type', 'application/octet-stream')
+    except SSRFBlockedError as error:
+        return _error_response(error.reason, 413)
+    except Exception as error:
+        return _error_response('fetch_failed', 502, cause=error)
+    finally:
         upstream.close()
-        return _error_response(e.reason, 413)
-
-    status_code = upstream.status_code
-    resp_content_type = upstream.headers.get('Content-Type', 'application/octet-stream')
-    upstream.close()
 
     resp = Response(resp_body, status=status_code, content_type=resp_content_type)
     resp.headers['Cache-Control'] = 'no-store'
@@ -121,8 +158,11 @@ def _relay_post_body(url, patterns):
 @plugin_webview_bp.route('/api/webview/whitelist', methods=['GET'])
 @admin_required
 def get_whitelist():
-    domains = DomainWhitelistService.get_whitelist()
-    return jsonify({'success': True, 'domains': domains})
+    try:
+        domains = DomainWhitelistService.get_whitelist()
+    except Exception as error:
+        return _allowlist_unavailable(error)
+    return jsonify(success=True, domains=domains)
 
 
 @plugin_webview_bp.route('/api/webview/check', methods=['GET'])
@@ -131,36 +171,54 @@ def check_external_url():
     host = extract_host_from_url(request.args.get('url', ''))
     if not host:
         return _error_response('invalid_url', 400)
-    response = jsonify(success=True, allowed=DomainWhitelistService.is_host_whitelisted(host))
+    try:
+        allowed = DomainWhitelistService.is_host_whitelisted(host)
+    except Exception as error:
+        return _allowlist_unavailable(error)
+    response = jsonify(success=True, allowed=allowed)
     response.headers['Cache-Control'] = 'no-store'
     return response
+
+
+def _domain_parameter(fallback):
+    if request.is_json:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return None, request_rejection(400, 'expected_json_object', 'api.expected_json_object')
+        domain = payload.get('domain') or fallback
+    else:
+        domain = fallback
+    if not isinstance(domain, str) or not domain.strip():
+        return None, _input_error('domain_required')
+    return domain.strip(), None
 
 
 @plugin_webview_bp.route('/api/webview/whitelist', methods=['POST'])
 @admin_required
 def add_whitelist_domain():
-    data = request.get_json(silent=True) or {}
-    domain = data.get('domain') or request.form.get('domain')
-    if not domain:
-        return jsonify({'success': False, 'error': 'domain이 필요합니다.'}), 400
-
-    ok, err = DomainWhitelistService.add_domain(domain)
-    if not ok:
-        return jsonify({'success': False, 'error': err}), 400
-
-    return jsonify({'success': True, 'domains': DomainWhitelistService.get_whitelist()})
+    domain, rejection = _domain_parameter(request.form.get('domain'))
+    if rejection is not None:
+        return rejection
+    try:
+        ok, reason = DomainWhitelistService.add_domain(domain)
+        if not ok:
+            return _input_error(reason)
+        return jsonify(success=True, domains=DomainWhitelistService.get_whitelist())
+    except Exception as error:
+        return _allowlist_unavailable(error)
 
 
 @plugin_webview_bp.route('/api/webview/whitelist', methods=['DELETE'])
 @admin_required
 def remove_whitelist_domain():
-    data = request.get_json(silent=True) or {}
-    domain = data.get('domain') or request.args.get('domain')
-    if not domain:
-        return jsonify({'success': False, 'error': 'domain이 필요합니다.'}), 400
-
-    DomainWhitelistService.remove_domain(domain)
-    return jsonify({'success': True, 'domains': DomainWhitelistService.get_whitelist()})
+    domain, rejection = _domain_parameter(request.args.get('domain'))
+    if rejection is not None:
+        return rejection
+    try:
+        DomainWhitelistService.remove_domain(domain)
+        return jsonify(success=True, domains=DomainWhitelistService.get_whitelist())
+    except Exception as error:
+        return _allowlist_unavailable(error)
 
 
 # ─────────────────────────────── 웹뷰 프록시 ───────────────────────────────
@@ -170,9 +228,12 @@ def remove_whitelist_domain():
 def webview_proxy():
     url = request.args.get('url')
     if not url:
-        return jsonify({'success': False, 'error': 'url이 필요합니다.'}), 400
+        return _input_error('url_required')
 
-    patterns = DomainWhitelistService.get_patterns()
+    try:
+        patterns = DomainWhitelistService.get_patterns()
+    except Exception as error:
+        return _allowlist_unavailable(error)
     host = extract_host_from_url(url)
     if not host:
         return _error_response('invalid_url', 400)
@@ -186,18 +247,20 @@ def webview_proxy():
         upstream = fetch_with_redirect_revalidation(url, patterns, method='GET')
     except SSRFBlockedError as e:
         return _error_response(e.reason, host=e.host)
-    except Exception as e:
-        return jsonify({'success': False, 'error': 'fetch_failed', 'message': str(e)}), 502
+    except Exception as error:
+        return _error_response('fetch_failed', 502, cause=error)
 
     try:
         body = read_capped(upstream, WEBVIEW_MAX_BYTES)
-    except SSRFBlockedError as e:
-        return _error_response(e.reason, 413)
-    finally:
         status_code = upstream.status_code
         content_type = upstream.headers.get('Content-Type', 'text/html; charset=utf-8')
         final_url = upstream.url
         encoding = upstream.encoding
+    except SSRFBlockedError as error:
+        return _error_response(error.reason, 413)
+    except Exception as error:
+        return _error_response('fetch_failed', 502, cause=error)
+    finally:
         upstream.close()
 
     if content_type.split(';')[0].strip().lower() == 'text/html':
@@ -252,9 +315,12 @@ def _rewrite_hls_playlist(text, base_url, proxy_path):
 def hls_proxy():
     url = request.args.get('url')
     if not url:
-        return jsonify({'success': False, 'error': 'url이 필요합니다.'}), 400
+        return _input_error('url_required')
 
-    patterns = DomainWhitelistService.get_patterns()
+    try:
+        patterns = DomainWhitelistService.get_patterns()
+    except Exception as error:
+        return _allowlist_unavailable(error)
     host = extract_host_from_url(url)
     if not host:
         return _error_response('invalid_url', 400)
@@ -273,8 +339,8 @@ def hls_proxy():
         upstream = fetch_with_redirect_revalidation(url, patterns, method='GET', extra_headers=extra_headers)
     except SSRFBlockedError as e:
         return _error_response(e.reason, host=e.host)
-    except Exception as e:
-        return jsonify({'success': False, 'error': 'fetch_failed', 'message': str(e)}), 502
+    except Exception as error:
+        return _error_response('fetch_failed', 502, cause=error)
 
     content_type = (upstream.headers.get('Content-Type') or '').split(';')[0].strip().lower()
     final_url = upstream.url or url
@@ -286,14 +352,16 @@ def hls_proxy():
     if is_playlist:
         try:
             body = read_capped(upstream, HLS_PLAYLIST_MAX_BYTES)
-        except SSRFBlockedError as e:
+            status_code = upstream.status_code
+        except SSRFBlockedError as error:
+            return _error_response(error.reason, 413)
+        except Exception as error:
+            return _error_response('fetch_failed', 502, cause=error)
+        finally:
             upstream.close()
-            return _error_response(e.reason, 413)
-        status_code = upstream.status_code
-        upstream.close()
 
         text = body.decode('utf-8', errors='replace')
-        rewritten = _rewrite_hls_playlist(text, final_url, request.path)
+        rewritten = _rewrite_hls_playlist(text, final_url, url_for(request.endpoint))
         resp = Response(rewritten, status=status_code, content_type='application/vnd.apple.mpegurl')
         resp.headers['Cache-Control'] = 'no-store'
         return resp
@@ -329,38 +397,79 @@ def hls_proxy():
 def logo_cache_proxy():
     url = request.args.get('url')
     if not url:
-        return jsonify({'success': False, 'error': 'url이 필요합니다.'}), 400
+        return _input_error('url_required')
 
     from utils.cover_helper import get_or_cache_external_image_webp
     cache_path = get_or_cache_external_image_webp(url, 'plugin_logo')
     if not cache_path:
-        return jsonify({'success': False, 'error': 'fetch_failed', 'message': '이미지를 불러오지 못했습니다.'}), 502
+        return _error_response('fetch_failed', 502, message_key='api.webview.logo_fetch_failed')
 
     from api.stream import send_cached_cover_file
     return send_cached_cover_file(cache_path)
 
 
+class _DocumentBase(HTMLParser):
+    """Locate the head and the first declared base URL without reserializing the document."""
+
+    def __init__(self):
+        super().__init__()
+        self.insertion = ((1, 0), 0)
+        self.href = None
+        self.finished = False
+
+    def handle_decl(self, decl):
+        if not self.finished and decl.lower().startswith('doctype '):
+            self.insertion = (self.getpos(), len(decl) + 3)
+
+    def handle_starttag(self, tag, attrs):
+        if self.finished:
+            return
+        if tag in ('html', 'head'):
+            self.insertion = (self.getpos(), len(self.get_starttag_text()))
+        elif tag == 'base':
+            self.href = next((value for name, value in attrs if name == 'href'), None)
+            self.finished = self.href is not None
+        elif tag == 'body':
+            self.finished = True
+
+    def handle_endtag(self, tag):
+        if tag == 'head':
+            self.finished = True
+
+
 def _inject_base_tag(body, encoding, base_url):
-    """상대경로 이미지/CSS/JS/링크가 프록시 origin이 아니라 원본 사이트 기준으로 풀리도록
-    <base href="..."> 태그를 <head> 바로 뒤에 주입한다. 완전한 HTML 재작성기는 아니지만
-    (예: 인라인 style="background:url(...)"는 처리 못함) 서버 렌더링 페이지 대부분의
-    이미지/CSS 깨짐 문제를 간단히 해결해준다."""
-    from urllib.parse import urlsplit
+    """Resolve relative resources as a browser would at the final upstream URL."""
     try:
         html_text = body.decode(encoding or 'utf-8', errors='replace')
-    except Exception:
+    except LookupError:
         html_text = body.decode('utf-8', errors='replace')
 
-    parts = urlsplit(base_url)
-    base_href = f"{parts.scheme}://{parts.netloc}/"
-    base_tag = f'<base href="{base_href}">'
+    head = _DocumentBase()
+    try:
+        for start in range(0, len(html_text), 16384):
+            head.feed(html_text[start:start + 16384])
+            if head.finished:
+                break
+    except (AssertionError, ValueError):
+        # Keep displaying imperfect HTML with its original response URL.
+        pass
 
-    if re.search(r'<head[^>]*>', html_text, re.IGNORECASE):
-        html_text = re.sub(r'(<head[^>]*>)', r'\1' + base_tag, html_text, count=1, flags=re.IGNORECASE)
-    else:
-        html_text = base_tag + html_text
+    href = urlsplit(base_url)._replace(fragment='').geturl()
+    if head.href:
+        try:
+            declared = urljoin(href, head.href.strip())
+            if urlsplit(declared).scheme in ('http', 'https'):
+                href = declared
+        except ValueError:
+            pass
 
-    return html_text.encode('utf-8')
+    (line, column), tag_length = head.insertion
+    offset = 0
+    for _ in range(line - 1):
+        offset = html_text.index('\\n', offset) + 1
+    offset += column + tag_length
+    tag = f'<base href="{escape(href, quote=True)}">'
+    return (html_text[:offset] + tag + html_text[offset:]).encode('utf-8')
 
 
 # ─────────────────────────────── 라이브러리로 다운로드 ───────────────────────────────
@@ -385,14 +494,16 @@ def _filename_from_content_disposition(header_value):
     return None
 
 
-def _unique_destination_path(directory, filename):
-    base, ext = os.path.splitext(filename)
-    candidate = os.path.join(directory, filename)
-    counter = 1
-    while os.path.exists(candidate):
-        candidate = os.path.join(directory, f"{base}_{counter}{ext}")
-        counter += 1
-    return candidate
+def _save_download(upstream, directory, filename):
+    base, extension = os.path.splitext(filename)
+    for attempt in count():
+        name = filename if attempt == 0 else f'{base}_{attempt}{extension}'
+        destination = os.path.join(directory, name)
+        try:
+            write_capped_to_file(upstream, destination, DOWNLOAD_MAX_BYTES)
+        except DownloadDestinationExists:
+            continue
+        return destination
 
 
 def _first_local_root(physical_path):
@@ -406,50 +517,57 @@ def _first_local_root(physical_path):
 @plugin_webview_bp.route('/api/webview/download', methods=['POST'])
 @login_required
 def download_to_library():
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return request_rejection(400, 'expected_json_object', 'api.expected_json_object')
     url = data.get('url')
-    library_id = data.get('library_id')
-    db_type = data.get('db_type') or 'general'
-
-    if not url or not library_id:
-        return jsonify({'success': False, 'error': 'url과 library_id가 필요합니다.'}), 400
+    if not isinstance(url, str) or not url.strip() or data.get('library_id') is None:
+        return _input_error('download_request_required')
+    url = url.strip()
+    db_type = data.get('db_type', 'general')
+    if db_type is None or db_type == '':
+        db_type = 'general'
+    if not isinstance(db_type, str) or db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'invalid_media_type', 'api.err_invalid_media_type')
+    try:
+        library_id = integer(data['library_id'])
+    except ReaderInput:
+        return _input_error('download_library_invalid')
 
     try:
-        library_id = int(library_id)
-    except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'library_id 형식이 올바르지 않습니다.'}), 400
+        lib_info = CategoryRepository.get_library_by_id(db_type, library_id)
+        if not lib_info:
+            return _input_error('download_library_missing', 404)
+        permitted = CategoryRepository.check_user_category_access(db_type, session['user_id'], library_id)
+    except LibraryAccessUnavailable:
+        raise
+    except Exception as error:
+        return failure_response(error, 503, 'download_library_unavailable', 'api.webview.download_library_unavailable')
+    if not permitted:
+        return _input_error('download_library_forbidden', 403)
 
-    lib_info = CategoryRepository.get_library_by_id(db_type, library_id)
-    if not lib_info:
-        return jsonify({'success': False, 'error': '라이브러리를 찾을 수 없습니다.'}), 404
-
-    # 권한 체크 — 기존 헬퍼는 예외 시 fail-open이라, 파일 쓰기가 걸린 이 기능에서는
-    # 명시적으로 fail-closed 처리한다 (예외가 나면 거부).
     try:
-        allowed = CategoryRepository.check_user_category_access(db_type, session['user_id'], library_id)
-    except Exception:
-        allowed = False
-    if not allowed:
-        return jsonify({'success': False, 'error': '이 라이브러리에 대한 접근 권한이 없습니다.'}), 403
-
-    patterns = DomainWhitelistService.get_patterns()
+        patterns = DomainWhitelistService.get_patterns()
+    except Exception as error:
+        return _allowlist_unavailable(error)
     host = extract_host_from_url(url)
     if not host:
         return _error_response('invalid_url', 400)
 
     dest_dir = _first_local_root(lib_info.get('physical_path'))
     if not dest_dir:
-        return jsonify({'success': False, 'error': '다운로드를 저장할 로컬 경로가 없는 라이브러리입니다 (원격/GDrive 전용).'}), 400
+        return _input_error('download_library_not_local')
 
     try:
         upstream = fetch_with_redirect_revalidation(url, patterns, method='GET')
     except SSRFBlockedError as e:
         return _error_response(e.reason, host=e.host)
-    except Exception as e:
-        return jsonify({'success': False, 'error': 'fetch_failed', 'message': str(e)}), 502
+    except Exception as error:
+        return _error_response('fetch_failed', 502, cause=error)
 
     try:
-        from urllib.parse import urlsplit
+        if not 200 <= upstream.status_code < 300:
+            return _error_response('download_upstream_status', 502)
         cd_name = _filename_from_content_disposition(upstream.headers.get('Content-Disposition'))
         final_name = os.path.basename(urlsplit(getattr(upstream, 'url', None) or '').path)
         url_name = final_name or os.path.basename(urlsplit(url).path)
@@ -458,12 +576,11 @@ def download_to_library():
         if not os.path.splitext(filename)[1] and cd_name is None and url_name and '.' in url_name:
             filename = _sanitize_filename(url_name)
 
-        dest_path = _unique_destination_path(dest_dir, filename)
-
-        try:
-            write_capped_to_file(upstream, dest_path, DOWNLOAD_MAX_BYTES)
-        except SSRFBlockedError as e:
-            return _error_response(e.reason, 413)
+        dest_path = _save_download(upstream, dest_dir, filename)
+    except SSRFBlockedError as error:
+        return _error_response(error.reason, 413)
+    except Exception as error:
+        return failure_response(error, 500, 'download_write_failed', 'api.webview.download_write_failed')
     finally:
         upstream.close()
 
@@ -487,7 +604,9 @@ def download_to_library():
         # dest_path is always a unique newly downloaded file; keep existing files incremental.
         with track_direct_scan(db_type, library_id, dest_path):
             scan_library_path(get_db_path(db_type), library_id, dest_path, force=False)
-    except Exception as e:
-        result['scan_error'] = str(e)
+    except Exception as error:
+        warning = failure_details(error, 'download_scan_failed', 'api.webview.download_scan_failed')
+        result.update(scan_error=warning['error'], scan_error_id=warning['error_id'])
+        return protect_reference(jsonify(result), warning['error_id'])
 
     return jsonify(result)

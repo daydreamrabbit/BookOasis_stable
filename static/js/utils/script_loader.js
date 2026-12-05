@@ -36,6 +36,11 @@ export async function ensureJSZip() {
   return window.JSZip;
 }
 
+export async function ensureMarked() {
+  if (!window.marked) await loadScriptOnce(libUrl('marked', '/static/lib/marked/marked.min.js'));
+  return window.marked;
+}
+
 const PDFJS_FALLBACK = '/static/lib/pdfjs-6.4.299/pdf.min.mjs';
 let pdfJsPromise = null;
 
@@ -65,6 +70,7 @@ export function withPluginGlobals(source, run) {
   const src = String(source || '');
   const needs = [];
   if (!window.JSZip && /\bJSZip\b/.test(src)) needs.push(ensureJSZip());
+  if (!window.marked && /\bmarked\b/.test(src)) needs.push(ensureMarked());
   if (!window.pdfjsLib && /\bpdfjsLib\b/.test(src)) needs.push(ensurePdfJs());
   if (!needs.length) return run();
   return Promise.all(needs)

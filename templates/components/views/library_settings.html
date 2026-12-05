@@ -1,97 +1,118 @@
-        <div id="library-settings-view" class="library-view-container" style="display: none; flex-direction: column; gap: 1rem;">
-            <!-- 탭 헤더 영역 -->
-            <div class="settings-tabs">
-                <!-- 관리자 전용 탭들은 JS(applySettingsTabAccessControl, tab_media_library.js에서 호출)가
-                     role를 확인해 노출 여부를 결정하기 전까지 일반 사용자에게 잠깐이라도 보이지 않도록
-                     기본값을 display:none으로 잡아둔다(fail-closed). 관리자는 JS가 즉시 다시 보여준다. -->
-                <button class="settings-tab-btn" data-settings-tab="metadata-history" style="display: none;">메타데이터 수집 이력</button>
-                <button class="settings-tab-btn active" data-settings-tab="schedule" style="display: none;">
-                    <i class="fa-solid fa-calendar-days"></i> <span data-i18n="settings.tab_schedule">스캔 스케줄 &amp; 대기열</span>
+{% set groups = [
+    ('library', 'group_library', '라이브러리', true, [
+        ('libraries', 'library_management', '서재 관리'),
+        ('schedule', 'tab_schedule', '스캔 일정과 대기열'),
+        ('reports', 'tab_reports', '스캔 리포트'),
+        ('metadata-collection', 'tab_metadata_collection', '메타데이터 수집'),
+        ('metadata-covers', 'tab_metadata_covers', '표지'),
+        ('metadata-works', 'tab_metadata_works', '작품 정보'),
+        ('metadata-maintenance', 'tab_metadata_maintenance', '유지보수'),
+        ('metadata-history', 'tab_metadata_history', '메타데이터 수집 이력'),
+        ('trash', 'tab_trash', '휴지통')]),
+    ('access', 'group_access', '사용자·권한', true, [
+        ('users', 'tab_users', '사용자 관리'),
+        ('permissions', 'tab_permissions', '권한 관리')]),
+    ('personal', 'tab_my', '내 설정', false, [
+        ('my', 'tab_appearance_reading', '화면·독서'),
+        ('keys', 'tab_keys', '키 설정')]),
+    ('advanced', 'group_advanced', '고급', true, [
+        ('general', 'tab_general', '일반 설정'),
+        ('plugins', 'tab_plugins', '플러그인 설정'),
+        ('external-domains', 'tab_external_domains', '외부 도메인'),
+        ('mcp-pending', 'tab_mcp_pending', 'MCP 승인 대기')]),
+    ('info', 'group_info', '정보', false, [
+        ('about', 'tab_about', '소프트웨어 정보'),
+        ('changelog', 'tab_changelog', '업데이트 내역')])
+] %}
+{# 메뉴 아이콘: 묶음과 탭의 id로 찾는다. 새 탭은 여기에 한 줄만 더하면 되고, 없으면 기본 아이콘을 쓴다. #}
+{% set group_icons = {
+    'library': 'fa-book', 'access': 'fa-user-lock', 'personal': 'fa-user-gear',
+    'advanced': 'fa-toolbox', 'info': 'fa-info'
+} %}
+{% set tab_icons = {
+    'libraries': 'fa-folder-tree', 'schedule': 'fa-calendar-days', 'reports': 'fa-triangle-exclamation',
+    'metadata-collection': 'fa-cloud-arrow-down', 'metadata-covers': 'fa-image',
+    'metadata-works': 'fa-book-open', 'metadata-maintenance': 'fa-screwdriver-wrench',
+    'metadata-history': 'fa-tags', 'trash': 'fa-trash-can',
+    'users': 'fa-users', 'permissions': 'fa-user-shield',
+    'my': 'fa-display', 'keys': 'fa-keyboard',
+    'general': 'fa-sliders', 'plugins': 'fa-plug', 'external-domains': 'fa-globe', 'mcp-pending': 'fa-robot',
+    'about': 'fa-circle-info', 'changelog': 'fa-clock-rotate-left'
+} %}
+<link rel="stylesheet" href="{{ static_asset_url('css/settings_navigation.css') }}">
+<div id="library-settings-view" class="library-view-container" style="display: none; flex-direction: column; gap: 1rem;">
+    <div class="settings-navigation">
+        <span id="settings-nav-label" class="sr-only" data-i18n="settings.nav_label">설정 메뉴</span>
+        <nav class="settings-group-links" role="tablist" aria-labelledby="settings-nav-label">
+            {% for group, label, fallback, admin_only, sections in groups if not admin_only or session.get('role') == 'admin' %}
+                <button type="button" id="settings-group-{{ group }}" data-settings-group="{{ group }}"
+                        aria-controls="settings-sections-{{ group }}" role="tab" aria-selected="false" tabindex="-1">
+                    <i class="fa-solid {{ group_icons.get(group, 'fa-gear') }} settings-nav-icon" aria-hidden="true"></i><span class="settings-nav-text" data-i18n="settings.{{ label }}">{{ fallback }}</span>
                 </button>
-                <button class="settings-tab-btn" data-settings-tab="general" style="display: none;">
-                    <i class="fa-solid fa-sliders"></i> <span data-i18n="settings.tab_general">일반 설정</span>
-                </button>
-                <button class="settings-tab-btn" data-settings-tab="my">
-                    <i class="fa-solid fa-user-gear"></i> <span data-i18n="settings.tab_my">내 설정</span>
-                </button>
-                <button class="settings-tab-btn" data-settings-tab="keys">
-                    <i class="fa-solid fa-keyboard"></i> <span data-i18n="settings.tab_keys">키 설정</span>
-                </button>
-                <button class="settings-tab-btn" data-settings-tab="plugins" style="display: none;">
-                    <i class="fa-solid fa-plug"></i> <span data-i18n="settings.tab_plugins">플러그인 설정</span>
-                </button>
-                <button class="settings-tab-btn" data-settings-tab="reports" style="display: none;">
-                    <i class="fa-solid fa-triangle-exclamation"></i> <span data-i18n="settings.tab_reports">스캔 리포트</span>
-                </button>
-                <button class="settings-tab-btn" data-settings-tab="trash" style="display: none;">
-                    <i class="fa-solid fa-trash-can"></i> <span data-i18n="settings.tab_trash">삭제 관리</span>
-                </button>
-                <button class="settings-tab-btn" data-settings-tab="external-domains" style="display: none;">
-                    <i class="fa-solid fa-globe"></i> <span data-i18n="settings.tab_external_domains">외부 도메인</span>
-                </button>
-                <button class="settings-tab-btn" id="settings-tab-btn-users" data-settings-tab="users" style="display: none;">
-                    <i class="fa-solid fa-users"></i> <span data-i18n="settings.tab_users">사용자 관리</span>
-                </button>
-                <button class="settings-tab-btn" id="settings-tab-btn-permissions" data-settings-tab="permissions" style="display: none;">
-                    <i class="fa-solid fa-user-shield"></i> <span data-i18n="settings.tab_permissions">권한 관리</span>
-                </button>
-                <button class="settings-tab-btn" id="settings-tab-btn-mcp-pending" data-settings-tab="mcp-pending" style="display: none;">
-                    <i class="fa-solid fa-robot"></i> <span data-i18n="settings.tab_mcp_pending">MCP 승인 대기</span>
-                </button>
-                <button class="settings-tab-btn" data-settings-tab="about">
-                    <i class="fa-solid fa-circle-info"></i> <span data-i18n="settings.tab_about">이 S/W는...</span>
-                </button>
-                <button class="settings-tab-btn" data-settings-tab="changelog">
-                    <i class="fa-solid fa-clock-rotate-left"></i> <span data-i18n="settings.tab_changelog">업데이트 내역</span>
-                </button>
-            </div>
+            {% endfor %}
+        </nav>
+        {% for group, label, fallback, admin_only, sections in groups if not admin_only or session.get('role') == 'admin' %}
+            <nav id="settings-sections-{{ group }}" class="settings-section-links" role="tablist" aria-labelledby="settings-group-{{ group }}" hidden>
+                {% for tab, key, name in sections %}
+                    <button type="button" id="settings-tab-btn-{{ tab }}" class="settings-tab-btn"
+                            data-settings-tab="{{ tab }}" data-group="{{ group }}" aria-controls="settings-tab-{{ tab }}"
+                            role="tab" aria-selected="false" tabindex="-1">
+                        <i class="fa-solid {{ tab_icons.get(tab, 'fa-gear') }} settings-nav-icon" aria-hidden="true"></i><span class="settings-nav-text" data-i18n="settings.{{ key }}">{{ name }}</span>
+                    </button>
+                {% endfor %}
+            </nav>
+        {% endfor %}
+    </div>
 
-            {% include "components/settings/metadata_history_tab.html" %}
-            <!-- 1. 스캔 스케줄 및 대기열 통합 탭 -->
-            <div id="settings-tab-schedule" class="settings-tab-content active" style="display: flex; flex-direction: column; gap: 2rem; width: 100%; padding-bottom: 6rem;">
-                {% include "components/settings/schedule_tab.html" %}
-                <div style="border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 1.5rem;">
-                    {% include "components/settings/queue_tab.html" %}
-                </div>
-            </div>
-
-            <!-- 2. 일반 설정 탭 -->
-            {% include "components/settings/general_tab.html" %}
-
-            <!-- 2.2 내 설정 탭 (사용자별 개인화 설정) -->
-            {% include "components/settings/my_settings_tab.html" %}
-
-            <!-- 2.5 뷰어 설정 탭 -->
-            {% include "components/settings/viewer_tab.html" %}
-
-            <!-- 2.8 단축키 및 물리 키 설정 탭 -->
-            {% include "components/settings/keys_tab.html" %}
-
-            <!-- 3. 플러그인 설정 탭 -->
-            {% include "components/settings/plugins_tab.html" %}
-
-            <!-- 4. 스캔 에러 리포트 탭 -->
-            {% include "components/settings/reports_tab.html" %}
-
-            <!-- 4.5 삭제 관리 (휴지통) 탭 -->
-            {% include "components/settings/trash_tab.html" %}
-
-            <!-- 4.8 외부 도메인 허용 목록 탭 -->
-            {% include "components/settings/external_domains_tab.html" %}
-
-            <!-- 5. 사용자 관리 탭 -->
-            {% include "components/settings/users_tab.html" %}
-
-            <!-- 5.5 권한 관리 탭 -->
-            {% include "components/settings/permissions_tab.html" %}
-
-            <!-- 5.8 MCP 승인 대기 탭 -->
-            {% include "components/settings/mcp_pending_tab.html" %}
-
-            <!-- 6. 이 S/W는... 탭 (About) -->
-            {% include "components/settings/about_tab.html" %}
-
-            <!-- 7. 업데이트 내역 (Changelog) 탭 -->
-            {% include "components/settings/changelog_tab.html" %}
-
+    {% include "components/settings/libraries_tab.html" %}
+    {% include "components/settings/metadata_history_tab.html" %}
+    {# 메타데이터 수집 / 표지 / 작품 정보 / 유지보수 (관리자 전용) #}
+    {% if session.get('role') == 'admin' %}{% include "components/settings/metadata_settings_tab.html" %}{% endif %}
+    <!-- 1. 스캔 스케줄 및 대기열 통합 탭 -->
+    <div id="settings-tab-schedule" class="settings-tab-content" style="display: none; flex-direction: column; gap: 2rem; width: 100%; padding-bottom: 6rem;">
+        {% include "components/settings/schedule_tab.html" %}
+        <div style="border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 1.5rem;">
+            {% include "components/settings/queue_tab.html" %}
         </div>
+    </div>
+
+    <!-- 2. 일반 설정 탭 -->
+    {% include "components/settings/general_tab.html" %}
+
+    <!-- 2.2 내 설정 탭 (사용자별 개인화 설정) -->
+    {% include "components/settings/my_settings_tab.html" %}
+
+    <!-- 2.5 뷰어 설정 탭 -->
+    {% include "components/settings/viewer_tab.html" %}
+
+    <!-- 2.8 단축키 및 물리 키 설정 탭 -->
+    {% include "components/settings/keys_tab.html" %}
+
+    <!-- 3. 플러그인 설정 탭 -->
+    {% include "components/settings/plugins_tab.html" %}
+
+    <!-- 4. 스캔 에러 리포트 탭 -->
+    {% include "components/settings/reports_tab.html" %}
+
+    <!-- 4.5 삭제 관리 (휴지통) 탭 -->
+    {% include "components/settings/trash_tab.html" %}
+
+    <!-- 4.8 외부 도메인 허용 목록 탭 -->
+    {% include "components/settings/external_domains_tab.html" %}
+
+    <!-- 5. 사용자 관리 탭 -->
+    {% include "components/settings/users_tab.html" %}
+
+    <!-- 5.5 권한 관리 탭 -->
+    {% include "components/settings/permissions_tab.html" %}
+
+    <!-- 5.8 MCP 승인 대기 탭 -->
+    {% include "components/settings/mcp_pending_tab.html" %}
+
+    <!-- 6. 이 S/W는... 탭 (About) -->
+    {% include "components/settings/about_tab.html" %}
+
+    <!-- 7. 업데이트 내역 (Changelog) 탭 -->
+    {% include "components/settings/changelog_tab.html" %}
+
+</div>

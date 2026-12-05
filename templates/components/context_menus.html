@@ -1,41 +1,41 @@
 <!-- 우클릭 커스텀 컨텍스트 메뉴 -->
 <div id="library-context-menu" class="context-menu" style="display: none;">
     <ul class="context-menu-list">
-        <li class="context-menu-item" id="ctx-scan-category" data-role="library-context-action" data-action="scan"><i class="fa-solid fa-rotate" style="color: var(--app-accent);"></i> <span data-i18n="context_menu.scan_now">지금 스캔</span></li>
-        <li class="context-menu-item" id="ctx-force-scan-category" data-role="library-context-action" data-action="force-scan"><i class="fa-solid fa-arrows-rotate" style="color: #ea580c;"></i> <span data-i18n="context_menu.force_rescan">강제 재스캔 (전체)</span></li>
-        <li class="context-menu-item" id="ctx-scan-covers-category" data-role="library-context-action" data-action="scan-covers"><i class="fa-solid fa-image" style="color: #3b82f6;"></i> <span data-i18n="context_menu.refresh_cover">표지 새로고침</span></li>
-        <li class="context-menu-item" id="ctx-lazy-scan-category" data-role="library-context-action" data-action="lazy-scan-library"><i class="fa-solid fa-wand-magic-sparkles" style="color: #a78bfa;"></i> <span data-i18n="context_menu.lazy_scan_library">라이브러리 Lazy-Scanner 실행</span></li>
-        <li class="context-menu-item" id="ctx-cancel-scan-category" data-role="library-context-action" data-action="cancel-scan" style="display: none;"><i class="fa-solid fa-circle-stop" style="color: #ef4444;"></i> <span data-i18n="context_menu.cancel_scan">스캔 중단</span></li>
-        <li class="context-menu-item" id="ctx-scan-group" style="display: none;" data-role="library-context-action" data-action="scan-group"><i class="fa-solid fa-layer-group" style="color: var(--app-accent);"></i> <span data-i18n="context_menu.scan_group">하위 카테고리 일괄 스캔</span></li>
-        <li class="context-menu-item" id="ctx-add-category" data-role="library-context-action" data-action="add"><i class="fa-solid fa-plus"></i> <span data-i18n="context_menu.add_category">새 카테고리 추가</span></li>
-        <li class="context-menu-item" id="ctx-edit-category" data-role="library-context-action" data-action="edit"><i class="fa-solid fa-pen-to-square"></i> <span data-i18n="context_menu.edit_category">카테고리 수정</span></li>
-        <li class="context-menu-item" id="ctx-delete-category" data-role="library-context-action" data-action="delete"><i class="fa-solid fa-trash-can"></i> <span data-i18n="context_menu.delete_category">카테고리 삭제</span></li>
+        <li class="context-menu-item" id="ctx-scan-category" data-role="library-context-action" data-action="scan"><i aria-hidden="true" class="fa-solid fa-rotate" style="color: var(--app-accent);"></i> <span data-i18n="context_menu.scan_now">서재 스캔 (새 파일·바뀐 파일)</span></li>
+        <li class="context-menu-item" id="ctx-force-scan-category" data-role="library-context-action" data-action="force-scan"><i aria-hidden="true" class="fa-solid fa-arrows-rotate" style="color: #ea580c;"></i> <span data-i18n="context_menu.force_rescan">서재 전체 강제 재스캔</span></li>
+        <li class="context-menu-item" id="ctx-scan-covers-category" data-role="library-context-action" data-action="scan-covers"><i aria-hidden="true" class="fa-solid fa-image" style="color: #3b82f6;"></i> <span data-i18n="context_menu.refresh_cover">서재 표지 전체 다시 추출</span></li>
+        <li class="context-menu-item" id="ctx-lazy-scan-category" data-role="library-context-action" data-action="lazy-scan-library"><i aria-hidden="true" class="fa-solid fa-wand-magic-sparkles" style="color: #a78bfa;"></i> <span data-i18n="context_menu.lazy_scan_library">서재의 누락 표지 보완</span></li>
+        <li class="context-menu-item" id="ctx-cancel-scan-category" data-role="library-context-action" data-action="cancel-scan" style="display: none;"><i aria-hidden="true" class="fa-solid fa-circle-stop" style="color: #ef4444;"></i> <span data-i18n="context_menu.cancel_scan">스캔 중단</span></li>
+        <li class="context-menu-item" id="ctx-scan-group" style="display: none;" data-role="library-context-action" data-action="scan-group"><i aria-hidden="true" class="fa-solid fa-layer-group" style="color: var(--app-accent);"></i> <span data-i18n="context_menu.scan_group">그룹의 모든 서재 스캔</span></li>
+        <li class="context-menu-item" id="ctx-add-category" data-role="library-context-action" data-action="add"><i aria-hidden="true" class="fa-solid fa-plus"></i> <span data-i18n="context_menu.add_category">새 서재 추가</span></li>
+        <li class="context-menu-item" id="ctx-edit-category" data-role="library-context-action" data-action="edit"><i aria-hidden="true" class="fa-solid fa-pen-to-square"></i> <span data-i18n="context_menu.edit_category">서재 수정</span></li>
+        <li class="context-menu-item" id="ctx-delete-category" data-role="library-context-action" data-action="delete"><i aria-hidden="true" class="fa-solid fa-trash-can"></i> <span data-i18n="context_menu.delete_category">서재 삭제</span></li>
     </ul>
 </div>
 
 <!-- 개별 도서 우클릭 커스텀 컨텍스트 메뉴 -->
 <div id="book-context-menu" class="context-menu" style="display: none;">
     <div class="context-menu-header">
-        <span class="context-menu-title">도서 메뉴</span>
-        <button type="button" class="context-menu-close-btn" data-role="book-context-close" aria-label="닫기"><span class="context-menu-close-icon">&times;</span><span class="context-menu-close-text">닫기</span></button>
+        <span class="context-menu-title" data-i18n="context_menu.book_menu_title">도서 메뉴</span>
+        <button type="button" class="context-menu-close-btn" data-role="book-context-close"><span class="context-menu-close-icon" aria-hidden="true">&times;</span><span class="context-menu-close-text" data-i18n="common.close">닫기</span></button>
     </div>
     <ul class="context-menu-list">
-        <li class="context-menu-item" id="ctx-scan-book" data-role="book-context-action" data-action="scan"><i class="fa-solid fa-barcode" style="color: var(--app-accent);"></i> <span data-i18n="context_menu.scan_book_now">이 책 즉시 스캔 (표지/메타)</span></li>
-        <li class="context-menu-item" id="ctx-force-scan-series" data-role="book-context-action" data-action="force-scan-series" style="display: none;"><i class="fa-solid fa-layer-group" style="color: #ea580c;"></i> <span data-i18n="context_menu.force_scan_series">시리즈 폴더 강제 스캔</span></li>
-        <li class="context-menu-item" id="ctx-force-scan-selected" data-role="book-context-action" data-action="force-scan-selected" style="display: none;"><i class="fa-solid fa-arrows-rotate" style="color: #f97316;"></i> <span data-i18n="context_menu.force_scan_selected">강제 재스캔 (선택한 권)</span></li>
-        <li class="context-menu-item" id="ctx-lazy-scan-book" data-role="book-context-action" data-action="lazy-scan" style="display: none;"><i class="fa-solid fa-wand-magic-sparkles" style="color: #a78bfa;"></i> <span data-i18n="context_menu.lazy_scan_book">Lazy-Scanner 실행 (선택/클릭한 작품)</span></li>
-        <li class="context-menu-item" id="ctx-search-meta-book" data-role="book-context-action" data-action="search-meta"><i class="fa-solid fa-magnifying-glass" style="color: #3b82f6;"></i> <span data-i18n="context_menu.search_metadata">메타정보 검색</span></li>
-        <li class="context-menu-item" id="ctx-refresh-embedded" data-role="book-context-action" data-action="refresh-embedded" style="display:none"><i class="fa-solid fa-file-import"></i> <span>EPUB 원본 메타데이터 갱신</span></li>
-        <li class="context-menu-item" id="ctx-add-to-collection" data-role="book-context-action" data-action="add-to-collection"><i class="fa-solid fa-bookmark" style="color: var(--app-accent);"></i> <span data-i18n="context_menu.add_to_collection">컬렉션에 추가</span></li>
-        <li class="context-menu-item" id="ctx-add-series-to-collection" data-role="book-context-action" data-action="add-series-to-collection"><i class="fa-solid fa-book-bookmark" style="color: #38bdf8;"></i> <span data-i18n="context_menu.add_series_to_collection">이 시리즈를 컬렉션에 추가</span></li>
-        <li class="context-menu-item" id="ctx-read-selected-books" data-role="book-context-action" data-action="mark-read" style="display:none"><i class="fa-solid fa-check-double" style="color:#22b78c"></i> <span>선택한 작품 읽음 처리 (완독)</span></li>
-        <li class="context-menu-item" id="ctx-unread-book" data-role="book-context-action" data-action="mark-unread"><i class="fa-solid fa-eye-slash" style="color: #ef4444;"></i> <span data-i18n="context_menu.mark_as_unread">읽지 않은 상태로 변경 (0%)</span></li>
-        <li class="context-menu-item" id="ctx-cover-align-book" data-role="book-context-action" data-action="cover-align" style="display: none;"><i class="fa-solid fa-align-left" style="color: #38bdf8;"></i> <span>커버 정렬 (이중 스캔본용)</span></li>
-        <li class="context-menu-item" id="ctx-page-turn-book" data-role="book-context-action" data-action="page-turn" style="display: none;"><i class="fa-solid fa-book-open" style="color: #f59e0b;"></i> <span>페이지 넘김으로 보기 (실험적)</span></li>
-        <li class="context-menu-item" id="ctx-tts-book" data-role="book-context-action" data-action="tts" style="display: none;"><i class="fa-solid fa-headphones" style="color: #a78bfa;"></i> <span data-i18n="context_menu.tts_listen">음성으로 듣기</span></li>
-        <li class="context-menu-item" id="ctx-diagnose-book" data-role="book-context-action" data-action="diagnose" style="display: none;"><i class="fa-solid fa-stethoscope"></i> <span>도서 진단</span></li>
-        <li class="context-menu-item" id="ctx-delete-series-data" data-role="book-context-action" data-action="delete-series-data" style="display: none;"><i class="fa-solid fa-trash-can" style="color: #ef4444;"></i> <span>시리즈 데이터 삭제 (파일 유지)</span></li>
-        <li class="context-menu-item context-menu-close-item" data-role="book-context-close"><i class="fa-solid fa-xmark" style="color: #f87171;"></i> <span>닫기</span></li>
+        <li class="context-menu-item" id="ctx-scan-book" data-role="book-context-action" data-action="scan"><i aria-hidden="true" class="fa-solid fa-barcode" style="color: var(--app-accent);"></i> <span data-i18n="context_menu.scan_book_now">이 권 즉시 스캔 (표지/메타)</span></li>
+        <li class="context-menu-item" id="ctx-force-scan-series" data-role="book-context-action" data-action="force-scan-series" style="display: none;"><i aria-hidden="true" class="fa-solid fa-layer-group" style="color: #ea580c;"></i> <span data-i18n="context_menu.force_scan_series">시리즈 폴더 강제 스캔</span></li>
+        <li class="context-menu-item" id="ctx-force-scan-selected" data-role="book-context-action" data-action="force-scan-selected" style="display: none;"><i aria-hidden="true" class="fa-solid fa-arrows-rotate" style="color: #f97316;"></i> <span>선택한 항목 강제 재스캔</span></li>
+        <li class="context-menu-item" id="ctx-lazy-scan-book" data-role="book-context-action" data-action="lazy-scan" style="display: none;"><i aria-hidden="true" class="fa-solid fa-wand-magic-sparkles" style="color: #a78bfa;"></i> <span data-i18n="context_menu.lazy_scan_book">누락 표지 보완 (이 권)</span></li>
+        <li class="context-menu-item" id="ctx-search-meta-book" data-role="book-context-action" data-action="search-meta"><i aria-hidden="true" class="fa-solid fa-magnifying-glass" style="color: #3b82f6;"></i> <span data-i18n="context_menu.search_metadata">메타정보 검색</span></li>
+        <li class="context-menu-item" id="ctx-refresh-embedded" data-role="book-context-action" data-action="refresh-embedded" style="display:none"><i aria-hidden="true" class="fa-solid fa-file-import"></i> <span data-i18n="context_menu.refresh_embedded">EPUB 원본 메타데이터 갱신</span></li>
+        <li class="context-menu-item" id="ctx-add-to-collection" data-role="book-context-action" data-action="add-to-collection"><i aria-hidden="true" class="fa-solid fa-bookmark" style="color: var(--app-accent);"></i> <span data-i18n="context_menu.add_to_collection">컬렉션에 추가</span></li>
+        <li class="context-menu-item" id="ctx-add-series-to-collection" data-role="book-context-action" data-action="add-series-to-collection"><i aria-hidden="true" class="fa-solid fa-book-bookmark" style="color: #38bdf8;"></i> <span data-i18n="context_menu.add_series_to_collection">이 시리즈를 컬렉션에 추가</span></li>
+        <li class="context-menu-item" id="ctx-read-selected-books" data-role="book-context-action" data-action="mark-read" style="display:none"><i aria-hidden="true" class="fa-solid fa-check-double" style="color:#22b78c"></i> <span>선택한 작품 읽음 처리 (완독)</span></li>
+        <li class="context-menu-item" id="ctx-unread-book" data-role="book-context-action" data-action="mark-unread"><i aria-hidden="true" class="fa-solid fa-eye-slash" style="color: #ef4444;"></i> <span data-i18n="context_menu.mark_as_unread">읽지 않은 상태로 변경 (0%)</span></li>
+        <li class="context-menu-item" id="ctx-cover-align-book" data-role="book-context-action" data-action="cover-align" style="display: none;"><i aria-hidden="true" class="fa-solid fa-align-left" style="color: #38bdf8;"></i> <span data-i18n="context_menu.cover_align">커버 정렬 (이중 스캔본용)</span></li>
+        <li class="context-menu-item" id="ctx-page-turn-book" data-role="book-context-action" data-action="page-turn" style="display: none;"><i aria-hidden="true" class="fa-solid fa-book-open" style="color: #f59e0b;"></i> <span data-i18n="context_menu.page_turn">페이지 넘김으로 보기 (실험적)</span></li>
+        <li class="context-menu-item" id="ctx-tts-book" data-role="book-context-action" data-action="tts" style="display: none;"><i aria-hidden="true" class="fa-solid fa-headphones" style="color: #a78bfa;"></i> <span data-i18n="context_menu.tts_listen">음성으로 듣기</span></li>
+        <li class="context-menu-item" id="ctx-diagnose-book" data-role="book-context-action" data-action="diagnose" style="display: none;"><i aria-hidden="true" class="fa-solid fa-stethoscope"></i> <span data-i18n="context_menu.diagnose_book">도서 진단</span></li>
+        <li class="context-menu-item" id="ctx-delete-series-data" data-role="book-context-action" data-action="delete-series-data" style="display: none;"><i aria-hidden="true" class="fa-solid fa-trash-can" style="color: #ef4444;"></i> <span data-i18n="context_menu.delete_series_data">시리즈 데이터 삭제 (파일 유지)</span></li>
+        <li class="context-menu-item context-menu-close-item" data-role="book-context-close"><i aria-hidden="true" class="fa-solid fa-xmark" style="color: #f87171;"></i> <span data-i18n="common.close">닫기</span></li>
     </ul>
 </div>
 
@@ -43,13 +43,13 @@
 <div id="video-context-menu" class="context-menu" style="display: none;">
     <div class="context-menu-header">
         <span class="context-menu-title" id="video-ctx-title">강좌 메뉴</span>
-        <button type="button" class="context-menu-close-btn" data-role="video-context-close" aria-label="닫기"><span class="context-menu-close-icon">&times;</span><span class="context-menu-close-text">닫기</span></button>
+        <button type="button" class="context-menu-close-btn" data-role="video-context-close"><span class="context-menu-close-icon" aria-hidden="true">&times;</span><span class="context-menu-close-text" data-i18n="common.close">닫기</span></button>
     </div>
     <ul class="context-menu-list">
-        <li class="context-menu-item" data-role="video-context-action" data-action="open-detail"><i class="fa-solid fa-circle-info" style="color: #38bdf8;"></i> <span>상세보기</span></li>
-        <li class="context-menu-item" data-role="video-context-action" data-action="toggle-favorite"><i class="fa-solid fa-star" style="color: #eab308;"></i> <span id="video-ctx-favorite-label">즐겨찾기 추가</span></li>
-        <li class="context-menu-item" data-role="video-context-action" data-action="add-to-collection"><i class="fa-solid fa-folder-plus" style="color: var(--app-accent-hover);"></i> <span>컬렉션에 추가</span></li>
-        <li class="context-menu-item context-menu-close-item" data-role="video-context-close"><i class="fa-solid fa-xmark" style="color: #f87171;"></i> <span>닫기</span></li>
+        <li class="context-menu-item" data-role="video-context-action" data-action="open-detail"><i aria-hidden="true" class="fa-solid fa-circle-info" style="color: #38bdf8;"></i> <span data-i18n="detail.open_details">상세 보기</span></li>
+        <li class="context-menu-item" data-role="video-context-action" data-action="toggle-favorite"><i aria-hidden="true" class="fa-solid fa-star" style="color: #eab308;"></i> <span id="video-ctx-favorite-label">즐겨찾기 추가</span></li>
+        <li class="context-menu-item" data-role="video-context-action" data-action="add-to-collection"><i aria-hidden="true" class="fa-solid fa-folder-plus" style="color: var(--app-accent-text);"></i> <span data-i18n="context_menu.add_to_collection">컬렉션에 추가</span></li>
+        <li class="context-menu-item context-menu-close-item" data-role="video-context-close"><i aria-hidden="true" class="fa-solid fa-xmark" style="color: #f87171;"></i> <span data-i18n="common.close">닫기</span></li>
     </ul>
 </div>
 
@@ -57,37 +57,37 @@
 <div id="author-group-context-menu" class="context-menu" style="display: none;">
     <div class="context-menu-header">
         <span class="context-menu-title" id="author-group-ctx-title">작가 메뉴</span>
-        <button type="button" class="context-menu-close-btn" data-role="author-group-context-close" aria-label="닫기"><span class="context-menu-close-icon">&times;</span><span class="context-menu-close-text">닫기</span></button>
+        <button type="button" class="context-menu-close-btn" data-role="author-group-context-close"><span class="context-menu-close-icon" aria-hidden="true">&times;</span><span class="context-menu-close-text" data-i18n="common.close">닫기</span></button>
     </div>
     <ul class="context-menu-list">
-        <li class="context-menu-item" data-role="author-group-context-action" data-action="add-to-collection"><i class="fa-solid fa-bookmark" style="color: var(--app-accent);"></i> <span>이 작가의 모든 작품을 컬렉션에 추가</span></li>
-        <li class="context-menu-item context-menu-close-item" data-role="author-group-context-close"><i class="fa-solid fa-xmark" style="color: #f87171;"></i> <span>닫기</span></li>
+        <li class="context-menu-item" data-role="author-group-context-action" data-action="add-to-collection"><i aria-hidden="true" class="fa-solid fa-bookmark" style="color: var(--app-accent);"></i> <span data-i18n="context_menu.author_add_all_to_collection">이 작가의 모든 작품을 컬렉션에 추가</span></li>
+        <li class="context-menu-item context-menu-close-item" data-role="author-group-context-close"><i aria-hidden="true" class="fa-solid fa-xmark" style="color: #f87171;"></i> <span data-i18n="common.close">닫기</span></li>
     </ul>
 </div>
 
 <!-- 권(볼륨) 카드 우클릭 컨텍스트 메뉴 (커버 정렬 전용, 이중 페이지 스캔본 대응) -->
 <div id="volume-cover-align-context-menu" class="context-menu" style="display: none;">
     <div class="context-menu-header">
-        <span class="context-menu-title">커버 정렬</span>
-        <button type="button" class="context-menu-close-btn" data-role="volume-cover-align-context-close" aria-label="닫기"><span class="context-menu-close-icon">&times;</span><span class="context-menu-close-text">닫기</span></button>
+        <span class="context-menu-title" data-i18n="context_menu.cover_align_title">커버 정렬</span>
+        <button type="button" class="context-menu-close-btn" data-role="volume-cover-align-context-close"><span class="context-menu-close-icon" aria-hidden="true">&times;</span><span class="context-menu-close-text" data-i18n="common.close">닫기</span></button>
     </div>
     <ul class="context-menu-list">
-        <li class="context-menu-item" data-role="volume-cover-align-context-action" data-align="left"><i class="fa-solid fa-align-left" style="color: var(--app-accent);"></i> <span>왼쪽 정렬</span></li>
-        <li class="context-menu-item" data-role="volume-cover-align-context-action" data-align="center"><i class="fa-solid fa-align-center" style="color: var(--app-accent);"></i> <span>중앙 정렬</span></li>
-        <li class="context-menu-item" data-role="volume-cover-align-context-action" data-align="right"><i class="fa-solid fa-align-right" style="color: var(--app-accent);"></i> <span>오른쪽 정렬</span></li>
-        <li class="context-menu-item context-menu-close-item" data-role="volume-cover-align-context-close"><i class="fa-solid fa-xmark" style="color: #f87171;"></i> <span>닫기</span></li>
+        <li class="context-menu-item" data-role="volume-cover-align-context-action" data-align="left"><i aria-hidden="true" class="fa-solid fa-align-left" style="color: var(--app-accent);"></i> <span data-i18n="context_menu.cover_align_left">왼쪽 정렬</span></li>
+        <li class="context-menu-item" data-role="volume-cover-align-context-action" data-align="center"><i aria-hidden="true" class="fa-solid fa-align-center" style="color: var(--app-accent);"></i> <span data-i18n="context_menu.cover_align_center">중앙 정렬</span></li>
+        <li class="context-menu-item" data-role="volume-cover-align-context-action" data-align="right"><i aria-hidden="true" class="fa-solid fa-align-right" style="color: var(--app-accent);"></i> <span data-i18n="context_menu.cover_align_right">오른쪽 정렬</span></li>
+        <li class="context-menu-item context-menu-close-item" data-role="volume-cover-align-context-close"><i aria-hidden="true" class="fa-solid fa-xmark" style="color: #f87171;"></i> <span data-i18n="common.close">닫기</span></li>
     </ul>
 </div>
 
 <!-- 스케줄 작업용 컨텍스트 메뉴 -->
 <div id="schedule-action-context-menu" class="context-menu" style="display: none; min-width: 200px;">
     <div class="context-menu-header" style="padding: 0.35rem 0.85rem 0.55rem 0.85rem; border-bottom: 1px solid rgba(255,255,255,0.05); display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
-        <span class="context-menu-title" style="font-size: 0.82rem; color: var(--app-text-muted); font-weight: normal;"><i class="fa-solid fa-clock"></i> <span data-i18n="settings.col_last_scan">최근 스캔 시각</span></span>
+        <span class="context-menu-title" style="font-size: 0.82rem; color: var(--app-text-muted); font-weight: normal;"><i aria-hidden="true" class="fa-solid fa-clock"></i> <span data-i18n="settings.col_last_scan">최근 스캔 시각</span></span>
         <span id="schedule-action-last-scan" style="font-size: 0.82rem; color: var(--app-text-muted); font-family: monospace;">-</span>
     </div>
     <ul class="context-menu-list">
-        <li class="context-menu-item" id="schedule-action-scan"><i class="fa-solid fa-play" style="color: var(--app-accent);"></i> <span data-i18n="settings.btn_scan">스캔</span></li>
-        <li class="context-menu-item" id="schedule-action-force"><i class="fa-solid fa-arrows-rotate" style="color: #ea580c;"></i> <span data-i18n="settings.btn_force_scan">강제 스캔</span></li>
-        <li class="context-menu-item context-menu-close-item" id="schedule-action-close"><i class="fa-solid fa-xmark" style="color: #f87171;"></i> <span data-i18n="common.close">닫기</span></li>
+        <li class="context-menu-item" id="schedule-action-scan"><i aria-hidden="true" class="fa-solid fa-play" style="color: var(--app-accent);"></i> <span data-i18n="settings.btn_scan">스캔</span></li>
+        <li class="context-menu-item" id="schedule-action-force"><i aria-hidden="true" class="fa-solid fa-arrows-rotate" style="color: #ea580c;"></i> <span data-i18n="settings.btn_force_scan">강제 스캔</span></li>
+        <li class="context-menu-item context-menu-close-item" id="schedule-action-close"><i aria-hidden="true" class="fa-solid fa-xmark" style="color: #f87171;"></i> <span data-i18n="common.close">닫기</span></li>
     </ul>
 </div>

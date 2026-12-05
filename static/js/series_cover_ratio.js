@@ -11,14 +11,34 @@ async function keyFor(card) {
     .then(bytes => [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('')));
   return keys.get(text);
 }
+async function readSettings(type) {
+  const kind = encodeURIComponent(type);
+  const response = await fetch(`/api/media/series/cover-ratios?type=${kind}&include_library_defaults=1`, {cache: 'no-store'});
+  const prefs = await response.json();
+  if (!prefs.success) throw new Error('표지 설정을 불러오지 못했습니다.');
+
+  let libraries = prefs.library_defaults;
+  if (!Array.isArray(libraries)) {
+    const response = await fetch(`/api/media/libraries?type=${kind}`, {cache: 'no-store'});
+    const fallback = await response.json();
+    if (!fallback.success) throw new Error('표지 설정을 불러오지 못했습니다.');
+    libraries = fallback.libraries || [];
+  }
+  return {
+    ratios: prefs.ratios || {},
+    libraries: Object.fromEntries(libraries.map(library => [String(library.id), library.cover_aspect_ratio])),
+    music: new Set(libraries.filter(library => library.content_kind === 'music').map(library => String(library.id))),
+  };
+}
+
 function load(type) {
-  if (!data.has(type)) data.set(type, Promise.all([
-    fetch(`/api/media/series/cover-ratios?type=${encodeURIComponent(type)}`, {cache:'no-store'}).then(r=>r.json()),
-    fetch(`/api/media/libraries?type=${encodeURIComponent(type)}`, {cache:'no-store'}).then(r=>r.json()),
-  ]).then(([prefs, libs]) => {
-    if (!prefs.success || !libs.success) throw new Error('표지 설정을 불러오지 못했습니다.');
-    return {ratios:prefs.ratios || {}, libraries:Object.fromEntries((libs.libraries || []).map(l=>[String(l.id),l.cover_aspect_ratio])), music:new Set((libs.libraries || []).filter(l=>l.content_kind === 'music').map(l=>String(l.id)))};
-  }).catch(error=>{data.delete(type);throw error;}));
+  if (!data.has(type)) {
+    const request = readSettings(type).catch(error => {
+      if (data.get(type) === request) data.delete(type);
+      throw error;
+    });
+    data.set(type, request);
+  }
   return data.get(type);
 }
 async function apply(card) {

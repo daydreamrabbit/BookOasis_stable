@@ -625,7 +625,7 @@ def resolve_gdrive_local_path(virtual_path):
         print(f"[gdrive_helper ⚠️] 가상 경로에 file_id가 없어 해석할 수 없습니다: {virtual_path}")
         return virtual_path
 
-    from api.cache import disk_cache_manager
+    from utils.stream_cache import disk_cache_manager
     # base_path(마커 제거된 경로)로 해시/확장자를 계산한다 — 전체 virtual_path를 쓰면
     # get_local_path()의 os.path.splitext()가 "?gid=..." 뒷부분까지 확장자로 잘못
     # 잡아 Windows에서 유효하지 않은 파일명(?  포함)이 만들어진다.
@@ -674,6 +674,24 @@ def has_gdrive_share_line(physical_path_text):
     return any(is_gdrive_url(line.strip()) for line in lines if line.strip())
 
 
+def has_remote_path_marker(path):
+    """Recognize conventional remote storage names without opening the path."""
+    markers = ('gdrive', 'rclone', 'vfs', 'google_drive', 'onedrive', 'sharepoint', 'nas_share', 'webdav')
+    return any(marker in path.lower() for marker in markers)
+
+
+def path_for_display(path):
+    """Remove file access identifiers from URLs and stored Drive locations."""
+    if path.lower().startswith(('http://', 'https://')):
+        try:
+            return urllib.parse.urlsplit(path).path
+        except ValueError:
+            return ''
+    if is_gdrive_url(path):
+        return split_gdrive_file_id(path)[0]
+    return path
+
+
 def is_remote_path(path, library_is_remote=False):
     """
     주어진 경로 또는 라이브러리 설정이 원격 마운트(VFS, rclone, 네트워크 드라이브 등)인지 판별합니다.
@@ -720,12 +738,7 @@ def is_remote_path(path, library_is_remote=False):
 
     # 3. 공통 문자열 패턴 폴백 (예: 마운트 경로 관례 기반)
     # 사용자가 명시적으로 경로명에 클라우드 마운트 지점을 명시한 경우
-    path_lower = path.lower()
-    remote_keywords = ('gdrive', 'rclone', 'vfs', 'google_drive', 'onedrive', 'sharepoint', 'nas_share', 'webdav')
-    if any(keyword in path_lower for keyword in remote_keywords):
-        return True
-
-    return False
+    return has_remote_path_marker(path)
 
 
 def is_rclone_vfs_path(path):

@@ -2,11 +2,120 @@
 import { state } from '../state.js';
 import * as api from '../api.js';
 import { formatRelativeTime } from '../utils/time.js';
+import { createErrorReference, errorReference, stripErrorReference } from '../app_state.js';
 
 let currentReportErrors = [];
 let currentReportPage = 1;
 const ITEMS_PER_PAGE = 50;
 const escapeReportText = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+
+// 리포트 문구(settings.report_*). 언어팩에 없거나 i18n이 아직 없으면 우리말 문구를 쓴다. 결과는 HTML에 넣을 수 있게 이스케이프한다.
+function reportText(key, fallback, values = {}) {
+  return escapeReportText(window.i18n ? window.i18n.t(key, values, fallback) : fallback);
+}
+
+// 스캔 보고서의 오류 문구. 스캐너는 코드("ERR_OFFSET_FAIL: 원인")를 남기고, 예전 보고서에는 한국어 문장이 남아 있다.
+// 앞부분만 언어 팩 문구로 바꾸고 뒤의 원인(파일 경로·예외 원문)은 그대로 둔다. 자르는 길이는 접두어 길이에서 얻는다.
+const SCAN_ERROR_PREFIXES = [
+  ['ERR_OFFSET_FAIL: ', 'ERR_OFFSET_FAIL'],
+  ['오프셋 분석 실패: ', 'ERR_OFFSET_FAIL'],
+  ['ERR_LAZY_COVER_FAIL: ', 'ERR_LAZY_COVER_FAIL'],
+  ['Lazy 스캔 중 표지 복원 실패: ', 'ERR_LAZY_COVER_FAIL'],
+  ['ERR_LAZY_OFFSET_FAIL: ', 'ERR_LAZY_OFFSET_FAIL'],
+];
+const LEGACY_NO_COVER = '도서 내 표지 이미지가 존재하지 않거나 추출 결과가 0바이트(빈 파일)입니다.';
+
+function scanErrorLabel(code) {
+  const key = `scan_errors.${code}`;
+  const text = window.i18n ? window.i18n.t(key) : '';
+  return text && text !== key ? text : '';
+}
+
+function scanErrorText(message) {
+  const text = String(message ?? '');
+  if (text === 'ERR_NO_COVER' || text === LEGACY_NO_COVER) return scanErrorLabel('ERR_NO_COVER') || text;
+  const hit = SCAN_ERROR_PREFIXES.find(([prefix]) => text.startsWith(prefix));
+  if (!hit) return text;
+  const label = scanErrorLabel(hit[1]);
+  return label ? `${label}: ${text.slice(hit[0].length)}` : text;
+}
+
+// 표 한 칸짜리 안내. 지금 보여 주는 안내를 기억해 두었다가 언어가 바뀌면 같은 안내를 새 언어로 다시 그린다.
+const REPORT_TONES = {
+  muted: 'var(--app-text-muted)',
+  accent: 'var(--app-accent)',
+  ok: 'color-mix(in srgb, #22c55e 55%, var(--app-text-primary))',
+  error: 'color-mix(in srgb, #ef4444 65%, var(--app-text-primary))',
+};
+const REPORT_ICONS = {
+  info: 'fa-solid fa-info-circle',
+  loading: 'fa-solid fa-circle-notch fa-spin fa-lg',
+  ok: 'fa-solid fa-circle-check',
+  error: 'fa-solid fa-triangle-exclamation',
+};
+let reportNotice = null;
+
+// 서버 안내는 받았을 때의 화면 언어로 번역돼 온다. 그 뒤 언어를 바꾸면 서버 안내 대신 화면 언어 안내를 쓴다.
+const currentReportLang = () => String(window.i18n?.currentLang || '');
+
+function showReportNotice(key, fallback, icon = 'info', tone = 'muted', { server = '', reference = '' } = {}) {
+  reportNotice = { key, fallback, icon, tone, server, reference, lang: currentReportLang() };
+  paintReportNotice();
+}
+
+function paintReportNotice() {
+  const tableBody = document.getElementById('report-detail-table-body');
+  if (!tableBody || !reportNotice) return;
+  const { key, fallback, icon, tone, reference, lang } = reportNotice;
+  const server = lang === currentReportLang() ? reportNotice.server : '';
+  const strong = tone === 'ok' || tone === 'error' ? ' font-weight: 600;' : '';
+  const role = tone === 'error' ? 'alert' : 'status';
+  // 서버 안내는 이스케이프한 글자로만 넣는다. 문의 번호는 같은 알림 안에 따로 한 줄로 둔다.
+  const text = server ? escapeReportText(server) : reportText(key, fallback);
+  tableBody.innerHTML = `
+    <tr>
+      <td colspan="3" style="padding: 2rem; text-align: center; color: ${REPORT_TONES[tone]};${strong}">
+        <div role="${role}"><i class="${REPORT_ICONS[icon]}" style="margin-right: 0.3rem;" aria-hidden="true"></i> ${text}</div>
+      </td>
+    </tr>
+  `;
+  const line = createErrorReference(reference);
+  if (line) tableBody.querySelector('[role]')?.append(line);
+}
+
+// 연결 실패·시간 초과·읽을 수 없는 응답. api.js가 예외 대신 이런 실패 객체를 돌려줄 수도 있다.
+const CONNECTION_FAILURES = new Set(['network_error', 'timeout', 'invalid_response']);
+
+// 리포트 목록·내용을 받지 못했을 때. api.js가 실패 객체를 돌려주든(성공 아님) 예외를 던지든 같은 안내다.
+// 서버 안내(끝의 문의 번호를 뗀 것)가 있으면 그 글을, 없거나 연결 실패면 화면 언어 안내를 보이고 문의 번호를 한 줄 더한다.
+// 상태 코드가 5xx인데 문의 번호가 없는 안내는 예외 원문일 수 있어(e96b791) 쓰지 않는다.
+// 사용자가 그만둔 요청(AbortError)은 알리지 않는다. 선택 상자는 그대로 두어 다른 서재·리포트를 고를 수 있다.
+function showReportFailure(key, fallback, failure) {
+  if (failure?.name === 'AbortError') return;
+  const reference = errorReference(failure);
+  const status = Number(failure?.http_status) || 0;
+  const usable = !CONNECTION_FAILURES.has(failure?.error_code) && (status < 500 || reference);
+  const server = usable ? stripErrorReference(failure?.error, reference) : '';
+  showReportNotice(key, fallback, 'error', 'error', { server, reference });
+}
+
+// 리포트 목록의 항목 이름: 시각과 (작업 중단 | 오류 n건).
+function reportOptionText(option) {
+  const time = option.dataset.reportTime || '';
+  return option.dataset.reportKind === 'task_interruption'
+    ? (window.i18n ? window.i18n.t('settings.report_option_interrupted', { time }, `${time} (작업 중단)`) : `${time} (작업 중단)`)
+    : (window.i18n
+      ? window.i18n.t('settings.report_option_errors', { time, count: option.dataset.reportCount }, `${time} (오류 ${option.dataset.reportCount}건)`)
+      : `${time} (오류 ${option.dataset.reportCount}건)`);
+}
+
+window.addEventListener('bookoasis_language_changed', () => {
+  paintReportNotice();
+  document.querySelectorAll('#report-file-select option[data-report-kind]').forEach(option => {
+    option.textContent = reportOptionText(option);
+  });
+  if (!reportNotice && currentReportErrors.length) renderReportPage();
+});
 
 function initReportsDelegation() {
   if (window.__reportsDelegationBound) return;
@@ -27,6 +136,8 @@ function initReportsDelegation() {
     if (role === 'report-page' && Number.isFinite(page)) {
       currentReportPage = page;
       renderReportPage();
+      // 쪽 단추를 다시 그리므로 포커스를 지금 쪽 단추로 옮겨 키보드 사용자가 자리를 잃지 않게 한다.
+      document.querySelector('#report-pagination-container [aria-current="page"]')?.focus();
     }
   }, true);
 
@@ -55,16 +166,11 @@ export async function initReportsTab() {
   
   if (!libSelect) return;
   
-  libSelect.innerHTML = `<option value="">${window.i18n ? window.i18n.t('settings.report_select_category') : '-- 카테고리 선택 --'}</option>`;
-  fileSelect.innerHTML = `<option value="">${window.i18n ? window.i18n.t('settings.report_select_report') : '-- 리포트 선택 --'}</option>`;
-  tableBody.innerHTML = `
-    <tr>
-      <td colspan="3" style="padding: 2rem; text-align: center; color: var(--app-text-muted);">
-        <i class="fa-solid fa-info-circle" style="margin-right: 0.3rem;"></i> ${window.i18n ? window.i18n.t('settings.report_empty_message') : '카테고리와 리포트를 선택하여 상세 오류 내역을 확인하십시오.'}
-      </td>
-    </tr>
-  `;
-  
+  libSelect.innerHTML = `<option value="" data-i18n="settings.report_select_category">${reportText('settings.report_select_category', '-- 서재 선택 --')}</option>`;
+  fileSelect.innerHTML = `<option value="" data-i18n="settings.report_select_report">${reportText('settings.report_select_report', '-- 리포트 선택 --')}</option>`;
+  currentReportErrors = [];
+  if (tableBody) showReportNotice('settings.report_empty_message', '서재와 리포트를 고르면 오류 내역이 표시됩니다.');
+
   try {
     loadScanHistory();
     const res = await api.fetchLibraries(state.currentLibraryType || 'general');
@@ -81,77 +187,104 @@ export async function initReportsTab() {
   }
 }
 
-// 스캔 히스토리 이력 (최대 20건, 레이지스캔 제외) 비동기 로딩 및 렌더링
-export async function loadScanHistory() {
-  const tbody = document.getElementById('scan-history-table-body');
-  if (!tbody) return;
+// 스캔 히스토리의 문구(settings.scan_history_*). 언어팩에 없거나 i18n이 아직 없으면 우리말 문구를 쓴다.
+function historyText(key, fallback) {
+  return escapeReportText(window.i18n ? window.i18n.t(`settings.scan_history_${key}`, {}, fallback) : fallback);
+}
 
-  tbody.innerHTML = `
+// 상태 값 → [번역 키, 우리말, 글자색, 아이콘]. 서버는 취소를 cancelled / canceled 두 철자로 보낼 수 있다.
+const SCAN_HISTORY_STATUS = {
+  completed: ['status_completed', '완료', 'color-mix(in srgb, #22c55e 55%, var(--app-text-primary))', 'fa-circle-check'],
+  running: ['status_running', '스캔중', 'color-mix(in srgb, #38bdf8 50%, var(--app-text-primary))', 'fa-circle-notch fa-spin'],
+  failed: ['status_failed', '실패', 'color-mix(in srgb, #ef4444 65%, var(--app-text-primary))', 'fa-triangle-exclamation'],
+  cancelled: ['status_cancelled', '취소', 'color-mix(in srgb, #f59e0b 50%, var(--app-text-primary))', 'fa-ban'],
+  canceled: ['status_cancelled', '취소', 'color-mix(in srgb, #f59e0b 50%, var(--app-text-primary))', 'fa-ban'],
+};
+
+// 마지막으로 받은 내용. 언어를 바꾸면 서버에 다시 묻지 않고 이것으로 행을 다시 그린다.
+let scanHistoryView = null;
+
+function scanHistoryNotice(icon, text, colour = 'var(--app-text-muted)') {
+  return `
     <tr>
-      <td colspan="6" style="padding: 2rem; text-align: center; color: var(--app-text-muted);">
-        <i class="fa-solid fa-circle-notch fa-spin" style="margin-right: 0.3rem; color: var(--app-accent);"></i> 최근 스캔 이력을 불러오는 중...
+      <td colspan="6" style="padding: 2rem; text-align: center; color: ${colour};">
+        ${icon}${text}
       </td>
     </tr>
   `;
+}
+
+function scanHistoryRow(item) {
+  const triggerBadge = item.trigger_type === 'cron'
+    ? `<span style="display: inline-block; padding: 0.2rem 0.5rem; background: rgba(34, 197, 94, 0.15); color: color-mix(in srgb, #22c55e 55%, var(--app-text-primary)); border: 1px solid rgba(34, 197, 94, 0.3); border-radius: 4px; font-size: 0.75rem; font-weight: 600;">${historyText('trigger_cron', '예약 실행')}</span>`
+    : `<span style="display: inline-block; padding: 0.2rem 0.5rem; background: color-mix(in srgb, var(--app-accent) 15%, transparent); color: var(--app-accent-text); border: 1px solid color-mix(in srgb, var(--app-accent) 30%, transparent); border-radius: 4px; font-size: 0.75rem; font-weight: 600;">${historyText('trigger_manual', '수동 실행')}</span>`;
+
+  // 표에 없는 상태 값(예전 기록, 'pending')은 '대기'로 보인다.
+  const status = Object.prototype.hasOwnProperty.call(SCAN_HISTORY_STATUS, item.status) ? SCAN_HISTORY_STATUS[item.status] : null;
+  const statusBadge = status
+    ? `<span style="color: ${status[2]}; font-weight: 600;"><i class="fa-solid ${status[3]}" aria-hidden="true"></i> ${historyText(status[0], status[1])}</span>`
+    : `<span style="color: var(--app-text-muted);">${historyText('status_pending', '대기')}</span>`;
+
+  const startedAt = escapeReportText(item.started_at || item.enqueue_at || '-');
+  const finishedAt = item.finished_at
+    ? escapeReportText(item.finished_at)
+    : (item.status === 'running' ? historyText('in_progress', '진행 중...') : '-');
+  const relativeTime = escapeReportText(formatRelativeTime(item.finished_at || item.started_at || item.enqueue_at));
+
+  return `
+    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05); hover: background: rgba(255,255,255,0.02);">
+      <td style="padding: 0.8rem 1rem; font-weight: 600; color: var(--app-text-primary);">${escapeReportText(item.library_name)}</td>
+      <td style="padding: 0.8rem 1rem; text-align: center; color: color-mix(in srgb, var(--app-accent) 60%, var(--app-text-primary)); font-weight: 600; font-size: 0.82rem;">${relativeTime}</td>
+      <td style="padding: 0.8rem 1rem; text-align: center; color: var(--app-text-muted); font-family: monospace; font-size: 0.8rem;">${startedAt}</td>
+      <td style="padding: 0.8rem 1rem; text-align: center; color: var(--app-text-muted); font-family: monospace; font-size: 0.8rem;">${finishedAt}</td>
+      <td style="padding: 0.8rem 1rem; text-align: center;">${triggerBadge}</td>
+      <td style="padding: 0.8rem 1rem; text-align: center; font-size: 0.8rem;">${statusBadge}</td>
+    </tr>
+    ${item.failure_reason ? `<tr class="scan-history-failure-reason"><td colspan="6" style="padding:.5rem 1rem 1rem;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--app-text-secondary)">${historyText('cause', '원인')}: ${escapeReportText(item.failure_reason)}</td></tr>` : ''}
+  `;
+}
+
+// scanHistoryView를 지금 언어로 그린다.
+function renderScanHistory() {
+  const tbody = document.getElementById('scan-history-table-body');
+  if (!tbody || !scanHistoryView) return;
+  if (scanHistoryView.state === 'loading') {
+    tbody.innerHTML = scanHistoryNotice(
+      '<i class="fa-solid fa-circle-notch fa-spin" style="margin-right: 0.3rem; color: var(--app-accent);" aria-hidden="true"></i> ',
+      historyText('loading', '최근 스캔 이력을 불러오는 중...'));
+  } else if (scanHistoryView.state === 'error') {
+    tbody.innerHTML = scanHistoryNotice('', historyText('error', '스캔 이력을 불러오는 도중 오류가 발생했습니다.'), REPORT_TONES.error);
+    const reference = createErrorReference(scanHistoryView.reference);
+    if (reference) tbody.querySelector('td')?.append(reference);
+  } else if (!scanHistoryView.history.length) {
+    tbody.innerHTML = scanHistoryNotice(
+      '<i class="fa-solid fa-info-circle" style="margin-right: 0.3rem;" aria-hidden="true"></i> ',
+      historyText('empty', '최근 기록된 스캔 작업 이력이 없습니다.'));
+  } else {
+    tbody.innerHTML = scanHistoryView.history.map(scanHistoryRow).join('');
+  }
+}
+
+// 머리글은 data-i18n으로 바뀐다. 행의 종류·상태·경과 시각은 여기서 그렸으므로 언어가 바뀌면 다시 그린다.
+window.addEventListener('bookoasis_language_changed', renderScanHistory);
+
+// 스캔 히스토리 이력 (최대 20건, 레이지스캔 제외) 비동기 로딩 및 렌더링
+export async function loadScanHistory() {
+  if (!document.getElementById('scan-history-table-body')) return;
+
+  scanHistoryView = {state: 'loading'};
+  renderScanHistory();
 
   try {
-    const res = await fetch('/api/media/scan-history');
-    const data = await res.json();
-
-    if (!data.success || !Array.isArray(data.history) || data.history.length === 0) {
-      tbody.innerHTML = `
-        <tr>
-          <td colspan="6" style="padding: 2rem; text-align: center; color: var(--app-text-muted);">
-            <i class="fa-solid fa-info-circle" style="margin-right: 0.3rem;"></i> 최근 기록된 스캔 작업 이력이 없습니다.
-          </td>
-        </tr>
-      `;
-      return;
-    }
-
-    tbody.innerHTML = data.history.map(item => {
-      const isCron = item.trigger_type === 'cron';
-      const triggerBadge = isCron
-        ? `<span style="display: inline-block; padding: 0.2rem 0.5rem; background: rgba(34, 197, 94, 0.15); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.3); border-radius: 4px; font-size: 0.75rem; font-weight: 600;">크론 자동</span>`
-        : `<span style="display: inline-block; padding: 0.2rem 0.5rem; background: color-mix(in srgb, var(--app-accent) 15%, transparent); color: var(--app-accent-hover); border: 1px solid color-mix(in srgb, var(--app-accent) 30%, transparent); border-radius: 4px; font-size: 0.75rem; font-weight: 600;">수동 실행</span>`;
-
-      let statusBadge = `<span style="color: var(--app-text-muted);">대기</span>`;
-      if (item.status === 'completed') {
-        statusBadge = `<span style="color: #4ade80; font-weight: 600;"><i class="fa-solid fa-circle-check"></i> 완료</span>`;
-      } else if (item.status === 'running') {
-        statusBadge = `<span style="color: #38bdf8; font-weight: 600;"><i class="fa-solid fa-circle-notch fa-spin"></i> 스캔중</span>`;
-      } else if (item.status === 'failed') {
-        statusBadge = `<span style="color: #f87171; font-weight: 600;"><i class="fa-solid fa-triangle-exclamation"></i> 실패</span>`;
-      } else if (item.status === 'cancelled' || item.status === 'canceled') {
-        statusBadge = `<span style="color: #f59e0b; font-weight: 600;"><i class="fa-solid fa-ban"></i> 취소</span>`;
-      }
-
-      const startedAt = item.started_at || item.enqueue_at || '-';
-      const finishedAt = item.finished_at || (item.status === 'running' ? '진행 중...' : '-');
-      const relativeTime = formatRelativeTime(item.finished_at || item.started_at || item.enqueue_at);
-
-      return `
-        <tr style="border-bottom: 1px solid rgba(255,255,255,0.05); hover: background: rgba(255,255,255,0.02);">
-          <td style="padding: 0.8rem 1rem; font-weight: 600; color: var(--app-text-primary);">${item.library_name}</td>
-          <td style="padding: 0.8rem 1rem; text-align: center; color: var(--app-accent); font-weight: 600; font-size: 0.82rem;">${relativeTime}</td>
-          <td style="padding: 0.8rem 1rem; text-align: center; color: var(--app-text-muted); font-family: monospace; font-size: 0.8rem;">${startedAt}</td>
-          <td style="padding: 0.8rem 1rem; text-align: center; color: var(--app-text-muted); font-family: monospace; font-size: 0.8rem;">${finishedAt}</td>
-          <td style="padding: 0.8rem 1rem; text-align: center;">${triggerBadge}</td>
-          <td style="padding: 0.8rem 1rem; text-align: center; font-size: 0.8rem;">${statusBadge}</td>
-        </tr>
-        ${item.failure_reason ? `<tr class="scan-history-failure-reason"><td colspan="6" style="padding:.5rem 1rem 1rem;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--app-text-secondary)">원인: ${escapeReportText(item.failure_reason)}</td></tr>` : ''}
-      `;
-    }).join('');
-
+    const data = await api.requestJson('/api/media/scan-history');
+    scanHistoryView = data?.success === true && Array.isArray(data.history)
+      ? {state: 'loaded', history: data.history}
+      : {state: 'error', reference: errorReference(data)};
+    renderScanHistory();
   } catch (err) {
     console.error('[Reports] 스캔 히스토리 로드 실패:', err);
-    tbody.innerHTML = `
-      <tr>
-        <td colspan="6" style="padding: 2rem; text-align: center; color: #ef4444;">
-          스캔 이력을 불러오는 도중 오류가 발생했습니다.
-        </td>
-      </tr>
-    `;
+    scanHistoryView = {state: 'error'};
+    renderScanHistory();
   }
 }
 window.loadScanHistory = loadScanHistory;
@@ -165,45 +298,43 @@ export async function loadReportList() {
   if (!libSelect || !fileSelect) return;
   
   const libraryId = libSelect.value;
-  fileSelect.innerHTML = `<option value="">${window.i18n ? window.i18n.t('settings.report_select_report') : '-- 리포트 선택 --'}</option>`;
-  tableBody.innerHTML = `
-    <tr>
-      <td colspan="3" style="padding: 2rem; text-align: center; color: var(--app-text-muted);">
-        <i class="fa-solid fa-info-circle" style="margin-right: 0.3rem;"></i> ${window.i18n ? window.i18n.t('settings.report_empty_message') : '리포트를 선택하여 상세 오류 내역을 확인하십시오.'}
-      </td>
-    </tr>
-  `;
-  
+  fileSelect.innerHTML = `<option value="" data-i18n="settings.report_select_report">${reportText('settings.report_select_report', '-- 리포트 선택 --')}</option>`;
+  currentReportErrors = [];
+  const paginationContainer = document.getElementById('report-pagination-container');
+  if (paginationContainer) paginationContainer.innerHTML = '';
+  showReportNotice('settings.report_empty_message', '서재와 리포트를 고르면 오류 내역이 표시됩니다.');
+
   if (!libraryId) return;
-  
+
   try {
     const res = await api.fetchScanReports(libraryId, state.currentLibraryType || 'general');
-    if (res.success && res.reports) {
+    if (libSelect.value !== libraryId) return;
+    if (res?.success && res.reports) {
       if (res.reports.length === 0) {
-        fileSelect.innerHTML = '<option value="">-- 리포트 없음 --</option>';
-        tableBody.innerHTML = `
-          <tr>
-            <td colspan="3" style="padding: 2rem; text-align: center; color: #4ade80; font-weight: 600;">
-              <i class="fa-solid fa-circle-check" style="margin-right: 0.3rem;"></i> 해당 카테고리에는 감지된 스캔 오류 내역이 없습니다. (정상)
-            </td>
-          </tr>
-        `;
+        fileSelect.innerHTML = `<option value="" data-i18n="settings.report_none">${reportText('settings.report_none', '-- 리포트 없음 --')}</option>`;
+        showReportNotice('settings.report_none_for_library', '이 서재에서 발견된 스캔 오류가 없습니다.', 'ok', 'ok');
         return;
       }
-      
+
       res.reports.forEach(rep => {
         const option = document.createElement('option');
         option.value = rep.filename;
-        option.textContent = `${rep.timestamp} (${rep.kind === 'task_interruption' ? '작업 중단' : '오류: '+rep.errors_count+'건'})`;
+        option.dataset.reportTime = String(rep.timestamp ?? '');
+        option.dataset.reportKind = rep.kind === 'task_interruption' ? 'task_interruption' : 'errors';
+        option.dataset.reportCount = String(rep.errors_count ?? 0);
+        option.textContent = reportOptionText(option);
         fileSelect.appendChild(option);
       });
-      
+
       // 첫 번째 리포트 자동 로드
       fileSelect.selectedIndex = 1;
       loadReportDetail();
+    } else {
+      showReportFailure('settings.report_list_failed', '리포트 목록을 불러오지 못했습니다.', res);
     }
   } catch (err) {
     console.error('[Reports] 리포트 목록 로드 실패:', err);
+    if (libSelect.value === libraryId) showReportFailure('settings.report_list_failed', '리포트 목록을 불러오지 못했습니다.', err?.name === 'AbortError' ? err : null);
   }
 }
 
@@ -215,62 +346,38 @@ export async function loadReportDetail() {
   if (!fileSelect || !tableBody) return;
   
   const filename = fileSelect.value;
+  currentReportErrors = [];
+  const paginationContainer = document.getElementById('report-pagination-container');
+  if (paginationContainer) paginationContainer.innerHTML = '';
   if (!filename) {
-    tableBody.innerHTML = `
-      <tr>
-        <td colspan="3" style="padding: 2rem; text-align: center; color: var(--app-text-muted);">
-          <i class="fa-solid fa-info-circle" style="margin-right: 0.3rem;"></i> 리포트를 선택하여 상세 오류 내역을 확인하십시오.
-        </td>
-      </tr>
-    `;
+    showReportNotice('settings.report_empty_message', '서재와 리포트를 고르면 오류 내역이 표시됩니다.');
     return;
   }
-  
-  tableBody.innerHTML = `
-    <tr>
-      <td colspan="3" style="padding: 2rem; text-align: center; color: var(--app-accent);">
-        <i class="fa-solid fa-circle-notch fa-spin fa-lg" style="margin-right: 0.3rem;"></i> 리포트 상세 로딩 중...
-      </td>
-    </tr>
-  `;
-  
+
+  showReportNotice('settings.report_loading', '리포트를 불러오는 중…', 'loading', 'accent');
+
   try {
     const res = await api.fetchReportDetail(filename);
-    if (res.success && res.report && res.report.errors) {
+    if (fileSelect.value !== filename) return;
+    if (res?.success && res.report && res.report.errors) {
       const errors = res.report.errors;
       if (errors.length === 0) {
-        tableBody.innerHTML = `
-          <tr>
-            <td colspan="3" style="padding: 2rem; text-align: center; color: #4ade80; font-weight: 600;">
-              <i class="fa-solid fa-circle-check" style="margin-right: 0.3rem;"></i> 감지된 오류 내역이 비어 있습니다.
-            </td>
-          </tr>
-        `;
-        document.getElementById('report-pagination-container').innerHTML = '';
+        showReportNotice('settings.report_no_errors', '이 리포트에는 오류가 없습니다.', 'ok', 'ok');
         return;
       }
-      
+
       currentReportErrors = errors;
       currentReportPage = 1;
+      reportNotice = null;
       renderReportPage();
+    } else if (res?.success) {
+      showReportNotice('settings.report_bad_format', '리포트 형식이 올바르지 않습니다.', 'error', 'error');
     } else {
-      tableBody.innerHTML = `
-        <tr>
-          <td colspan="3" style="padding: 2rem; text-align: center; color: #ef4444; font-weight: 600;">
-            <i class="fa-solid fa-triangle-exclamation" style="margin-right: 0.3rem;"></i> 리포트 세부 데이터 구조가 올바르지 않습니다.
-          </td>
-        </tr>
-      `;
+      showReportFailure('settings.report_load_failed', '리포트를 불러오지 못했습니다.', res);
     }
   } catch (err) {
     console.error('[Reports] 리포트 상세 로드 실패:', err);
-    tableBody.innerHTML = `
-      <tr>
-        <td colspan="3" style="padding: 2rem; text-align: center; color: #ef4444; font-weight: 600;">
-          <i class="fa-solid fa-triangle-exclamation" style="margin-right: 0.3rem;"></i> 리포트 상세 데이터를 불러오지 못했습니다.
-        </td>
-      </tr>
-    `;
+    if (fileSelect.value === filename) showReportFailure('settings.report_load_failed', '리포트를 불러오지 못했습니다.', err?.name === 'AbortError' ? err : null);
   }
 }
 
@@ -310,22 +417,7 @@ function renderReportPage() {
       typeTextColor = '#60a5fa';
     }
     
-    let msg = err.message || '';
-    if (window.i18n) {
-      if (msg === 'ERR_NO_COVER' || msg === '도서 내 표지 이미지가 존재하지 않거나 추출 결과가 0바이트(빈 파일)입니다.') {
-        msg = window.i18n.t('scan_errors.ERR_NO_COVER') || msg;
-      } else if (msg.startsWith('ERR_OFFSET_FAIL: ')) {
-        msg = (window.i18n.t('scan_errors.ERR_OFFSET_FAIL') || 'Offset analysis failed') + ': ' + msg.substring(17);
-      } else if (msg.startsWith('오프셋 분석 실패: ')) {
-        msg = (window.i18n.t('scan_errors.ERR_OFFSET_FAIL') || 'Offset analysis failed') + ': ' + msg.substring(10);
-      } else if (msg.startsWith('ERR_LAZY_COVER_FAIL: ')) {
-        msg = (window.i18n.t('scan_errors.ERR_LAZY_COVER_FAIL') || 'Cover restore failed') + ': ' + msg.substring(21);
-      } else if (msg.startsWith('ERR_LAZY_OFFSET_FAIL: ')) {
-        msg = (window.i18n.t('scan_errors.ERR_LAZY_OFFSET_FAIL') || 'Lazy scan offset indexing failed') + ': ' + msg.substring(22);
-      } else if (msg.startsWith('Lazy 스캔 중 표지 복원 실패: ')) {
-        msg = (window.i18n.t('scan_errors.ERR_LAZY_COVER_FAIL') || 'Cover restore failed') + ': ' + msg.substring(18);
-      }
-    }
+    const msg = scanErrorText(err.message);
 
     html += `
       <tr style="border-bottom: 1px solid rgba(255,255,255,0.05); transition: background 0.2s;">
@@ -337,7 +429,7 @@ function renderReportPage() {
         </td>
         <td style="padding: 0.8rem 1rem; color: var(--app-text-muted); font-size: 0.82rem; line-height: 1.4; word-break: break-all;">
           <div style="color: var(--app-text-muted); margin-bottom: 0.2rem; font-weight: 500;">${escapeReportText(msg)}</div>
-          <div style="font-size: 0.74rem; opacity: 0.6; color: var(--app-text-muted);"><i class="fa-regular fa-folder" style="margin-right: 0.2rem;"></i>${escapeReportText(err.file_path)}</div>
+          <div style="font-size: 0.74rem; opacity: 0.6; color: var(--app-text-muted);"><i aria-hidden="true" class="fa-regular fa-folder" style="margin-right: 0.2rem;"></i>${escapeReportText(err.file_path)}</div>
         </td>
       </tr>
     `;
@@ -348,7 +440,7 @@ function renderReportPage() {
     let paginationHtml = '';
     
     if (currentReportPage > 1) {
-      paginationHtml += `<button data-role="report-page" data-page="${currentReportPage - 1}" class="btn-toggle" style="padding: 0.4rem 0.8rem; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-muted); border-radius: 4px; cursor: pointer;">이전</button>`;
+      paginationHtml += `<button type="button" data-role="report-page" data-page="${currentReportPage - 1}" class="btn-toggle" style="padding: 0.4rem 0.8rem; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-muted); border-radius: 4px; cursor: pointer;">${reportText('common.prev', '이전')}</button>`;
     }
     
     const maxPagesToShow = 5;
@@ -363,11 +455,12 @@ function renderReportPage() {
       const isActive = i === currentReportPage 
         ? 'background: var(--app-accent); color: var(--app-accent-contrast); border: 1px solid var(--app-accent);'
         : 'background: rgba(var(--app-panel-rgb), 0.6); color: var(--app-text-muted); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1);';
-      paginationHtml += `<button data-role="report-page" data-page="${i}" class="btn-toggle" style="padding: 0.4rem 0.8rem; border-radius: 4px; cursor: pointer; ${isActive}">${i}</button>`;
+      const current = i === currentReportPage ? ' aria-current="page"' : '';
+      paginationHtml += `<button type="button" data-role="report-page" data-page="${i}"${current} class="btn-toggle" style="padding: 0.4rem 0.8rem; border-radius: 4px; cursor: pointer; ${isActive}">${i}</button>`;
     }
     
     if (currentReportPage < totalPages) {
-      paginationHtml += `<button data-role="report-page" data-page="${currentReportPage + 1}" class="btn-toggle" style="padding: 0.4rem 0.8rem; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-muted); border-radius: 4px; cursor: pointer;">다음</button>`;
+      paginationHtml += `<button type="button" data-role="report-page" data-page="${currentReportPage + 1}" class="btn-toggle" style="padding: 0.4rem 0.8rem; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-muted); border-radius: 4px; cursor: pointer;">${reportText('common.next', '다음')}</button>`;
     }
     
     paginationContainer.innerHTML = paginationHtml;

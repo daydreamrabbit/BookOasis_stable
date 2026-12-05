@@ -1,11 +1,18 @@
 .library-search-box #library-search{padding-right:132px}
 #btn-advanced-search{position:absolute;right:40px;top:50%;transform:translateY(-50%);height:28px;padding:0 10px;border:0;border-left:1px solid var(--app-border,#555);border-radius:0;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
 #btn-advanced-search:hover,#btn-advanced-search[aria-expanded=true]{color:var(--app-accent,#2196f3);background:color-mix(in srgb,currentColor 8%,transparent)}
-#btn-advanced-search:focus-visible{outline:2px solid var(--app-accent,#2196f3);outline-offset:2px}
-.advanced-search-panel{position:fixed;z-index:15000;width:min(860px,calc(100vw - 16px));max-height:calc(100dvh - 100px);overflow:auto;box-sizing:border-box;padding:18px;background:var(--app-bg-secondary,#252525);color:var(--app-text-primary,#eee);border:1px solid var(--app-border,#666);border-radius:12px;box-shadow:0 12px 40px #0008}
+#btn-advanced-search:focus-visible{outline:2px solid var(--app-focus-ring,var(--app-accent,#2196f3));outline-offset:2px}
+/* 패널과 조건 칩의 색. 어두운 내장 테마는 기존 회색 바탕을 그대로 쓰고, 밝은 테마와 사용자 테마는 테마 토큰을 따른다. */
+.advanced-search-panel,#advanced-search-active{--advanced-surface:#252525;--advanced-field:#1c1c1c;--advanced-raised:#292929;--advanced-accent-text:var(--app-accent,#2196f3)}
+:root[data-app-theme]:not([data-app-theme=purple],[data-app-theme=dark],[data-app-theme=blue],[data-app-theme=aquamarine],[data-app-theme=ironman]) :is(.advanced-search-panel,#advanced-search-active){--advanced-surface:var(--app-bg-card);--advanced-field:var(--app-input-bg);--advanced-raised:var(--app-bg-card-hover)}
+/* 옅은 강조색 바탕 위의 강조색 글자가 4.5:1에 못 미치는 테마는 본문 글자색을 섞어 쓴다. */
+:root:not([data-app-theme=dark],[data-app-theme=blue],[data-app-theme=aquamarine]) .advanced-search-panel{--advanced-accent-text:color-mix(in srgb,var(--app-accent,#2196f3) 70%,var(--app-text-primary,#eee))}
+/* 기본(purple) 테마의 보조 글자색은 이 패널 바탕에서 2.9:1이라 한 단계 밝은 글자색 토큰으로 바꿔 쓴다. */
+:root:not([data-app-theme]) .advanced-search-panel,[data-app-theme=purple] .advanced-search-panel{--app-text-muted:var(--app-text-secondary)}
+.advanced-search-panel{position:fixed;z-index:15000;width:min(860px,calc(100vw - 16px));max-height:calc(100dvh - 100px);overflow:auto;box-sizing:border-box;padding:18px;background:var(--advanced-surface);color:var(--app-text-primary,#eee);border:1px solid var(--app-border,#666);border-radius:12px;box-shadow:0 12px 40px #0008}
 .advanced-search-panel[hidden],#advanced-search-active[hidden]{display:none!important}
 .advanced-search-panel header{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
-.advanced-search-panel button,.advanced-search-panel input,.advanced-search-panel select{font:inherit;color:inherit;background:var(--app-bg-primary,#1c1c1c);border:1px solid var(--app-border,#666);border-radius:6px;padding:8px;box-sizing:border-box}
+.advanced-search-panel button,.advanced-search-panel input,.advanced-search-panel select{font:inherit;color:inherit;background:var(--advanced-field);border:1px solid var(--app-border,#666);border-radius:6px;padding:8px;box-sizing:border-box}
 .advanced-search-panel button{cursor:pointer;min-height:40px}
 .advanced-search-panel input[type=search]{width:100%;margin:6px 0}
 .advanced-text-fields,.advanced-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:16px}
@@ -17,17 +24,25 @@
 .advanced-modes{display:flex;gap:12px;flex-wrap:wrap}
 .advanced-message{font-size:13px;min-height:1.5em}
 .advanced-actions{display:flex;justify-content:flex-end;gap:8px}
-.advanced-search-panel .advanced-submit{background:var(--app-accent,#2196f3);color:#fff;min-width:100px;float:right}
+.advanced-search-panel .advanced-submit{background:var(--app-accent,#2196f3);color:var(--app-accent-contrast,#fff);min-width:100px;float:right}
 .advanced-search-panel form::after{content:'';display:block;clear:both}
 #advanced-search-active{grid-column:1/-1;flex-basis:100%;display:flex;gap:6px;flex-wrap:wrap;max-height:90px;overflow:auto}
-#advanced-search-active button{border:1px solid var(--app-border,#666);background:var(--app-bg-secondary,#292929);color:var(--app-text-primary,#eee);border-radius:14px;padding:4px 9px;cursor:pointer;font-size:12px;max-width:100%;overflow-wrap:anywhere}
+#advanced-search-active button{border:1px solid var(--app-border,#666);background:var(--advanced-raised);color:var(--app-text-primary,#eee);border-radius:14px;padding:4px 9px;cursor:pointer;font-size:12px;max-width:100%;overflow-wrap:anywhere}
 @media(max-width:640px){.advanced-search-panel{bottom:8px;max-height:85dvh;padding:14px}.advanced-text-fields,.advanced-fields{grid-template-columns:1fr}.advanced-modes{display:grid}.advanced-search-panel .advanced-submit{width:100%;float:none}.advanced-choice-list{max-height:150px}}
 
 /* Search controls share the header's surface; selection cards carry the state. */
 .library-search-box #library-search{padding-right:164px}
+/* 조건 개수가 붙으면 버튼이 넓어진다(영어 'Advanced 12'까지). 입력한 글자가 버튼 밑으로 들어가지 않게 자리를 더 둔다. */
+.library-search-box:has(#btn-advanced-search.has-filters) #library-search{padding-right:184px}
+/* 좁은 검색창(머리글 항목이 많은 1440px 영어 화면 등)에서 '작가:/그림작가:' 안내가 잘리면 search_shortcut_manager.js가
+   search-compact를 붙인다. 상세검색은 아이콘만 남기고(이름은 aria-label) 그만큼 안내 문구 자리를 넓힌다. */
+.library-search-box.search-compact #library-search{padding-right:84px}
+.library-search-box.search-compact:has(#btn-advanced-search.has-filters) #library-search{padding-right:106px}
+.library-search-box.search-compact #btn-advanced-search{min-width:36px;padding:0 6px;gap:4px}
+.library-search-box.search-compact .advanced-trigger-label{display:none}
 #btn-advanced-search{display:inline-flex;align-items:center;justify-content:center;gap:7px;right:42px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:8px;color:var(--app-text-muted,#aaa);font-weight:600;transition:background .15s,color .15s}
 #btn-advanced-search:hover,#btn-advanced-search[aria-expanded=true],#btn-advanced-search.has-filters{color:var(--app-accent,#2196f3);background:color-mix(in srgb,var(--app-accent,#2196f3) 12%,transparent)}
-.advanced-trigger-count{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 3px;border-radius:6px;background:var(--app-accent,#2196f3);color:#fff;font-size:10px}
+.advanced-trigger-count{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 3px;border-radius:6px;background:var(--app-accent,#2196f3);color:var(--app-accent-contrast,#fff);font-size:10px}
 .advanced-search-panel{padding:22px;border-color:var(--app-border,#414141);border-radius:16px;box-shadow:0 18px 60px #0005}
 .advanced-search-panel header{padding-bottom:14px;border-bottom:1px solid var(--app-border,#414141);margin-bottom:20px}
 .advanced-search-panel header strong{font-size:17px;letter-spacing:-.3px}
@@ -35,23 +50,25 @@
 .advanced-text-fields{gap:14px;margin-bottom:20px}
 .advanced-text-fields>label{font-size:12px;font-weight:600;color:var(--app-text-muted,#aaa)}
 .advanced-search-panel input[type=search]{min-height:42px;border-radius:9px;padding:10px 12px;color:var(--app-text-primary,#eee);font-size:14px;font-weight:400}
-.advanced-search-panel :is(input,select,button,summary):focus-visible{outline:2px solid var(--app-accent,#2196f3);outline-offset:2px}
+/* e-paper는 보조 글자색도 검정이라 입력한 값과 구분되도록 브라우저 기본 색(흰 바탕에서 4.6:1)을 둔다. */
+:root:not([data-app-theme=epaper]) .advanced-search-panel input::placeholder{color:var(--app-text-muted,#aaa);opacity:1}
+.advanced-search-panel :is(input,select,button,summary):focus-visible{outline:2px solid var(--app-focus-ring,var(--app-accent,#2196f3));outline-offset:2px}
 .advanced-fields{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:10px}
-.advanced-fields details{padding:0;border-radius:10px;overflow:hidden;background:var(--app-bg-primary,#1c1c1c);border-color:var(--app-border,#414141)}
+.advanced-fields details{padding:0;border-radius:10px;overflow:hidden;background:var(--advanced-field);border-color:var(--app-border,#414141)}
 .advanced-fields summary{display:flex;align-items:center;gap:6px;min-height:48px;padding:0 12px;list-style:none;font-size:13px;font-weight:600}
 .advanced-fields summary::-webkit-details-marker{display:none}
 .advanced-fields summary::after{content:'';width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);margin-left:6px;margin-top:-3px;flex-shrink:0;opacity:.65}
 .advanced-fields details[open] summary::after{transform:rotate(225deg);margin-top:3px}
-.advanced-selection-count{margin-left:auto;white-space:nowrap;border-radius:5px;padding:3px 6px;font-size:11px;font-weight:400;color:var(--app-text-muted,#aaa);background:var(--app-bg-secondary,#292929)}
+.advanced-selection-count{margin-left:auto;white-space:nowrap;border-radius:5px;padding:3px 6px;font-size:11px;font-weight:400;color:var(--app-text-muted,#aaa);background:var(--advanced-raised)}
 .advanced-fields .has-selection{border-color:color-mix(in srgb,var(--app-accent,#2196f3) 55%,var(--app-border,#414141))}
-.has-selection .advanced-selection-count{color:var(--app-accent,#2196f3);background:color-mix(in srgb,var(--app-accent,#2196f3) 12%,transparent)}
+.has-selection .advanced-selection-count{color:var(--advanced-accent-text);background:color-mix(in srgb,var(--app-accent,#2196f3) 12%,transparent)}
 .advanced-fields details>input[type=search]{width:calc(100% - 20px);margin:0 10px 8px;min-height:36px;font-size:12px}
 .advanced-choice-list{padding:0 6px 6px;max-height:210px}
 .advanced-choice-list label{padding:9px 8px;min-height:40px;box-sizing:border-box;border-radius:7px;font-size:13px;gap:10px}
-.advanced-choice-list label:hover{background:var(--app-bg-secondary,#292929)}
-.advanced-choice-list label:has(input:checked){background:color-mix(in srgb,var(--app-accent,#2196f3) 10%,transparent);color:var(--app-accent,#2196f3)}
+.advanced-choice-list label:hover{background:var(--advanced-raised)}
+.advanced-choice-list label:has(input:checked){background:color-mix(in srgb,var(--app-accent,#2196f3) 10%,transparent);color:var(--advanced-accent-text)}
 .advanced-choice-list input[type=checkbox]{appearance:none;-webkit-appearance:none;display:grid;place-content:center;width:18px;height:18px;min-width:18px;margin:0;padding:0;border:1.5px solid var(--app-text-muted,#888);border-radius:6px;background:transparent;cursor:pointer}
-.advanced-choice-list input[type=checkbox]::before{content:'';width:8px;height:4px;border-left:2px solid #fff;border-bottom:2px solid #fff;transform:translateY(-1px) rotate(-45deg);visibility:hidden}
+.advanced-choice-list input[type=checkbox]::before{content:'';width:8px;height:4px;border-left:2px solid var(--app-accent-contrast,#fff);border-bottom:2px solid var(--app-accent-contrast,#fff);transform:translateY(-1px) rotate(-45deg);visibility:hidden}
 .advanced-choice-list input[type=checkbox]:checked{background:var(--app-accent,#2196f3);border-color:var(--app-accent,#2196f3)}
 .advanced-choice-list input[type=checkbox]:checked::before{visibility:visible}
 .advanced-choice-list label{min-height:44px;margin-bottom:2px;cursor:pointer}
@@ -62,15 +79,26 @@
 .advanced-search-panel::-webkit-scrollbar-button,.advanced-choice-list::-webkit-scrollbar-button{display:none;width:0;height:0}
 @media(forced-colors:active){.advanced-choice-list input[type=checkbox]{appearance:auto;-webkit-appearance:auto}.advanced-choice-list input[type=checkbox]::before{display:none}}
 .advanced-choice-list p{padding:8px;font-size:12px;color:var(--app-text-muted,#aaa)}
+/* 포함·제외 선택. 두 칸 단추처럼 보이지만 실제 라디오를 그대로 보인다(고대비 모드에서도 라디오로 보인다). */
+.advanced-choice-mode{display:flex;gap:4px;margin:0 10px 8px;padding:3px;border-radius:9px;background:var(--advanced-raised)}
+.advanced-choice-mode label{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:0 8px;border-radius:7px;font-size:12px;font-weight:600;color:var(--app-text-muted,#aaa);cursor:pointer}
+.advanced-search-panel .advanced-choice-mode input[type=radio]{width:14px;height:14px;min-height:0;margin:0;padding:0;border:0;background:none;accent-color:var(--app-accent,#2196f3);flex-shrink:0;cursor:pointer}
+.advanced-choice-mode label:has(input:checked){background:var(--advanced-field);color:var(--app-text-primary,#eee);box-shadow:inset 0 0 0 1px var(--app-border,#414141)}
+/* 제외로 고른 값은 확인 표시 대신 빼기 표시를 그린다. 다른 쪽(포함·제외)에 든 값은 이름 뒤에 작은 표지를 붙인다. */
+.advanced-choice-list.is-exclude input[type=checkbox]::before{width:8px;height:0;border-left:0;transform:none}
+.advanced-choice-other{margin-left:auto;flex-shrink:0;padding:2px 6px;border-radius:5px;font-size:11px;font-weight:400;color:var(--app-text-muted,#aaa);background:var(--advanced-raised)}
 .advanced-modes{padding-top:4px;gap:16px;font-size:12px;color:var(--app-text-muted,#aaa)}
 .advanced-modes select{font-size:12px;padding:7px;border-radius:8px}
 .advanced-message{color:var(--app-text-muted,#aaa);font-size:12px;line-height:1.6}
-.advanced-actions{position:sticky;bottom:-22px;margin:16px -22px -22px;padding:14px 22px;background:var(--app-bg-secondary,#252525);border-top:1px solid var(--app-border,#414141);z-index:1}
+.advanced-actions{position:sticky;bottom:-22px;margin:16px -22px -22px;padding:14px 22px;background:var(--advanced-surface);border-top:1px solid var(--app-border,#414141);z-index:1}
 .advanced-actions button{border-radius:9px;min-height:42px;padding:9px 20px;font-size:14px;font-weight:600}
 .advanced-actions .advanced-reset{background:transparent;color:var(--app-text-muted,#aaa)}
 .advanced-actions .advanced-submit{float:none;min-width:120px;border-color:transparent}
 @media(max-width:640px){
- .library-search-box #library-search{padding-right:100px}
+ /* 아이콘만 남은 상세검색(오른쪽 40~76px)까지만 비우고, 안내 문구는 13px로 줄여 390px에서도 접두어가 보이게 한다. */
+ .library-search-box #library-search{padding-right:80px}
+ .library-search-box:has(#btn-advanced-search.has-filters) #library-search{padding-right:100px}
+ .library-search-box #library-search::placeholder{font-size:13px}
  #btn-advanced-search{right:40px;min-width:36px;padding:0 6px;gap:4px}
  .advanced-trigger-label{display:none}
  .advanced-search-panel{padding:16px;border-radius:16px}
@@ -81,12 +109,3 @@
  .advanced-actions{bottom:-16px;margin:14px -16px -16px;padding:12px 16px}
  .advanced-actions .advanced-submit{width:auto;flex:1}
 }
-.advanced-selection-help{margin:0 0 10px;font-size:12px;color:var(--app-text-muted,#aaa)}
-.advanced-choice-list .advanced-choice{display:flex;width:100%;align-items:center;gap:10px;min-height:42px;margin:0 0 2px;padding:8px;border:1px solid transparent;border-radius:7px;background:transparent;text-align:left;font-size:13px;overflow-wrap:anywhere}
-.advanced-choice-list .advanced-choice:hover{background:var(--app-bg-secondary,#292929)}
-.advanced-choice-indicator{display:grid;place-items:center;flex:0 0 18px;width:18px;height:18px;box-sizing:border-box;border:1.5px solid var(--app-text-muted,#888);border-radius:6px;color:#fff;font-size:13px;font-weight:700}
-.advanced-choice[data-selection=include]{color:var(--app-accent,#2196f3);background:color-mix(in srgb,var(--app-accent,#2196f3) 10%,transparent)}
-.advanced-choice[data-selection=include] .advanced-choice-indicator{border-color:var(--app-accent,#2196f3);background:var(--app-accent,#2196f3)}
-.advanced-choice[data-selection=exclude]{color:var(--app-danger,#f87171);background:color-mix(in srgb,var(--app-danger,#f87171) 9%,transparent)}
-.advanced-choice[data-selection=exclude] .advanced-choice-indicator{border-color:var(--app-danger,#f87171);color:var(--app-danger,#f87171)}
-@media(forced-colors:active){.advanced-choice[data-selection=include],.advanced-choice[data-selection=exclude]{outline:1px solid currentColor}.advanced-choice-indicator{border-color:currentColor}}

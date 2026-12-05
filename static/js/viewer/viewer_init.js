@@ -1,6 +1,6 @@
 // viewer_init.js — 엔트리 포인트 (type=module)
 import * as Settings from './reader_settings.js';
-import * as Renderer from './renderer.js?rev=20260928-comic-state-v2';
+import * as Renderer from './renderer.js';
 
 export async function initViewer(bookId, pagesRead, totalPages) {
   // 초기 설정

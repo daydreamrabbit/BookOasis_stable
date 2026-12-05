@@ -1,6 +1,10 @@
 """큐에 등록할 배치 도서 스캔의 실제 대상 권 목록을 확정한다."""
 
 
+class BatchScanTargetsNotFound(LookupError):
+    """At least one requested book is absent from the current catalog."""
+
+
 def resolve_batch_book_scan_targets(cursor, requested_book_ids, scope='book'):
     """요청된 도서를 그대로(book) 또는 같은 시리즈의 모든 권으로 확장(series)해서 반환한다.
 
@@ -20,7 +24,7 @@ def resolve_batch_book_scan_targets(cursor, requested_book_ids, scope='book'):
     anchor_rows = cursor.fetchall()
     found_ids = {int(row['id']) for row in anchor_rows}
     if found_ids != set(requested_book_ids):
-        raise LookupError('요청한 도서 중 현재 데이터베이스에서 찾을 수 없는 항목이 있습니다.')
+        raise BatchScanTargetsNotFound('요청한 도서 중 현재 데이터베이스에서 찾을 수 없는 항목이 있습니다.')
     if scope == 'book':
         return anchor_rows
 
@@ -46,3 +50,13 @@ def resolve_batch_book_scan_targets(cursor, requested_book_ids, scope='book'):
         tuple(params),
     )
     return cursor.fetchall()
+
+
+def resolve_permitted_book_menu_targets(conn, db_type, requested_book_ids, scope, user_id, rating, keywords):
+    """Apply the reader catalog's access rules even when an administrator uses its menus."""
+    from repositories.rated_series_page import visible_book_selection
+
+    rows = visible_book_selection(conn, db_type, requested_book_ids, user_id, rating, keywords, scope == 'series')
+    if not set(requested_book_ids).issubset(int(row['id']) for row in rows):
+        raise BatchScanTargetsNotFound('Some requested books are unavailable within this account’s catalog.')
+    return rows

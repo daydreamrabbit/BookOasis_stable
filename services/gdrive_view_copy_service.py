@@ -29,10 +29,9 @@ from utils.rclone_gdrive_copy import (
 # LRU 등 정교한 정책은 쓰지 않는다 — 소수 사용자 규모에서는 하루 지나서 다시 복사되는
 # 부하가 무시할 만한 수준이라는 게 사용자의 판단.
 VIEW_COPY_TTL_HOURS = 24
-VIEW_COPY_LOCK_WAIT_SECONDS = 20
+VIEW_COPY_WAIT_SECONDS = 20
 
 _book_copy_locks = {}
-_book_copy_started = {}
 _book_copy_locks_mutex = threading.Lock()
 
 
@@ -42,26 +41,6 @@ def _get_book_copy_lock(db_type, book_id):
         if key not in _book_copy_locks:
             _book_copy_locks[key] = threading.Lock()
         return _book_copy_locks[key]
-
-
-def _acquire_book_copy_lock(lock, key):
-    """같은 책 복사 작업 대기는 작업 시작 기준 최대 20초로 제한한다."""
-    with _book_copy_locks_mutex:
-        started = _book_copy_started.get(key)
-    remaining = VIEW_COPY_LOCK_WAIT_SECONDS
-    if started is not None:
-        remaining -= time.time() - started
-    if remaining <= 0:
-        return lock.acquire(blocking=False)
-    return lock.acquire(timeout=remaining)
-
-
-def _mark_book_copy_started(key, started):
-    with _book_copy_locks_mutex:
-        if started is None:
-            _book_copy_started.pop(key, None)
-        else:
-            _book_copy_started[key] = started
 
 
 def _wait_for_local_visibility(local_path, db_type, library, already_refreshed=False, timeout=6.0, interval=0.5):
@@ -189,10 +168,9 @@ def resolve_viewable_path(db_type, book_id, file_path, library):
     if resolved is not None:
         return resolved
 
-    key = (db_type, book_id)
     lock = _get_book_copy_lock(db_type, book_id)
-    if not _acquire_book_copy_lock(lock, key):
-        print(f"[GdriveViewCopy] 동일 도서 복사 대기 시간 초과, 이번 요청은 원본 스트리밍으로 폴백 (book_id={book_id})")
+    if not lock.acquire(timeout=VIEW_COPY_WAIT_SECONDS):
+        print(f"[GdriveViewCopy] 동일 도서의 복사 대기 초과, 원본으로 열기 (book_id={book_id})")
         return file_path
     try:
         # 락 대기 중 다른 요청이 먼저 끝냈을 수 있으므로 재확인
@@ -226,7 +204,6 @@ def resolve_viewable_path(db_type, book_id, file_path, library):
             # 스캐너가 아직 못 볼 수 있지만, 매 복사 시도마다 확인하므로 결국 반영된다).
             rclone_ensure_ignore_marker(f"{remote}:{drive_view_cache_root}/.bookoasisignore")
 
-            _mark_book_copy_started(key, time.time())
             rclone_copy_file_by_id(remote, source_file_id, f"{remote}:{drive_dest_dir}/{filename}")
 
             local_path = os.path.join(mirror_root, rel_folder, filename) if rel_folder else os.path.join(mirror_root, filename)
@@ -259,7 +236,6 @@ def resolve_viewable_path(db_type, book_id, file_path, library):
             print(f"[GdriveViewCopy] 일시적 오류로 이번 요청은 원본 스트리밍 폴백 (book_id={book_id}): {e}")
             return file_path
     finally:
-        _mark_book_copy_started(key, None)
         lock.release()
 
 

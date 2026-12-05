@@ -149,10 +149,13 @@ def cleanup_generated_images():
     removed = []
     print('[GeneratedMedia] Cleanup started (unreferenced generated images older than 24h)', flush=True)
     try:
+        from services.book_cover_uploads import upload_generation, cleanup_replaced_uploads
+        generation = upload_generation()
         snapshot = reference_snapshot()
         for entry in os.scandir(get_covers_dir()):
             if entry.name.isdecimal() and entry.is_dir(follow_symlinks=False):
                 removed.extend(cleanup_library_images(entry.name, snapshot=snapshot))
+        removed.extend(cleanup_replaced_uploads(snapshot[0], generation))
         print(f'[GeneratedMedia] Cleanup completed: removed {len(removed)} files', flush=True)
         return removed
     except Exception as exc:

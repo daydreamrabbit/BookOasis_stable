@@ -47,8 +47,9 @@ function setCardSelected(card, selected) {
   card.classList.toggle('book-card--selected', selected);
   const button = card.querySelector('[data-role="book-card-select-toggle"]');
   if (button) {
+    // 눌림 상태는 aria-pressed가 알린다. 이름은 바꾸지 않아야 화면 낭독기가 '작품 선택, 눌림'처럼 읽는다.
     button.setAttribute('aria-pressed', selected ? 'true' : 'false');
-    button.setAttribute('aria-label', selected ? '선택 해제' : '작품 선택');
+    button.setAttribute('aria-label', window.i18n?.t?.('book_list.card_select', '작품 선택') || '작품 선택');
   }
 }
 

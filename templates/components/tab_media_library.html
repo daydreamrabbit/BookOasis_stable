@@ -2,58 +2,63 @@
 <link rel="stylesheet" href="{{ static_asset_url('css/style.css', sig='boe-tts-listen-v1') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/problem_cards.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/tab_media_library_viewer.css', sig='boe-reader-session-v47') }}">
-<link rel="stylesheet" href="{{ static_asset_url('css/mobile.css', sig='boe-mobile-dashboard-v1') }}" media="screen and (max-width: 1200px)">
+<link rel="stylesheet" href="{{ static_asset_url('css/mobile.css', sig='boe-tts-listen-v1') }}" media="screen and (max-width: 1200px)">
 <link rel="stylesheet" href="{{ static_asset_url('css/sidebar_home_sub.css') }}">
 <link rel="stylesheet" href="/api/media/settings/custom-themes.css">
-<link rel="stylesheet" href="{{ static_asset_url('css/dashboard_welcome.css', sig='boe-mobile-dashboard-v1') }}">
+<link rel="stylesheet" href="{{ static_asset_url('css/dashboard_welcome.css') }}">
+<link rel="stylesheet" href="{{ static_asset_url('css/app_state.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/reading_activity.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/profile_customization.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/library_controls.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/ui_controls.css') }}">
+<link rel="stylesheet" href="{{ static_asset_url('css/settings_narrow.css') }}">
 <script>
     window.__BO_LIB_URLS = {{ {
+      'marked': static_asset_url('lib/marked/marked.min.js'),
       'jszip': static_asset_url('lib/jszip/jszip.min.js'),
       'pdfjs': static_asset_url('lib/pdfjs-6.4.299/pdf.min.mjs'),
       'pdfjsWorker': static_asset_url('lib/pdfjs-6.4.299/pdf.worker.min.mjs')
     } | tojson }};
 </script>
+{% include "components/plugin_webview_urls.html" %}
 
 <div class="media-library-container">
     <!-- 좌측 카테고리 사이드바 -->
     <div class="library-sidebar">
         <div class="sidebar-header-wrapper">
-            <h3 class="sidebar-title" data-role="mobile-brand-home"><img class="sidebar-brand-logo" src="{{ url_for('static', filename='images/logo.png') }}" alt="" aria-hidden="true"> <span>BookOasis</span></h3>
-            <button id="btn-sidebar-toggle" class="btn-sidebar-toggle" aria-expanded="false">
-                <i class="fa-solid fa-bars"></i>
+            <h3 class="sidebar-title" data-role="mobile-brand-home"><img class="sidebar-brand-logo" src="{{ static_asset_url('images/logo.png') }}" alt="" aria-hidden="true"> <span>BookOasis</span></h3>
+            <button id="btn-sidebar-toggle" class="btn-sidebar-toggle" type="button" aria-expanded="false" data-i18n-title="sidebar.menu_title" title="메뉴">
+                <i class="fa-solid fa-bars" aria-hidden="true"></i>
             </button>
             <!-- 모바일용 카테고리 정보 팝오버 트리거 (데스크톱 버전은 global_header.html 참고) -->
-            <button id="btn-category-info-mobile" class="btn-category-info" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="category-info-popover" title="현재 카테고리 정보">
+            <button id="btn-category-info-mobile" class="btn-category-info" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="category-info-popover" data-i18n-title="header.category_info" title="현재 카테고리 정보">
                 <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+                <span class="sr-only" data-i18n="header.category_info">현재 카테고리 정보</span>
             </button>
         </div>
         
         <div class="sidebar-collapsible-content" id="sidebar-collapsible-content">
             <div class="mobile-sidebar-drawer-header">
-                <span class="mobile-sidebar-drawer-brand"><img class="sidebar-brand-logo" src="{{ url_for('static', filename='images/logo.png') }}" alt="" aria-hidden="true"><span>BookOasis</span></span>
+                <span class="mobile-sidebar-drawer-brand"><img class="sidebar-brand-logo" src="{{ static_asset_url('images/logo.png') }}" alt="" aria-hidden="true"><span>BookOasis</span></span>
                 <button id="btn-mobile-sidebar-close" type="button" aria-label="메뉴 닫기" title="메뉴 닫기">
                     <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                 </button>
             </div>
             <div class="sidebar-menu-wrapper">
                 <ul class="sidebar-menu" id="sidebar-categories">
-                        <li class="menu-item active" id="category-home" data-role="sidebar-category-static" data-category-id="home"><i
+                        <li class="menu-item active" id="category-home" data-role="sidebar-category-static" data-category-id="home"><i aria-hidden="true"
                             class="fa-solid fa-house"></i> <span data-i18n="sidebar.home">Home</span></li>
-                        <li class="menu-item" id="category-history" data-role="sidebar-category-static" data-category-id="history"><i
+                        <li class="menu-item" id="category-history" data-role="sidebar-category-static" data-category-id="history"><i aria-hidden="true"
                             class="fa-solid fa-clock-rotate-left"></i> <span data-i18n="sidebar.recent_books">최근 읽은 도서</span></li>
-                        <li class="menu-item" id="category-favorite" data-role="sidebar-category-static" data-category-id="favorite"><i
+                        <li class="menu-item" id="category-favorite" data-role="sidebar-category-static" data-category-id="favorite"><i aria-hidden="true"
                             class="fa-solid fa-star"></i> <span data-i18n="sidebar.favorite">즐겨찾기</span></li>
-                        <li class="menu-item" id="category-collection" data-role="sidebar-category-static" data-category-id="collection"><i
+                        <li class="menu-item" id="category-collection" data-role="sidebar-category-static" data-category-id="collection"><i aria-hidden="true"
                             class="fa-solid fa-bookmark"></i> <span data-i18n="category.collection">컬렉션</span></li>
-                        <li class="menu-item" id="category-smart-rec" data-role="sidebar-category-static" data-category-id="smart_rec"><i
+                        <li class="menu-item" id="category-smart-rec" data-role="sidebar-category-static" data-category-id="smart_rec"><i aria-hidden="true"
                             class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="sidebar.smart_recommend">스마트 추천</span></li>
-                        <li class="menu-item" id="category-plugins" data-role="sidebar-category-static" data-category-id="plugins"><i
+                        <li class="menu-item" id="category-plugins" data-role="sidebar-category-static" data-category-id="plugins"><i aria-hidden="true"
                             class="fa-solid fa-puzzle-piece"></i> <span data-i18n="sidebar.plugins">플러그인</span></li>
-                        <li class="menu-item" id="category-all" data-role="sidebar-category-static" data-category-id="all"><i
+                        <li class="menu-item" id="category-all" data-role="sidebar-category-static" data-category-id="all"><i aria-hidden="true"
                             class="fa-solid fa-layer-group"></i> <span data-i18n="sidebar.view_all">전체보기</span></li>
                 </ul>
             </div>
@@ -77,14 +82,14 @@
         <!-- 필터 활성 알림 바 (초기 숨김) -->
         <div id="active-filter-bar" class="active-filter-bar" style="display: none;">
             <div class="active-filter-info">
-                <i class="fa-solid fa-filter" style="color: #ffffff;"></i> <span data-i18n="filter.active_filters" style="font-size: 0.85rem; color: #ffffff; font-weight: 700;">필터 적용 중:</span>
+                <i aria-hidden="true" class="fa-solid fa-filter" style="color: #ffffff;"></i> <span data-i18n="filter.active_filters" style="font-size: 0.85rem; color: #ffffff; font-weight: 700;">필터 적용 중:</span>
             </div>
             <div id="active-filter-badges" class="active-filter-badges">
                 <!-- JS에서 동적으로 뱃지 렌더링 -->
             </div>
             <span id="active-filter-result-count" role="status" aria-live="polite" style="color:#fff;font-size:.85rem;font-weight:700;">결과 조회 중…</span>
-            <button id="btn-active-filter-reset" data-role="library-filter-reset" class="btn-active-filter-reset" title="모든 필터 해제">
-                <i class="fa-solid fa-rotate-left"></i> <span data-i18n="filter.reset_all">전체 해제</span>
+            <button id="btn-active-filter-reset" data-role="library-filter-reset" class="btn-active-filter-reset" data-i18n-title="filter.reset_all_title" title="모든 필터 해제">
+                <i aria-hidden="true" class="fa-solid fa-rotate-left"></i> <span data-i18n="filter.reset_all">전체 해제</span>
             </button>
         </div>
 
@@ -115,19 +120,19 @@
     <!-- 플로팅 장르/태그 필터 모달 -->
     <div id="floating-filter-modal" class="floating-filter-modal" style="display: none;">
         <div class="filter-modal-header" id="filter-modal-header">
-            <span class="filter-modal-title"><i class="fa-solid fa-filter" style="color: var(--app-accent-hover);"></i> <span data-i18n="filter.modal_title">상세 필터</span></span>
+            <span class="filter-modal-title"><i aria-hidden="true" class="fa-solid fa-filter" style="color: var(--app-accent-text);"></i> <span data-i18n="filter.modal_title">상세 필터</span></span>
             <div class="filter-modal-header-actions">
-                <button class="btn-filter-icon" id="btn-filter-reset" data-i18n-title="filter.reset_all" title="필터 전체 초기화"><i class="fa-solid fa-rotate-left"></i></button>
-                <button class="btn-filter-icon" id="btn-filter-close" data-i18n-title="common.close" title="닫기"><i class="fa-solid fa-xmark"></i></button>
+                <button class="btn-filter-icon" id="btn-filter-reset" data-i18n-title="filter.reset_all" title="필터 전체 초기화"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>
+                <button class="btn-filter-icon" id="btn-filter-close" data-i18n-title="common.close" title="닫기"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
             </div>
         </div>
         <div class="filter-modal-body">
-            <section id="filter-read-state" class="filter-read-state" aria-label="읽음 상태">
-                <span>읽음 상태</span>
-                <div class="filter-read-options" role="group" aria-label="읽음 상태 필터">
-                    <button type="button" class="filter-read-option" data-read-filter="">전체</button>
-                    <button type="button" class="filter-read-option" data-read-filter="exclude_read">읽은 도서 제외</button>
-                    <button type="button" class="filter-read-option" data-read-filter="only_read">읽은 도서만</button>
+            <section id="filter-read-state" class="filter-read-state" aria-labelledby="filter-read-state-title">
+                <span id="filter-read-state-title" data-i18n="filter.read_state">읽음 상태</span>
+                <div class="filter-read-options" role="group" aria-labelledby="filter-read-state-title">
+                    <button type="button" class="filter-read-option" data-read-filter="" data-i18n="filter.read_all">전체</button>
+                    <button type="button" class="filter-read-option" data-read-filter="exclude_read" data-i18n="filter.read_exclude">읽은 도서 제외</button>
+                    <button type="button" class="filter-read-option" data-read-filter="only_read" data-i18n="filter.read_only">읽은 도서만</button>
                 </div>
             </section>
             <!-- 선택된 태그 목록 (Chips) -->
@@ -137,7 +142,7 @@
             
             <!-- 실시간 검색 인풋창 -->
             <div class="filter-search-wrap">
-                <i class="fa-solid fa-magnifying-glass search-icon"></i>
+                <i aria-hidden="true" class="fa-solid fa-magnifying-glass search-icon"></i>
                 <input type="text" id="filter-search-input" data-i18n-placeholder="filter.search_placeholder" placeholder="장르 또는 태그 검색...">
             </div>
 
@@ -169,7 +174,7 @@
     <div id="migration-dimmer-modal" class="library-modal" style="display: none; z-index: 10005; background: rgba(9, 13, 22, 0.7); backdrop-filter: blur(8px); align-items: center; justify-content: center; flex-direction: column;">
         <div style="background: rgba(var(--app-panel-rgb), 0.9); border: 1px solid rgba(var(--app-panel-border-rgb), 0.08); padding: 2.5rem 3rem; border-radius: 12px; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5); text-align: center; color: var(--app-text-primary); max-width: 450px; width: 90%;">
             <div style="font-size: 2.5rem; color: #f59e0b; margin-bottom: 1.5rem;">
-                <i class="fa-solid fa-circle-notch fa-spin"></i>
+                <i aria-hidden="true" class="fa-solid fa-circle-notch fa-spin"></i>
             </div>
             <h3 style="margin: 0 0 0.8rem 0; font-size: 1.25rem; font-weight: 700;">카테고리 데이터 이동 중</h3>
             <p style="margin: 0; color: var(--app-text-muted); font-size: 0.9rem; line-height: 1.5; word-break: keep-all;">
@@ -183,14 +188,14 @@
     <div id="trash-loading-overlay" style="display: none; position: fixed; inset: 0; z-index: 10010; background: rgba(9, 13, 22, 0.75); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); align-items: center; justify-content: center; flex-direction: column;">
         <div style="background: rgba(var(--app-panel-rgb), 0.92); border: 1px solid rgba(239, 68, 68, 0.25); padding: 2.5rem 3rem; border-radius: 14px; box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(239, 68, 68, 0.1); text-align: center; color: var(--app-text-primary); max-width: 460px; width: 90%;">
             <div style="font-size: 2.8rem; color: #f87171; margin-bottom: 1.4rem;">
-                <i class="fa-solid fa-trash-can fa-beat-fade"></i>
+                <i aria-hidden="true" class="fa-solid fa-trash-can fa-beat-fade"></i>
             </div>
             <h3 style="margin: 0 0 0.7rem 0; font-size: 1.2rem; font-weight: 700; color: var(--app-text-primary);">도서 데이터 삭제 중</h3>
             <p id="trash-loading-overlay-msg" style="margin: 0 0 1.2rem 0; color: var(--app-text-muted); font-size: 0.875rem; line-height: 1.6; word-break: keep-all;">
                 잠시만 기다려 주세요.
             </p>
             <div style="display: flex; align-items: center; justify-content: center; gap: 0.5rem; color: var(--app-text-muted); font-size: 0.78rem;">
-                <i class="fa-solid fa-circle-notch fa-spin" style="color: #f87171;"></i>
+                <i aria-hidden="true" class="fa-solid fa-circle-notch fa-spin" style="color: #f87171;"></i>
                 <span>완료될 때까지 다른 작업을 진행하지 마십시오.</span>
             </div>
         </div>

@@ -1,0 +1,188 @@
+<section class="ds" aria-label="도서 상세">
+  <div class="ds-backdrop" aria-hidden="true"><div class="ds-colorscape"><img data-colorscape-image alt=""></div></div>
+  <div class="ds-banner" data-banner hidden aria-hidden="true"><img alt=""></div>
+  <div class="ds-page">
+    <aside class="ds-sidebar">
+      <!-- 상세를 연 화면으로 돌아간다. 처리와 이름(돌아갈 곳)은 코어 static/js/detail/index.js가 맡는다. -->
+      <button type="button" class="ds-back" data-role="detail-back-to-list">
+        <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+        <span data-detail-back-label>목록으로 돌아가기</span>
+      </button>
+      <!-- 좁은 화면에서 돌아가기 단추와 같은 줄에 보인다. 키보드 순서도 그 줄을 따르도록 여기에 둔다. -->
+      <button type="button" class="ds-mobile-info-toggle" data-action="mobile-info-toggle" aria-expanded="false" aria-controls="ds-info-panel">정보</button>
+      <div class="ds-cover">
+        <img data-cover alt="">
+        <span data-no-cover hidden>표지 없음</span>
+        <!-- 표지 우클릭(길게 누르기)과 같은 코어 도서 메뉴를 키보드와 터치로도 연다. 책 시리즈에서만 보인다. -->
+        <button type="button" class="ds-cover-menu" data-action="book-menu" aria-haspopup="menu" aria-label="도서 메뉴" title="도서 메뉴" hidden>
+          <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+        </button>
+      </div>
+
+      <div class="ds-actions">
+        <div class="ds-action-row">
+          <button type="button" class="ds-button ds-primary ds-read" data-action="read">
+            <i class="fa-solid fa-book-open" aria-hidden="true"></i>
+            <span data-read-label>시리즈 읽기</span>
+          </button>
+          <button type="button" class="ds-button ds-listen" data-action="listen" aria-label="음성으로 듣기" title="음성으로 듣기" hidden>🎧</button>
+          <button type="button" class="ds-button ds-favorite" data-action="favorite" aria-pressed="false" aria-label="즐겨찾기">
+            <i class="fa-regular fa-heart" aria-hidden="true"></i>
+          </button>
+          <button type="button" class="ds-button ds-collection" data-action="collection" aria-label="컬렉션 추가" title="컬렉션 추가" aria-expanded="false" aria-controls="ds-collection-menu">
+            <i class="fa-solid fa-bookmark" aria-hidden="true"></i><i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+          </button>
+        </div>
+        <div class="ds-collection-menu" id="ds-collection-menu" data-collection-menu role="menu" aria-label="컬렉션 선택" hidden></div>
+      </div>
+
+      <section class="ds-reading" aria-label="독서 진행률">
+        <div class="ds-reading-heading"><strong data-reading-state>읽기 전</strong><span data-percent></span></div>
+        <progress data-series-progress max="100" value="0" aria-label="시리즈 진행률"></progress>
+        <small data-reading-caption></small>
+        <div class="ds-current" data-current></div>
+        <button type="button" class="ds-text-button ds-reset-listening" data-action="reset-listening" hidden><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> <span data-reset-listening-label>청취 기록 초기화</span></button>
+      </section>
+
+      <section class="ds-info" id="ds-info-panel" data-info-panel aria-labelledby="ds-info-title">
+        <div class="ds-info-heading">
+          <h2 id="ds-info-title">상세정보</h2>
+          <div class="ds-info-heading-actions">
+            <button type="button" class="ds-mobile-info-close" data-action="mobile-info-close" aria-label="상세정보 닫기">닫기</button>
+            <div class="ds-info-controls">
+            <button type="button" class="ds-unlock-button" data-role="detail-unlock-metadata" data-action="unlock-metadata" aria-label="메타데이터 잠금 해제" title="메타데이터 잠금 해제" hidden>
+              <i class="fa-solid fa-lock-open" aria-hidden="true"></i><span>잠금 해제</span>
+            </button>
+            <button type="button" class="ds-edit-button" data-action="edit" aria-label="메타정보 편집" hidden>
+              <i class="fa-solid fa-pen" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="ds-metadata-search-button" data-action="metadata-search-toggle" aria-label="메타데이터 검색" title="메타데이터 검색" hidden>
+              <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+            </button>
+            </div>
+          </div>
+        </div>
+        <dl class="ds-facts" data-facts></dl>
+        <div class="ds-rating-info"><span data-rating-label>평점</span><div class="ds-stars" data-stars></div></div>
+        <div class="ds-info-group" data-genres-block hidden>
+          <h3>장르</h3><div class="ds-tags" data-genres></div>
+        </div>
+        <div class="ds-info-group" data-tags-block hidden>
+          <h3>태그</h3><div class="ds-tags" data-tags></div>
+        </div>
+        <div class="ds-site-links" data-site-links hidden aria-label="관련 링크"></div>
+      </section>
+
+      <p class="ds-notice" data-notice role="status" aria-live="polite" hidden></p>
+    </aside>
+
+    <main class="ds-main">
+      <section class="ds-metadata-hold" data-metadata-hold hidden aria-label="자동 메타데이터 수집 보류">
+        <div class="ds-metadata-hold-head">
+          <div><strong>자동 메타데이터 적용 보류</strong><p>동명 작품 후보의 작가가 달라 직접 확인이 필요합니다.</p></div>
+          <div class="ds-metadata-hold-actions">
+            <button type="button" class="ds-button" data-action="metadata-search-toggle">후보 확인</button>
+            <button type="button" class="ds-button ds-primary" data-action="metadata-confirm-same-work">동일 작품</button>
+          </div>
+        </div>
+        <ul data-metadata-hold-candidates></ul>
+      </section>
+
+      <header class="ds-heading">
+        <div class="ds-library-path" data-library-path></div>
+        <h1 data-title></h1>
+        <p class="ds-original-title" data-original-title hidden></p>
+      </header>
+
+
+      <section class="ds-description" aria-label="책 소개">
+        <div class="ds-section-heading ds-description-heading">
+          <div><h2>작품 소개</h2></div>
+        </div>
+        <p class="ds-summary" data-summary></p>
+        <button type="button" class="ds-more" data-action="summary" aria-expanded="false" hidden>더 보기</button>
+      </section>
+
+      <section class="ds-edit-panel" data-edit-panel hidden>
+        <div class="ds-section-heading">
+          <div><h2>메타정보 편집</h2><p data-edit-caption></p></div>
+        </div>
+        <form data-edit-form>
+          <p class="ds-edit-scope" data-edit-scope></p>
+          <div class="ds-edit-grid">
+            <article class="ds-edit-card">
+              <div data-edit-fields></div>
+              <label class="ds-field">표지 이미지
+                <input type="file" name="cover_image" accept="image/jpeg,image/png,image/webp">
+                <small>JPG, PNG, WebP · 최대 10MB</small>
+              </label>
+              <label class="ds-field" data-banner-field>배너 이미지
+                <input type="file" name="banner_image" accept="image/jpeg,image/png,image/webp">
+                <small>JPG, PNG, WebP · 최대 10MB · 시리즈 전체에 적용</small>
+              </label>
+              <label class="ds-field ds-banner-remove-field" data-banner-remove-field><input type="checkbox" name="remove_banner" value="1"> 기존 배너 제거</label>
+            </article>
+            <article class="ds-edit-card">
+              <label class="ds-field ds-description-field">책 소개
+                <textarea name="summary" rows="14" maxlength="50000"></textarea>
+              </label>
+            </article>
+          </div>
+          <div class="ds-savebar">
+            <span>저장한 정보는 코어의 메타정보 저장 규칙을 따릅니다.</span>
+            <div>
+              <button type="button" class="ds-button" data-action="cancel-edit">취소</button>
+              <button type="submit" class="ds-button ds-primary">변경사항 저장</button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <section class="ds-metadata-search" data-metadata-search hidden>
+        <div class="ds-section-heading">
+          <div><h2>메타데이터 검색</h2><p>Series.db와 설정한 외부 제공처에서 후보를 찾아 선택한 도서에 적용합니다.</p></div>
+          <button type="button" class="ds-button" data-action="metadata-search-close">닫기</button>
+        </div>
+        <form class="ds-metadata-search-form" data-metadata-search-form>
+          <input type="search" data-metadata-query placeholder="시리즈명 또는 원제" autocomplete="off">
+          <div class="ds-metadata-source-options" data-metadata-source-options aria-label="검색 제공처"></div>
+          <button type="submit" class="ds-button ds-primary">검색</button>
+        </form>
+        <div class="ds-metadata-search-status" data-metadata-search-status role="status" aria-live="polite"></div>
+        <div class="ds-metadata-results" data-metadata-results></div>
+      </section>
+
+      <section class="ds-series" data-series-section hidden>
+        <div class="ds-section-heading">
+          <div><h2>시리즈 둘러보기</h2><p data-series-description></p></div>
+          <button type="button" class="ds-button ds-series-order" data-series-order aria-pressed="false" title="정순 · 역순으로 변경" aria-label="정순 · 역순으로 변경"><i class="fa-solid fa-arrow-down-short-wide" aria-hidden="true"></i></button>
+        </div>
+        <div class="ds-shelf" data-series-books></div>
+      </section>
+
+      <p class="ds-discovery-loading" data-discovery-loading aria-live="polite" hidden></p>
+
+      <section class="ds-relation-graph" data-relation-graph-section hidden>
+        <div class="ds-section-heading"><div><h2>관계도</h2></div></div>
+        <div class="ds-relation-graph-stage" data-relation-graph-stage aria-label="관계도"></div>
+        <p class="ds-relation-graph-status" data-relation-graph-status role="status" hidden></p>
+      </section>
+
+      <section class="ds-relations" data-relations-section hidden>
+        <div class="ds-section-heading">
+          <div><h2>관련작품</h2></div>
+          <button type="button" class="ds-button" data-action="manage-relations" hidden>연결 관리</button>
+        </div>
+        <div class="ds-books" data-relations></div>
+      </section>
+
+      <section class="ds-recommendations" data-recommendation-section hidden>
+        <div class="ds-section-heading">
+          <div><h2>추천항목</h2></div>
+        </div>
+        <div class="ds-books" data-recommendations></div>
+      </section>
+    </main>
+  </div>
+  <div class="ds-mobile-info-backdrop" data-mobile-info-backdrop hidden></div>
+</section>

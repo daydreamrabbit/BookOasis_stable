@@ -1,6 +1,6 @@
 // viewer_next_episode.js – 다음 편 이어서 보기 제어 모듈
 import { state } from './state.js';
-import { closeMediaViewer } from './viewer.js?rev=20260927-tts-session-v8';
+import { closeMediaViewer } from './viewer.js';
 
 let nextEpisodeBusy = false;
 let nextEpisodeModalOpen = false;
@@ -26,25 +26,6 @@ function bindUserInteractionTracker() {
       if (event.deltaY < 0) {
         clearNextEpisodeArm();
       }
-    } else if (event && event.type === 'keydown') {
-      const isComic = state.currentViewerFormat === 'zip' || state.currentViewerFormat === 'cbz';
-      const isRtl = isComic && (localStorage.getItem('comic_reading_direction') === 'rtl');
-      
-      const key = event.key;
-      const isNextKey = isRtl
-        ? (key === 'ArrowLeft' || key === 'ArrowDown' || key === ' ' || key === 'PageDown')
-        : (key === 'ArrowRight' || key === 'ArrowDown' || key === ' ' || key === 'PageDown');
-        
-      const isPrevKey = isRtl
-        ? (key === 'ArrowRight' || key === 'ArrowUp' || key === 'PageUp')
-        : (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'PageUp');
-
-      if (isNextKey) {
-        lastScrollDirection = 'down';
-      } else if (isPrevKey) {
-        lastScrollDirection = 'up';
-        clearNextEpisodeArm();
-      }
     } else if (event && (event.type === 'touchstart' || event.type === 'pointerdown')) {
       // 터치/포인터 입력은 우선 기본방향 down으로 세팅하되 이전의 up 락을 초기화
       lastScrollDirection = 'down';
@@ -56,7 +37,12 @@ function bindUserInteractionTracker() {
   document.addEventListener('pointerdown', markInteraction, { capture: true, passive: true });
   document.addEventListener('touchstart', markInteraction, { capture: true, passive: true });
   document.addEventListener('wheel', markInteraction, { capture: true, passive: true });
-  document.addEventListener('keydown', markInteraction, { capture: true });
+  // The reader has already resolved custom bindings and reading direction.
+  document.addEventListener('viewer-keyboard-page', event => {
+    if (event.detail === 'prevPage') clearNextEpisodeArm();
+    else if (event.detail === 'nextPage') lastScrollDirection = 'down';
+    userInteractionSerial += 1;
+  });
   document.addEventListener('click', markInteraction, { capture: true, passive: true });
 }
 
@@ -222,7 +208,7 @@ function triggerOpenNextBook(nextBook) {
 
   // 2. 순환 참조 회피를 위해 viewer.js를 동적으로 임포트하여 다음 책 로드
   return Promise.resolve(closePromise)
-    .then(() => import('./viewer.js?rev=20260927-tts-session-v8'))
+    .then(() => import('./viewer.js'))
     .then(m => {
       m.openReader(
         nextBook.id,

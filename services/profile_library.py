@@ -42,9 +42,9 @@ def profile_library(user_id, include_adult=False, content_rating_max=18, include
         except Exception:
             export = {'identity': 'book_key', 'ratings': {}}
             rating_error = True
+        excluded = excluded_terms(db_type)
         with database.connection(db_type) as conn:
             cursor = conn.cursor()
-            excluded = excluded_terms(conn, db_type)
             level, directory, level_params = _rating_expressions(conn, keywords=keywords)
             # EXISTS avoids multiplication from duplicate favorites/collection/progress rows.
             saved = '''EXISTS(SELECT 1 FROM user_favorites f WHERE f.book_id=b.id AND f.user_id=?)'''

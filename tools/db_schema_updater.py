@@ -12,22 +12,15 @@ _SCHEMA_SQL과 별도 유지)과 (2) SQLite WAL 체크포인트 마감처럼, ru
 import os
 import sys
 import sqlite3
+from contextlib import redirect_stdout
+
+from dotenv import load_dotenv
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-env_file = os.path.join(PROJECT_ROOT, '.env')
-if os.path.exists(env_file):
-    with open(env_file, 'r', encoding='utf-8') as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith('#') and '=' in line:
-                k, v = line.split('=', 1)
-                k = k.strip()
-                v = v.strip().strip("'").strip('"')
-                if k not in os.environ:
-                    os.environ[k] = v
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 
 try:
     import database
@@ -39,6 +32,7 @@ try:
     )
     # _ensure_mariadb_columns/_ensure_mariadb_indexes는 이제 여기 정의돼 있지 않지만,
     # tools/migrator_sqlite_to_mariadb.py가 이 모듈에서 직접 import하므로 재노출 유지.
+    from services.schema_migration_lock import SchemaMigrationLockError, migration_lock
     from services.db_migration_service import (
         run_full_migration,
         _ensure_mariadb_columns,
@@ -51,6 +45,13 @@ except ImportError as e:
 # ==============================================================================
 # MariaDB 중앙 스키마 정의 (Single Source of Truth)
 # ==============================================================================
+MARIADB_SCHEDULE_WATERMARK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS schedule_watermark (
+    task_key VARCHAR(255) NOT NULL PRIMARY KEY,
+    last_accepted_epoch BIGINT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+"""
+
 MARIADB_CENTRAL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_groups (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -73,7 +74,9 @@ CREATE TABLE IF NOT EXISTS libraries (
     physical_path TEXT NOT NULL,
     cron_schedule VARCHAR(255) DEFAULT NULL,
     schedule_enabled TINYINT(1) NOT NULL DEFAULT 1,
+    schedule_changed_epoch BIGINT DEFAULT NULL,
     last_scanned_at DATETIME DEFAULT NULL,
+    last_scanned_at_iso VARCHAR(40) DEFAULT NULL,
     scan_status VARCHAR(50) DEFAULT 'ready',
     is_remote INT DEFAULT 0,
     vfs_refresh_before_scan INT DEFAULT 0,
@@ -355,6 +358,19 @@ CREATE TABLE IF NOT EXISTS video_episode_progress (
     INDEX idx_video_episode_progress_lookup (video_id, user_id, episode_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+CREATE TABLE IF NOT EXISTS reading_progress_sync_state (
+    book_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    issued_version BIGINT NOT NULL DEFAULT 0,
+    reserved_token TEXT,
+    applied_version BIGINT NOT NULL DEFAULT 0,
+    applied_token TEXT,
+    payload_hash TEXT,
+    PRIMARY KEY (book_id, user_id),
+    KEY idx_progress_sync_user (user_id),
+    FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS user_progress (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     book_id BIGINT NOT NULL,
@@ -476,6 +492,10 @@ CREATE TABLE IF NOT EXISTS gdrive_book_copies (
     INDEX idx_gdrive_book_copies_library (library_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+CREATE TABLE IF NOT EXISTS app_migrations (
+    name VARCHAR(64) PRIMARY KEY
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 CREATE TABLE IF NOT EXISTS settings (
     `key` VARCHAR(255) PRIMARY KEY,
     `value` TEXT,
@@ -566,6 +586,7 @@ CREATE TABLE IF NOT EXISTS users (
     has_video_access INT DEFAULT 1,
     has_download_access INT DEFAULT 1,
     content_rating_max INT DEFAULT 18,
+    session_version INT NOT NULL DEFAULT 0,
     last_seen_at DATETIME DEFAULT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
@@ -628,6 +649,22 @@ CREATE TABLE IF NOT EXISTS plugin_load_events (
 
 
 def run_schema_update():
+    try:
+        with migration_lock():
+            return _run_schema_update()
+    except SchemaMigrationLockError as error:
+        print(f"[DB-Startup] Schema update deferred: {error}")
+        return 1
+
+
+def _record_schema_version():
+    from services.schema_startup import record_verified_schema
+
+    version = record_verified_schema()
+    print(f"[DB-Migration] Verified schema version in all media databases: {version}")
+
+
+def _run_schema_update():
     print("=" * 60)
     print(" 데이터베이스 최신 스키마 강제 업데이트 및 동기화 도구")
     print("=" * 60)
@@ -641,10 +678,12 @@ def run_schema_update():
             for db_type, config in DB_MAP.items():
                 dbname = config['mariadb_db']
                 init_schema(db_type, dbname)
-            run_full_migration()
+            run_full_migration(require_all_databases=True)
+            _record_schema_version()
             print("[+] MariaDB 데이터베이스, 스키마 및 고속 복합 인덱스 검사 완료.")
         except Exception as ex:
             print(f"[!] MariaDB 스키마 검사 중 경고: {ex}")
+            return 1
         return
 
     # 1. DB 파일 존재 및 경로 확인
@@ -664,10 +703,13 @@ def run_schema_update():
             print(f"    -> [확인] DB 파일 존재함 (크기: {size_mb:.2f} MB)")
 
     print("\n[*] 1단계: 데이터베이스 초기화 및 스키마/인덱스/백필 마이그레이션 실행 중...")
+    migration_failed = False
     try:
-        run_full_migration()
+        run_full_migration(require_all_databases=True)
+        _record_schema_version()
         print(" -> [성공] 데이터베이스 마이그레이션 완료.")
     except Exception as e:
+        migration_failed = True
         print(f" -> [실패] 데이터베이스 마이그레이션 중 오류 발생: {e}")
 
     print("\n[*] 2단계: WAL 체크포인트 마감 중...")
@@ -683,24 +725,66 @@ def run_schema_update():
             cursor.execute("PRAGMA integrity_check")
             integrity = cursor.fetchone()[0]
             if integrity != 'ok':
+                migration_failed = True
                 print(f"  - [경고] {db_key.upper()} DB 무결성 이상이 감지되었습니다: {integrity}")
+                continue
 
-            cursor.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            busy, _, _ = cursor.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if busy:
+                migration_failed = True
+                print(f"  - [경고] {db_key.upper()} DB WAL 체크포인트를 완료하지 못했습니다 (사용 중).")
+                continue
             conn.commit()
             print(f"  - {db_key.upper()} DB WAL 체크포인트(TRUNCATE) 완료.")
 
         except Exception as db_err:
-            print(f"  - [오류] {db_key.upper()} DB WAL 체크포인트 중 문제 발생: {db_err}")
+            migration_failed = True
+            print(f"  - [오류] {db_key.upper()} DB 무결성 검사 또는 WAL 마감 실패: {db_err}")
             if conn:
                 conn.rollback()
         finally:
             if conn:
                 conn.close()
 
+    if migration_failed:
+        return 1
+
     print("\n" + "=" * 60)
     print(" 데이터베이스 스키마 및 마이그레이션 동기화가 성공적으로 완료되었습니다!")
     print(" 서비스를 재시작해 주시기 바랍니다.")
     print("=" * 60)
 
+def main():
+    if sys.argv[1:] == ["--verify-schema"]:
+        from services.schema_startup import verify_current_schema
+
+        try:
+            print(verify_current_schema())
+        except Exception as error:
+            print(f"[DB-Migration] Schema verification failed: {error}", file=sys.stderr)
+            return 1
+        return None
+    if sys.argv[1:] != ["--startup-receipt"]:
+        return run_schema_update()
+
+    # The launcher captures stdout. Keep progress and errors visible on stderr.
+    from services.schema_startup import issue_boot_receipt
+
+    with redirect_stdout(sys.stderr):
+        try:
+            with migration_lock():
+                status = _run_schema_update()
+                if status:
+                    return status
+                receipt = issue_boot_receipt()
+        except SchemaMigrationLockError as error:
+            print(f"[DB-Startup] Schema update deferred: {error}")
+            return 1
+        except Exception as error:
+            print(f"[DB-Startup] Cannot verify an updated database: {error}")
+            return 1
+    print(receipt)
+
+
 if __name__ == '__main__':
-    run_schema_update()
+    raise SystemExit(main())

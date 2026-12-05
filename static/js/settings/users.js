@@ -1,5 +1,6 @@
 // static/js/settings/users.js – 사용자 관리 탭 모듈
 import { state } from '../state.js';
+import { createErrorReference, errorReference, stripErrorReference } from '../app_state.js';
 
 const MAX_USERNAME_LENGTH = 128;
 const MAX_PASSWORD_LENGTH = 256;
@@ -103,15 +104,29 @@ function initUsersDelegation() {
     }
   }, true);
 
+  document.addEventListener('change', (event) => {
+    if (event?.target?.id === 'user-form-role') applyRoleToAccessChoices();
+  }, true);
+
   window.__usersDelegationBound = true;
 }
 
-export async function loadUsersList() {
+// focus: 목록을 다시 그린 뒤 포커스를 돌려줄 버튼의 선택자. 역할 저장·삭제처럼 대화상자 없이 목록이 바뀌는 동작에서
+// 누른 버튼이 새 행으로 바뀌어도 포커스가 body로 빠지지 않게 한다(포커스가 다른 곳에 있으면 건드리지 않는다).
+function restoreListFocus(selector) {
+  if (!selector) return;
+  const active = document.activeElement;
+  if (active && active !== document.body && active.isConnected && active.getClientRects().length > 0) return;
+  const target = document.querySelector(selector) || document.querySelector('[data-role="users-add"]');
+  target?.focus({ preventScroll: true });
+}
+
+export async function loadUsersList({ focus = '' } = {}) {
   initUsersDelegation();
   const tbody = document.getElementById('settings-users-list');
   if (!tbody) return;
 
-  tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:2rem; color: var(--app-text-muted);"><i class="fa-solid fa-circle-notch fa-spin"></i> 사용자 목록 로드 중...</td></tr>';
+  tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:2rem; color: var(--app-text-secondary);"><i aria-hidden="true" class="fa-solid fa-circle-notch fa-spin"></i> ${escapeHtml(userText('common.loading', '사용자 목록 로드 중...'))}</td></tr>`;
 
   try {
     const res = await fetch(`/api/admin/users?type=${state.currentLibraryType}`);
@@ -119,40 +134,40 @@ export async function loadUsersList() {
 
     if (data.success) {
       if (data.users.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:2rem; color: var(--app-text-muted);">${window.i18n ? window.i18n.t('settings.user_no_users') : '등록된 사용자가 없습니다.'}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:2rem; color: var(--app-text-secondary);">${window.i18n ? window.i18n.t('settings.user_no_users') : '등록된 사용자가 없습니다.'}</td></tr>`;
         return;
       }
 
       tbody.innerHTML = data.users.map(user => {
         const isDefault = user.is_default_password === 1 
-          ? `<span style="color:#f97316; font-weight:700;"><i class="fa-solid fa-triangle-exclamation"></i> ${window.i18n ? window.i18n.t('settings.user_pwd_not_changed') : '초기 비밀번호'}</span>` 
-          : `<span style="color:#22c55e;"><i class="fa-solid fa-circle-check"></i> ${window.i18n ? window.i18n.t('settings.user_pwd_changed') : '변경완료'}</span>`;
+          ? `<span style="color:#f97316; font-weight:700;"><i aria-hidden="true" class="fa-solid fa-triangle-exclamation"></i> ${window.i18n ? window.i18n.t('settings.user_pwd_not_changed') : '초기 비밀번호'}</span>`
+          : `<span style="color:#22c55e;"><i aria-hidden="true" class="fa-solid fa-circle-check"></i> ${window.i18n ? window.i18n.t('settings.user_pwd_changed') : '변경완료'}</span>`;
 
         const myUserId = Number(window.currentUser?.id || 0);
         const isSelf = Number(user.id) === myUserId;
         const safeUsernameAttr = escapeHtml(user.username || '');
         const deleteBtn = isSelf
-          ? `<span style="color: var(--app-text-muted); font-size:0.8rem; display:inline-flex; align-items:center; justify-content:center; height:32px; padding:0 0.5rem;">${window.i18n ? window.i18n.t('settings.user_cannot_delete') : '삭제불가'}</span>`
-          : `<button data-role="user-delete" data-user-id="${user.id}" data-username="${safeUsernameAttr}" class="btn-settings-action" style="background:#ef4444; color: #fff; border:none; padding:0.4rem 0.75rem; border-radius:6px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:0.3rem; height:32px; white-space:nowrap;"><i class="fa-solid fa-trash-can"></i> ${window.i18n ? window.i18n.t('settings.user_delete') : '삭제'}</button>`;
+          ? `<span style="color: var(--app-text-secondary); font-size:0.8rem; display:inline-flex; align-items:center; justify-content:center; height:32px; padding:0 0.5rem;">${window.i18n ? window.i18n.t('settings.user_cannot_delete') : '삭제불가'}</span>`
+          : `<button data-role="user-delete" data-user-id="${user.id}" data-username="${safeUsernameAttr}" class="btn-settings-action" style="background:#ef4444; color: #fff; border:none; padding:0.4rem 0.75rem; border-radius:6px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:0.3rem; height:32px; white-space:nowrap;"><i aria-hidden="true" class="fa-solid fa-trash-can"></i> ${window.i18n ? window.i18n.t('settings.user_delete') : '삭제'}</button>`;
 
         const resetPwdBtn = user.role === 'admin'
-          ? `<button data-role="user-change-password" data-user-id="${user.id}" class="btn-settings-action" style="background:#3b82f6; color: #fff; border:none; padding:0.4rem 0.75rem; border-radius:6px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:0.3rem; height:32px; white-space:nowrap;"><i class="fa-solid fa-key"></i> ${window.i18n ? window.i18n.t('settings.admin_change_pwd') : '비번 변경'}</button>`
-          : `<button data-role="user-reset-password" data-user-id="${user.id}" class="btn-settings-action" style="background:#f59e0b; color: #fff; border:none; padding:0.4rem 0.75rem; border-radius:6px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:0.3rem; height:32px; white-space:nowrap;"><i class="fa-solid fa-unlock-keyhole"></i> ${window.i18n ? window.i18n.t('settings.user_reset_pwd') : '초기 비번 재설정'}</button>`;
+          ? `<button data-role="user-change-password" data-user-id="${user.id}" class="btn-settings-action" style="background:#3b82f6; color: #fff; border:none; padding:0.4rem 0.75rem; border-radius:6px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:0.3rem; height:32px; white-space:nowrap;"><i aria-hidden="true" class="fa-solid fa-key"></i> ${window.i18n ? window.i18n.t('settings.admin_change_pwd') : '비번 변경'}</button>`
+          : `<button data-role="user-reset-password" data-user-id="${user.id}" class="btn-settings-action" style="background:#f59e0b; color: #fff; border:none; padding:0.4rem 0.75rem; border-radius:6px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:0.3rem; height:32px; white-space:nowrap;"><i aria-hidden="true" class="fa-solid fa-unlock-keyhole"></i> ${window.i18n ? window.i18n.t('settings.user_reset_pwd') : '초기 비번 재설정'}</button>`;
 
         return `
           <tr style="border-bottom:1px solid rgba(255,255,255,0.05);">
-            <td style="padding:0.8rem 1rem;">${user.id}</td>
-            <td style="padding:0.8rem 1rem; font-weight:700; color: var(--app-text-primary);">${escapeHtml(user.username)}</td>
-            <td style="padding:0.8rem 1rem;">
+            <td class="user-cell-id" style="padding:0.8rem 1rem;">${user.id}</td>
+            <td class="user-cell-name" style="padding:0.8rem 1rem; font-weight:700; color: var(--app-text-primary);">${escapeHtml(user.username)}</td>
+            <td class="user-cell-role" data-label="${escapeHtml(userText('settings.user_col_role', '역할'))}" style="padding:0.8rem 1rem;">
               <select id="user-role-${user.id}" data-current-role="${escapeHtml(user.role)}" aria-label="${escapeHtml(user.username)} ${userText('settings.user_col_role', '역할')}" style="min-width:105px; padding:0.4rem 0.55rem; border-radius:6px; border:1px solid rgba(var(--app-panel-border-rgb),0.18); background:var(--app-panel-bg, #222); color:var(--app-text-primary);">
                 <option value="user" ${user.role === 'user' ? 'selected' : ''} ${isSelf && user.role === 'admin' ? 'disabled' : ''}>${escapeHtml(userText('settings.user_role_user', '일반 사용자'))}</option>
                 <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>${escapeHtml(userText('settings.user_role_admin', '관리자'))}</option>
               </select>
             </td>
-            <td style="padding:0.8rem 1rem; text-align:center;">${isDefault}</td>
-            <td class="user-last-access" style="padding:0.8rem 1rem; white-space:nowrap;">${renderLastAccess(user.last_seen_at)}</td>
-            <td style="padding:0.8rem 1rem; text-align:right;">
-              <div style="display:inline-flex; align-items:center; justify-content:flex-end; gap:0.5rem; width:100%;">
+            <td class="user-cell-default" data-label="${escapeHtml(userText('settings.user_col_is_default_pwd', '비밀번호 상태'))}" style="padding:0.8rem 1rem; text-align:center;">${isDefault}</td>
+            <td class="user-last-access" data-label="${escapeHtml(userText('settings.user_col_last_access', '마지막 접속'))}" style="padding:0.8rem 1rem; white-space:nowrap;">${renderLastAccess(user.last_seen_at)}</td>
+            <td class="user-cell-actions" style="padding:0.8rem 1rem; text-align:right;">
+              <div class="user-row-actions" style="display:inline-flex; align-items:center; justify-content:flex-end; gap:0.5rem; width:100%;">
                 <button data-role="user-role-save" data-user-id="${user.id}" class="btn-settings-action" style="background:#0ea5e9; color:#fff; border:none; padding:0.4rem 0.65rem; border-radius:6px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:0.3rem; height:32px; white-space:nowrap;">${escapeHtml(userText('settings.user_role_save', '역할 저장'))}</button>
                 ${resetPwdBtn}${deleteBtn}
               </div>
@@ -167,6 +182,7 @@ export async function loadUsersList() {
     tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:2rem; color:#ef4444;">${window.i18n ? window.i18n.t('settings.users_server_error') : '서버 요청 중 오류가 발생했습니다.'}</td></tr>`;
     console.error(err);
   }
+  restoreListFocus(focus);
 }
 
 async function updateUserRole(userId) {
@@ -188,35 +204,150 @@ async function updateUserRole(userId) {
       body: JSON.stringify({role: newRole})
     });
     const data = await res.json();
+    const focus = `[data-role="user-role-save"][data-user-id="${userId}"]`;
     if (!res.ok || !data.success) {
-      alert(data.error || userText('settings.user_role_failed', '역할 변경에 실패했습니다.'));
-      await loadUsersList();
+      alert(failureText(data, 'settings.user_role_failed', '역할 변경에 실패했습니다.'));
+      await loadUsersList({ focus });
       return;
     }
-    await loadUsersList();
+    await loadUsersList({ focus });
     alert(userText('settings.user_role_changed', '사용자 역할을 변경했습니다.'));
   } catch (error) {
     console.error('사용자 역할 변경 실패:', error);
     alert(userText('settings.user_role_failed', '역할 변경에 실패했습니다.'));
-    await loadUsersList();
+    await loadUsersList({ focus: `[data-role="user-role-save"][data-user-id="${userId}"]` });
   }
+}
+
+// 서버 실패 응답을 알림 한 덩어리로 만든다. 서버가 번역해 보낸 문구에서 끝의 문의 번호를 떼고, 번호는 따로 한 줄로 적는다.
+function failureText(data, fallbackKey, fallback) {
+  const reference = errorReference(data);
+  const message = stripErrorReference(data?.error, reference) || userText(fallbackKey, fallback);
+  return reference
+    ? `${message}\n${userText('common.error_reference_label', '문의 번호')}: ${reference}`
+    : message;
 }
 
 function renderLastAccess(value) {
   const seen = formatLastAccess(value);
-  if (!seen) return `<span style="color:var(--app-text-muted);">${escapeHtml(userText('settings.user_last_access_unknown', '기록 없음'))}</span>`;
-  return `<time datetime="${seen.iso}" title="${escapeHtml(seen.absolute + ' (' + seen.timeZone + ')')}"><span>${seen.relative}</span><small style="display:block; margin-top:4px; color:var(--app-text-muted); font-size:0.75rem;">${escapeHtml(seen.absolute)}</small></time>`;
+  if (!seen) return `<span style="color:var(--app-text-secondary);">${escapeHtml(userText('settings.user_last_access_unknown', '기록 없음'))}</span>`;
+  return `<time datetime="${seen.iso}" title="${escapeHtml(seen.absolute + ' (' + seen.timeZone + ')')}"><span>${seen.relative}</span><small style="display:block; margin-top:4px; color:var(--app-text-secondary); font-size:0.75rem;">${escapeHtml(seen.absolute)}</small></time>`;
 }
+
+// ── 사용자 추가·비밀번호 대화상자의 오류 표시 ─────────────────────────────────────
+// 입력 오류는 해당 입력란에 포커스를 두고 aria-invalid와 설명으로 잇는다. 서버 오류는 서버가 번역해 보낸 문구와
+// 문의 번호를 한 번씩만 보여 주고, 포커스는 사용자가 누른 컨트롤에 그대로 둔다.
+function formErrorBox(form) {
+  return form?.querySelector('[data-role="user-form-error"]') || null;
+}
+
+function clearFormError(form) {
+  const box = formErrorBox(form);
+  if (box) {
+    box.hidden = true;
+    box.replaceChildren();
+  }
+  form?.querySelectorAll('[aria-invalid="true"]').forEach((field) => {
+    field.removeAttribute('aria-invalid');
+    const ids = (field.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== box?.id);
+    if (ids.length) field.setAttribute('aria-describedby', ids.join(' '));
+    else field.removeAttribute('aria-describedby');
+  });
+}
+
+let formErrorSerial = 0;
+function showFormError(form, message, { field = null, reference = '' } = {}) {
+  const box = formErrorBox(form);
+  if (!box) {
+    alert(reference ? `${message}\n${userText('common.error_reference_label', '문의 번호')}: ${reference}` : message);
+    field?.focus();
+    return;
+  }
+  if (!box.id) box.id = `user-form-error-${++formErrorSerial}`;
+  const text = document.createElement('p');
+  text.textContent = message;
+  const parts = [text];
+  const referenceLine = createErrorReference(reference);
+  if (referenceLine) parts.push(referenceLine);
+  box.replaceChildren(...parts);
+  box.hidden = false;
+  if (field) {
+    field.setAttribute('aria-invalid', 'true');
+    const ids = (field.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+    if (!ids.includes(box.id)) field.setAttribute('aria-describedby', [...ids, box.id].join(' '));
+    field.focus();
+  }
+}
+
+function serverFailure(form, data, wrapKey, wrapFallback) {
+  const reference = errorReference(data);
+  const detail = stripErrorReference(data?.error, reference);
+  const message = detail
+    ? userText(wrapKey, `${wrapFallback}: ${detail}`, { error: detail })
+    : userText('settings.users_server_error', '서버 요청 중 오류가 발생했습니다.');
+  showFormError(form, message, { reference });
+}
+
+async function readJson(res) {
+  try {
+    return await res.json();
+  } catch (_) {
+    return { success: false, error: '', http_status: res.status };
+  }
+}
+
+const ACCESS_FIELDS = [
+  ['has_adult_access', 'user-form-adult-access'],
+  ['has_audiobook_access', 'user-form-audiobook-access'],
+  ['has_video_access', 'user-form-video-access'],
+  ['has_download_access', 'user-form-download-access'],
+];
+// 관리자 계정은 오디오북·영상 강좌 메뉴를 켠 채로 만든다(권한 관리 탭이 관리자의 두 메뉴를 끌 수 없게 한다).
+const ADMIN_FORCED_ACCESS = ['user-form-audiobook-access', 'user-form-video-access'];
+
+function applyRoleToAccessChoices() {
+  const role = document.getElementById('user-form-role')?.value;
+  const note = document.getElementById('user-form-admin-note');
+  const isAdmin = role === 'admin';
+  ADMIN_FORCED_ACCESS.forEach((id) => {
+    const box = document.getElementById(id);
+    if (!box) return;
+    if (isAdmin && !box.disabled) {
+      box.dataset.userChoice = box.checked ? '1' : '0';
+      box.checked = true;
+      box.disabled = true;
+    } else if (!isAdmin && box.disabled) {
+      box.disabled = false;
+      box.checked = box.dataset.userChoice !== '0';
+      delete box.dataset.userChoice;
+    }
+    // 잠긴 이유를 체크박스의 설명으로 읽어 준다. 숨긴 안내를 설명으로 남겨 두면 일반 사용자에게도 읽히므로 그때는 뗀다.
+    if (isAdmin) box.setAttribute('aria-describedby', 'user-form-admin-note');
+    else box.removeAttribute('aria-describedby');
+  });
+  if (note) note.hidden = !isAdmin;
+}
+
+let userFormPending = false;
 
 export function openAddUserModal() {
   const modal = document.getElementById('user-form-modal');
   if (modal) {
-    modal.style.display = 'flex';
+    const form = document.getElementById('user-crud-form');
+    clearFormError(form);
     document.getElementById('user-form-username').value = '';
     document.getElementById('user-form-password').value = '';
     document.getElementById('user-form-role').value = 'user';
-    const adultAccess = document.getElementById('user-form-adult-access');
-    if (adultAccess) adultAccess.checked = true;
+    // 서버는 보내지 않은 권한을 '허용'으로 저장한다. 같은 기본값에서 시작한다.
+    ACCESS_FIELDS.forEach(([, id]) => {
+      const box = document.getElementById(id);
+      if (!box) return;
+      box.disabled = false;
+      box.checked = true;
+      delete box.dataset.userChoice;
+    });
+    applyRoleToAccessChoices();
+    modal.style.display = 'flex';
   }
 }
 
@@ -229,45 +360,59 @@ export function closeUserModal() {
 
 export async function submitUserForm(e) {
   e.preventDefault();
-  const username = document.getElementById('user-form-username').value.trim();
-  const password = document.getElementById('user-form-password').value.trim();
+  if (userFormPending) return;
+  const form = document.getElementById('user-crud-form');
+  const usernameInput = document.getElementById('user-form-username');
+  const passwordInput = document.getElementById('user-form-password');
+  const username = usernameInput.value.trim();
+  const password = passwordInput.value.trim();
   const role = document.getElementById('user-form-role').value;
-  const has_adult_access = document.getElementById('user-form-adult-access').checked;
+  clearFormError(form);
 
   if (!username) {
-    alert(i18n.t('settings.users_add_fail', {error: '사용자 아이디를 입력해 주세요.'}));
+    showFormError(form, userText('modal.username_required', '사용자 아이디를 입력해 주세요.'), { field: usernameInput });
     return;
   }
   if (username.length > MAX_USERNAME_LENGTH) {
-    alert(i18n.t('settings.users_add_fail', {error: `사용자 아이디는 최대 ${MAX_USERNAME_LENGTH}자까지 허용됩니다.`}));
+    showFormError(form, userText('modal.username_too_long', `사용자 아이디는 최대 ${MAX_USERNAME_LENGTH}자까지 입력할 수 있습니다.`, { max: MAX_USERNAME_LENGTH }), { field: usernameInput });
     return;
   }
   if (password.length < MIN_PASSWORD_LENGTH) {
-    alert(i18n.t('settings.users_add_fail', {error: `비밀번호는 최소 ${MIN_PASSWORD_LENGTH}자 이상이어야 합니다.`}));
+    showFormError(form, userText('settings.password_too_short', `비밀번호는 ${MIN_PASSWORD_LENGTH}자 이상이어야 합니다.`, { count: MIN_PASSWORD_LENGTH }), { field: passwordInput });
     return;
   }
   if (password.length > MAX_PASSWORD_LENGTH) {
-    alert(i18n.t('settings.users_add_fail', {error: `비밀번호는 최대 ${MAX_PASSWORD_LENGTH}자까지 허용됩니다.`}));
+    showFormError(form, userText('settings.password_too_long', `비밀번호는 ${MAX_PASSWORD_LENGTH}자까지 쓸 수 있습니다.`, { count: MAX_PASSWORD_LENGTH }), { field: passwordInput });
     return;
   }
 
+  applyRoleToAccessChoices();
+  const body = { username, password, role };
+  // 네 권한을 모두 JSON 참/거짓으로 보낸다. 비활성화된 칸(관리자의 오디오북·영상)도 표시된 값 그대로 보낸다.
+  ACCESS_FIELDS.forEach(([key, id]) => { body[key] = Boolean(document.getElementById(id)?.checked); });
+
+  userFormPending = true;
+  form.setAttribute('aria-busy', 'true');
   try {
     const res = await fetch(`/api/admin/users?type=${state.currentLibraryType}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, role, has_adult_access })
+      body: JSON.stringify(body)
     });
-    const data = await res.json();
+    const data = await readJson(res);
 
-    if (data.success) {
+    if (res.ok && data.success) {
       closeUserModal();
       loadUsersList();
     } else {
-      alert(data.error ? i18n.t('settings.users_add_fail', {error: data.error}) : i18n.t('settings.users_add_fail', {error: ''}));
+      serverFailure(form, data, 'settings.users_add_fail', '사용자 등록 실패');
     }
   } catch (err) {
-    alert(i18n.t('settings.users_server_error'));
+    showFormError(form, userText('settings.users_server_error', '서버 요청 중 오류가 발생했습니다.'));
     console.error(err);
+  } finally {
+    userFormPending = false;
+    form.removeAttribute('aria-busy');
   }
 }
 
@@ -278,15 +423,19 @@ export async function deleteUser(userId, username) {
     const res = await fetch(`/api/admin/users/${userId}?type=${state.currentLibraryType}`, {
       method: 'DELETE'
     });
-    const data = await res.json();
+    const data = await readJson(res);
 
-    if (data.success) {
-      loadUsersList();
+    if (res.ok && data.success) {
+      // 지운 행의 버튼은 사라진다. 포커스는 '사용자 추가' 버튼으로 옮긴다.
+      loadUsersList({ focus: '[data-role="users-add"]' });
     } else {
-      alert(data.error ? i18n.t('settings.users_del_fail', {error: data.error}) : i18n.t('settings.users_del_fail', {error: ''}));
+      const reference = errorReference(data);
+      const detail = stripErrorReference(data.error, reference);
+      const message = userText('settings.users_del_fail', `사용자 삭제 실패: ${detail}`, { error: detail });
+      alert(reference ? `${message}\n${userText('common.error_reference_label', '문의 번호')}: ${reference}` : message);
     }
   } catch (err) {
-    alert(i18n.t('settings.users_server_error'));
+    alert(userText('settings.users_server_error', '서버 요청 중 오류가 발생했습니다.'));
     console.error(err);
   }
 }
@@ -300,9 +449,10 @@ window.deleteUser = deleteUser;
 export function openResetPwdModal(userId) {
   const modal = document.getElementById('user-reset-pwd-modal');
   if (modal) {
-    modal.style.display = 'flex';
+    clearFormError(document.getElementById('user-reset-pwd-form'));
     document.getElementById('reset-pwd-user-id').value = userId;
     document.getElementById('reset-pwd-new').value = '';
+    modal.style.display = 'flex';
   }
 }
 
@@ -311,47 +461,64 @@ export function closeResetPwdModal() {
   if (modal) modal.style.display = 'none';
 }
 
-export async function submitResetPwdForm(e) {
-  e.preventDefault();
-  const userId = document.getElementById('reset-pwd-user-id').value;
-  const newPassword = document.getElementById('reset-pwd-new').value.trim();
-
-  if (newPassword.length < MIN_PASSWORD_LENGTH) {
-    alert(`비밀번호는 최소 ${MIN_PASSWORD_LENGTH}자 이상이어야 합니다.`);
-    return;
+// 새 비밀번호 길이 확인. 문제가 있으면 그 입력란에 오류를 잇고 포커스를 둔다.
+function rejectPasswordLength(form, input, value) {
+  if (value.length < MIN_PASSWORD_LENGTH) {
+    showFormError(form, userText('settings.password_too_short', `비밀번호는 ${MIN_PASSWORD_LENGTH}자 이상이어야 합니다.`, { count: MIN_PASSWORD_LENGTH }), { field: input });
+    return true;
   }
-  if (newPassword.length > MAX_PASSWORD_LENGTH) {
-    alert(`비밀번호는 최대 ${MAX_PASSWORD_LENGTH}자까지 허용됩니다.`);
-    return;
+  if (value.length > MAX_PASSWORD_LENGTH) {
+    showFormError(form, userText('settings.password_too_long', `비밀번호는 ${MAX_PASSWORD_LENGTH}자까지 쓸 수 있습니다.`, { count: MAX_PASSWORD_LENGTH }), { field: input });
+    return true;
   }
+  return false;
+}
 
+async function submitPasswordChange(form, userId, body, close) {
+  if (form.getAttribute('aria-busy') === 'true') return;
+  form.setAttribute('aria-busy', 'true');
   try {
     const res = await fetch(`/api/admin/users/${userId}/password`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ new_password: newPassword })
+      body: JSON.stringify(body)
     });
-    const data = await res.json();
-    if (data.success) {
-      alert(data.message || '변경되었습니다.');
-      closeResetPwdModal();
+    const data = await readJson(res);
+    if (res.ok && data.success) {
+      alert(data.message || userText('api.password_changed_success', '비밀번호가 변경되었습니다.'));
+      close();
+      // 대화상자를 연 행의 버튼이 새로 그려지면 focus_trap.js가 같은 자리의 새 버튼으로 포커스를 옮긴다.
       loadUsersList();
     } else {
-      alert(data.error || '오류가 발생했습니다.');
+      serverFailure(form, data, 'api.password_change_failed', '비밀번호 변경 실패');
     }
   } catch (err) {
-    alert(i18n.t('settings.users_server_error'));
+    showFormError(form, userText('settings.users_server_error', '서버 요청 중 오류가 발생했습니다.'));
     console.error(err);
+  } finally {
+    form.removeAttribute('aria-busy');
   }
+}
+
+export async function submitResetPwdForm(e) {
+  e.preventDefault();
+  const form = document.getElementById('user-reset-pwd-form');
+  const userId = document.getElementById('reset-pwd-user-id').value;
+  const input = document.getElementById('reset-pwd-new');
+  const newPassword = input.value.trim();
+  clearFormError(form);
+  if (rejectPasswordLength(form, input, newPassword)) return;
+  await submitPasswordChange(form, userId, { new_password: newPassword }, closeResetPwdModal);
 }
 
 export function openAdminChangePwdModal(userId) {
   const modal = document.getElementById('admin-change-pwd-modal');
   if (modal) {
-    modal.style.display = 'flex';
+    clearFormError(document.getElementById('admin-change-pwd-form'));
     document.getElementById('change-pwd-admin-id').value = userId;
     document.getElementById('change-pwd-current').value = '';
     document.getElementById('change-pwd-new').value = '';
+    modal.style.display = 'flex';
   }
 }
 
@@ -362,37 +529,24 @@ export function closeAdminChangePwdModal() {
 
 export async function submitAdminChangePwdForm(e) {
   e.preventDefault();
+  const form = document.getElementById('admin-change-pwd-form');
   const userId = document.getElementById('change-pwd-admin-id').value;
-  const currentPassword = document.getElementById('change-pwd-current').value.trim();
-  const newPassword = document.getElementById('change-pwd-new').value.trim();
+  const currentInput = document.getElementById('change-pwd-current');
+  const newInput = document.getElementById('change-pwd-new');
+  const currentPassword = currentInput.value.trim();
+  const newPassword = newInput.value.trim();
+  clearFormError(form);
 
-  if (currentPassword.length > MAX_PASSWORD_LENGTH || newPassword.length > MAX_PASSWORD_LENGTH) {
-    alert(`비밀번호는 최대 ${MAX_PASSWORD_LENGTH}자까지 허용됩니다.`);
+  if (!currentPassword) {
+    showFormError(form, userText('api.current_password_required', '현재 비밀번호를 입력해 주세요.'), { field: currentInput });
     return;
   }
-  if (newPassword.length < MIN_PASSWORD_LENGTH) {
-    alert(`비밀번호는 최소 ${MIN_PASSWORD_LENGTH}자 이상이어야 합니다.`);
+  if (currentPassword.length > MAX_PASSWORD_LENGTH) {
+    showFormError(form, userText('settings.password_too_long', `비밀번호는 ${MAX_PASSWORD_LENGTH}자까지 쓸 수 있습니다.`, { count: MAX_PASSWORD_LENGTH }), { field: currentInput });
     return;
   }
-
-  try {
-    const res = await fetch(`/api/admin/users/${userId}/password`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword })
-    });
-    const data = await res.json();
-    if (data.success) {
-      alert(data.message || '변경되었습니다.');
-      closeAdminChangePwdModal();
-      loadUsersList();
-    } else {
-      alert(data.error || '오류가 발생했습니다.');
-    }
-  } catch (err) {
-    alert(i18n.t('settings.users_server_error'));
-    console.error(err);
-  }
+  if (rejectPasswordLength(form, newInput, newPassword)) return;
+  await submitPasswordChange(form, userId, { current_password: currentPassword, new_password: newPassword }, closeAdminChangePwdModal);
 }
 
 window.openResetPwdModal = openResetPwdModal;

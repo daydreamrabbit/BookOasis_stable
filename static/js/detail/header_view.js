@@ -2,28 +2,51 @@ import { buildFallbackCoverUrl, getBookCoverSrc } from '../cover_fallback.js';
 import { state } from '../state.js';
 import { stripLeadingBracketTags } from '../series_display.js';
 import { formatClockDuration } from '../utils/time.js';
+// author/publisher/summary/genre/tags/link/series_alias/cover_image 등은 사용자/플러그인/MCP 쓰기 도구가
+// 자유 텍스트로 채울 수 있는 필드라, 텍스트 노드/속성값으로 꽂기 전에 항상 이스케이프해야 한다
+// (과거 이 파일은 이 필드들을 이스케이프 없이 innerHTML에 직접 삽입해 저장형 XSS가 가능했다).
+import { escapeHtml } from '../app_state.js';
+import { isRemoteBookFile } from './remote_file.js';
 
+// 언어팩(window.i18n)의 문구. 키가 없거나 언어팩이 아직 없으면 지금까지 쓰던 한국어를 쓴다.
+function uiText(key, fallback, vars = {}) {
+  const value = globalThis.i18n?.t?.(key, vars, '');
+  if (value && value !== key) return value;
+  return Object.entries(vars).reduce((result, [name, item]) => result.split(`{${name}}`).join(String(item)), String(fallback));
+}
+
+// 등급 이름. 19·20등급과 성인 웹소설·라노벨은 내장 상세 화면과 같은 키를 쓴다.
 const CONTENT_RATING_LABELS = {
-  0: '전체이용가',
-  15: '15세이상',
-  18: '18세이상(성인)',
-  19: '성인망가',
-  20: '포르노',
+  0: ['detail.content_rating_everyone', '전체이용가'],
+  15: ['detail.content_rating_15', '15세이상'],
+  18: ['detail.content_rating_18', '18세이상(성인)'],
+  19: ['detail.age_adult_manga', '성인망가'],
+  20: ['detail.age_porn', '포르노'],
 };
+
+// 서버(services/content_rating_service.py)의 WEB_NOVEL_TOKENS와 같은 목록이다. 일부만 겹치는 토큰은 웹소설로 보지 않는다.
+const WEB_NOVEL_TOKENS = ['웹소설', 'webnovel', 'webfiction', 'onlinenovel', 'web小説', '网络小说', '網絡小說'];
 
 export function resolveContentRatingLabel(ratingLevel, genre = '', tags = '') {
   const normalizedLevel = Number(ratingLevel);
   const metadataTokens = [genre, tags].flatMap((value) => String(value || '')
     .replace(/，/g, ',')
     .split(',')
-    .map((token) => token.trim().toLowerCase().replace(/\s+/g, '')));
+    .map((token) => token.toLowerCase().replace(/[\p{White_Space}\u001c-\u001f]+/gu, '')));
   const isLightNovel = metadataTokens.some((token) => token.endsWith('라이트노벨') || token.endsWith('라노벨') || token.includes('lightnovel'));
-  const isWebNovel = metadataTokens.some((token) => token.endsWith('웹소설') || token.includes('webnovel') || token.includes('webfiction') || token.includes('onlinenovel') || token.endsWith('web小説') || token.endsWith('网络小说') || token.endsWith('網絡小說'));
   const hasAdultMarker = metadataTokens.some((token) => ['성인', 'adult', 'adultonly', 'r18', 'r18+'].includes(token));
-  if (normalizedLevel === 19 && isWebNovel && hasAdultMarker) return '성인웹소설';
-  if (normalizedLevel === 19 && isLightNovel && hasAdultMarker) return '성인라노벨';
-  return CONTENT_RATING_LABELS[normalizedLevel] || '등급 확인 필요';
+  // 웹소설과 라노벨 표식이 함께 있으면 상세검색의 연령등급 필터와 같이 웹소설로 본다.
+  if (normalizedLevel === 19 && hasAdultMarker && metadataTokens.some((token) => WEB_NOVEL_TOKENS.includes(token))) return uiText('detail.age_adult_webnovel', '성인웹소설');
+  if (normalizedLevel === 19 && isLightNovel && hasAdultMarker) return uiText('detail.age_adult_lightnovel', '성인라노벨');
+  const [labelKey, labelText] = CONTENT_RATING_LABELS[normalizedLevel] || ['detail.content_rating_unknown', '등급 확인 필요'];
+  return uiText(labelKey, labelText);
 }
+
+// 연재 상태 이름(services/series_coverage.py)과 코드. 내장 상세 화면의 STATUS_KEYS와 같은 말이다.
+const PUBLICATION_STATUS_BY_LABEL = {
+  '연재': 'ongoing', '휴재': 'hiatus', '완결': 'completed', '단편': 'standalone', '알 수 없음': 'unknown', '연재중단': 'discontinued',
+};
+const PUBLICATION_STATUS_CODES = new Set(Object.values(PUBLICATION_STATUS_BY_LABEL));
 
 const PORN_RATING_VALUES = new Set([
   'adult only 18+', 'adultsonly18+', 'adults only 18+',
@@ -51,16 +74,10 @@ function normalizeMetadataToken(token) {
     .trim();
 }
 
-// author/publisher/summary/genre/tags/link/series_alias 등은 사용자/플러그인/MCP 쓰기 도구가
-// 자유 텍스트로 채울 수 있는 필드라, 텍스트 노드/속성값으로 꽂기 전에 항상 이스케이프해야 한다
-// (과거 이 파일은 이 필드들을 이스케이프 없이 innerHTML에 직접 삽입해 저장형 XSS가 가능했다).
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+// 메타데이터 잠금 해제와 권별 표지 정렬은 서버가 관리자에게만 허용한다. 다른 사용자에게는 실패할 조작을 보여 주지 않는다.
+function canUseAdminControls() {
+  const role = state.currentUser?.role || globalThis.window?.currentUser?.role || '';
+  return String(role).trim().toLowerCase() === 'admin';
 }
 
 // href로 쓰기 전에 http(s)/상대경로만 허용 - javascript: 등 위험한 프로토콜 차단
@@ -140,8 +157,8 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
     // string must not turn level 19 (R18+) into the level-20 Porn label.
     const ratingLabel = resolveContentRatingLabel(ratingLevel, meta.genre, meta.tags);
     ratingBadgeHtml = `
-      <span class="badge" data-role="detail-rating-badge" title="열람 등급" style="background: ${colors.bg}; color: ${colors.fg}; border: 1px solid ${colors.border}; font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; display: inline-flex; align-items: center; font-weight: 700;">
-        <i class="fa-solid fa-shield-halved" style="font-size: 0.7rem; margin-right: 0.3rem;"></i>${ratingLabel}
+      <span class="badge" data-role="detail-rating-badge" title="${escapeHtml(uiText('detail.content_rating_title', '열람 등급'))}" style="background: ${colors.bg}; color: ${colors.fg}; border: 1px solid ${colors.border}; font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; display: inline-flex; align-items: center; font-weight: 700;">
+        <i class="fa-solid fa-shield-halved" style="font-size: 0.7rem; margin-right: 0.3rem;"></i>${escapeHtml(ratingLabel)}
       </span>
     `;
   }
@@ -150,17 +167,25 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
   // tools/scanner/metadata/kavita_yaml.py가 채워 넣는 books.publication_status(원본 코드)를
   // services/book_detail_service.py가 라벨로 변환해 내려준다. 값이 없거나(아직 재스캔 전)
   // 인식 못 하는 코드면 "알 수 없음"으로 표시된다.
+  // 서버는 지금 한국어 이름(publication_status_label)만 준다. 이름을 코드로 바꿔 색을 고르고, 보일 때만 번역한다.
+  // 서버가 publication_status_code를 주면 그것을 먼저 쓴다. 모르는 이름은 받은 그대로 보인다.
   const publicationStatusColorMap = {
-    '연재': { bg: 'rgba(59, 130, 246, 0.15)', fg: '#60a5fa', border: 'rgba(59, 130, 246, 0.3)' },
-    '휴재': { bg: 'rgba(234, 179, 8, 0.15)', fg: '#eab308', border: 'rgba(234, 179, 8, 0.3)' },
-    '완결': { bg: 'rgba(34, 197, 94, 0.15)', fg: '#4ade80', border: 'rgba(34, 197, 94, 0.3)' },
+    ongoing: { bg: 'rgba(59, 130, 246, 0.15)', fg: '#60a5fa', border: 'rgba(59, 130, 246, 0.3)' },
+    hiatus: { bg: 'rgba(234, 179, 8, 0.15)', fg: '#eab308', border: 'rgba(234, 179, 8, 0.3)' },
+    completed: { bg: 'rgba(34, 197, 94, 0.15)', fg: '#4ade80', border: 'rgba(34, 197, 94, 0.3)' },
   };
-  const publicationStatusLabel = meta.publication_status_label || '알 수 없음';
-  const publicationStatusColors = publicationStatusColorMap[publicationStatusLabel] || { bg: 'rgba(148, 163, 184, 0.15)', fg: '#94a3b8', border: 'rgba(148, 163, 184, 0.3)' };
+  const rawPublicationStatusLabel = meta.publication_status_label || '알 수 없음';
+  const publicationStatusCode = PUBLICATION_STATUS_CODES.has(meta.publication_status_code)
+    ? meta.publication_status_code
+    : PUBLICATION_STATUS_BY_LABEL[rawPublicationStatusLabel] || '';
+  const publicationStatusLabel = publicationStatusCode
+    ? uiText(`detail.status_${publicationStatusCode}`, rawPublicationStatusLabel)
+    : rawPublicationStatusLabel;
+  const publicationStatusColors = publicationStatusColorMap[publicationStatusCode] || { bg: 'rgba(148, 163, 184, 0.15)', fg: '#94a3b8', border: 'rgba(148, 163, 184, 0.3)' };
   const holdingsStatusBadgeHtml = meta.holdings_status === 'missing' && meta.holdings_label
-    ? `<span class="badge detail-badge" data-role="detail-holdings-badge" title="보유 권수 상태" style="color:#f87171;border:1px solid #f8717166;padding:.15rem .5rem;border-radius:4px;font-size:.75rem">${escapeHtml('누락')}</span>` : '';
+    ? `<span class="badge detail-badge" data-role="detail-holdings-badge" title="${escapeHtml(uiText('detail.holdings_title', '보유 권수 상태'))}" style="color:#f87171;border:1px solid #f8717166;padding:.15rem .5rem;border-radius:4px;font-size:.75rem">${escapeHtml(uiText('detail.status_missing', '누락'))}</span>` : '';
   const publicationStatusBadgeHtml = `
-    <span class="badge" data-role="detail-publication-status-badge" title="연재 상태" style="background: ${publicationStatusColors.bg}; color: ${publicationStatusColors.fg}; border: 1px solid ${publicationStatusColors.border}; font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; display: inline-flex; align-items: center; font-weight: 700;">
+    <span class="badge" data-role="detail-publication-status-badge" data-status-code="${escapeHtml(publicationStatusCode || 'other')}" title="${escapeHtml(uiText('detail.publication_status_title', '연재 상태'))}" style="background: ${publicationStatusColors.bg}; color: ${publicationStatusColors.fg}; border: 1px solid ${publicationStatusColors.border}; font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; display: inline-flex; align-items: center; font-weight: 700;">
       <i class="fa-solid fa-bookmark" style="font-size: 0.7rem; margin-right: 0.3rem;"></i>${escapeHtml(publicationStatusLabel)}
     </span>
   `;
@@ -185,27 +210,27 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
     const hiddenGenres = shouldCollapse ? genresArr.slice(1) : [];
 
     const visibleItemsHtml = visibleGenres.map((genre) => `
-      <span class="badge" data-role="detail-genre-filter" data-genre="${escapeHtml(genre)}" style="background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3); font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center;">
-        <i class="fa-solid fa-tag" style="font-size: 0.7rem; margin-right: 0.2rem;"></i>${escapeHtml(genre)}
-      </span>
+      <button type="button" class="badge" data-role="detail-genre-filter" data-genre="${escapeHtml(genre)}" style="background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3); font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; line-height: inherit;">
+        <i class="fa-solid fa-tag" aria-hidden="true" style="font-size: 0.7rem; margin-right: 0.2rem;"></i>${escapeHtml(genre)}
+      </button>
     `).join('');
 
     const hiddenItemsHtml = hiddenGenres.map((genre) => `
-      <span class="badge" data-role="detail-genre-filter" data-genre="${escapeHtml(genre)}" style="background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3); font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center;">
-        <i class="fa-solid fa-tag" style="font-size: 0.7rem; margin-right: 0.2rem;"></i>${escapeHtml(genre)}
-      </span>
+      <button type="button" class="badge" data-role="detail-genre-filter" data-genre="${escapeHtml(genre)}" style="background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3); font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; line-height: inherit;">
+        <i class="fa-solid fa-tag" aria-hidden="true" style="font-size: 0.7rem; margin-right: 0.2rem;"></i>${escapeHtml(genre)}
+      </button>
     `).join('');
 
     const toggleBtnHtml = hiddenGenres.length > 0 ? `
-      <span class="badge collapse-toggle-btn" data-role="detail-collapse-toggle" style="background: rgba(59, 130, 246, 0.25); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.5); font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; font-weight: bold;" title="클릭하여 전체 장르 펼치기">
+      <button type="button" class="badge collapse-toggle-btn" data-role="detail-collapse-toggle" aria-expanded="false" aria-label="${escapeHtml(uiText('detail.show_all_genres', '전체 장르 펼치기'))}" style="background: rgba(59, 130, 246, 0.25); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.5); font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; font-weight: bold; line-height: inherit;" title="${escapeHtml(uiText('detail.show_all_genres', '전체 장르 펼치기'))}">
         +${hiddenGenres.length}
-      </span>
+      </button>
       <span class="hidden-genres-wrap" style="display: none; gap: 0.4rem; flex-wrap: wrap;">${hiddenItemsHtml}</span>
     ` : '';
 
     genreRowHtml = `
       <div class="detail-genre-row" style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
-        <span style="font-size: 0.8rem; font-weight: 700; color: var(--app-text-muted); margin-right: 0.2rem;">장르:</span>
+        <span style="font-size: 0.8rem; font-weight: 700; color: var(--app-text-muted); margin-right: 0.2rem;">${escapeHtml(uiText('detail.genres_prefix', '장르:'))}</span>
         ${visibleItemsHtml}
         ${toggleBtnHtml}
       </div>
@@ -218,27 +243,27 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
     const hiddenTags = shouldCollapse ? tagsArr.slice(1) : [];
 
     const visibleItemsHtml = visibleTags.map((tag) => `
-      <span class="badge" data-role="detail-tag-filter" data-tag="${escapeHtml(tag)}" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center;">
-        <i class="fa-solid fa-hashtag" style="font-size: 0.7rem; margin-right: 0.2rem;"></i>${escapeHtml(tag)}
-      </span>
+      <button type="button" class="badge" data-role="detail-tag-filter" data-tag="${escapeHtml(tag)}" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; line-height: inherit;">
+        <i class="fa-solid fa-hashtag" aria-hidden="true" style="font-size: 0.7rem; margin-right: 0.2rem;"></i>${escapeHtml(tag)}
+      </button>
     `).join('');
 
     const hiddenItemsHtml = hiddenTags.map((tag) => `
-      <span class="badge" data-role="detail-tag-filter" data-tag="${escapeHtml(tag)}" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center;">
-        <i class="fa-solid fa-hashtag" style="font-size: 0.7rem; margin-right: 0.2rem;"></i>${escapeHtml(tag)}
-      </span>
+      <button type="button" class="badge" data-role="detail-tag-filter" data-tag="${escapeHtml(tag)}" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; line-height: inherit;">
+        <i class="fa-solid fa-hashtag" aria-hidden="true" style="font-size: 0.7rem; margin-right: 0.2rem;"></i>${escapeHtml(tag)}
+      </button>
     `).join('');
 
     const toggleBtnHtml = hiddenTags.length > 0 ? `
-      <span class="badge collapse-toggle-btn" data-role="detail-collapse-toggle" style="background: rgba(16, 185, 129, 0.25); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.5); font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; font-weight: bold;" title="클릭하여 전체 태그 펼치기">
+      <button type="button" class="badge collapse-toggle-btn" data-role="detail-collapse-toggle" aria-expanded="false" aria-label="${escapeHtml(uiText('detail.show_all_tags', '전체 태그 펼치기'))}" style="background: rgba(16, 185, 129, 0.25); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.5); font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; font-weight: bold; line-height: inherit;" title="${escapeHtml(uiText('detail.show_all_tags', '전체 태그 펼치기'))}">
         +${hiddenTags.length}
-      </span>
+      </button>
       <span class="hidden-tags-wrap" style="display: none; gap: 0.4rem; flex-wrap: wrap;">${hiddenItemsHtml}</span>
     ` : '';
 
     tagRowHtml = `
       <div class="detail-tag-row" style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
-        <span style="font-size: 0.8rem; font-weight: 700; color: var(--app-text-muted); margin-right: 0.2rem;">태그:</span>
+        <span style="font-size: 0.8rem; font-weight: 700; color: var(--app-text-muted); margin-right: 0.2rem;">${escapeHtml(uiText('detail.tags_prefix', '태그:'))}</span>
         ${visibleItemsHtml}
         ${toggleBtnHtml}
       </div>
@@ -247,9 +272,7 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
 
   const missingPageBooks = books.filter((book) => {
     const isZip = ['zip', 'cbz'].includes((book.file_format || '').toLowerCase());
-    const filePathLower = (book.file_path || '').toLowerCase();
-    const remoteKeywords = ['gdrive', 'rclone', 'vfs', 'google_drive', 'onedrive', 'sharepoint', 'nas_share', 'webdav'];
-    const isRemote = remoteKeywords.some((keyword) => filePathLower.includes(keyword));
+    const isRemote = isRemoteBookFile(book);
     const totalPages = Number(book.total_pages) || 0;
     const hasOffsets = Number(book.has_offsets) || 0;
     return isZip && !isRemote && (totalPages === 0 && hasOffsets === 0);
@@ -259,7 +282,7 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
       <div class="vol-warn-banner" style="margin-top: 1rem;">
         <i class="fa-solid fa-triangle-exclamation"></i>
         <span>${i18n.t('detail.warn_series_missing_pages', { count: missingPageCount })}</span>
-        <button class="btn-rescan-book" data-role="detail-rescan-missing" data-series-name="${safeSeriesName.replace(/"/g, '&quot;')}" data-library-id="${actualLibraryId}">
+        <button class="btn-rescan-book" data-role="detail-rescan-missing" data-series-name="${escapeHtml(safeSeriesName)}" data-library-id="${actualLibraryId}">
           <i class="fa-solid fa-rotate"></i> ${i18n.t('detail.btn_rescan_all')}
         </button>
       </div>
@@ -362,7 +385,7 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
     let tooltipTitle = '';
     if (continueReason === 'in-progress') {
       btnLabel = isVideoBtnContext
-        ? '이어보기'
+        ? uiText('detail.btn_resume', '이어보기')
         : isAudioContext
           ? (i18n.t('detail.continue_listening') || '이어서 듣기')
           : (i18n.t('detail.continue_reading') || '이어서 읽기');
@@ -372,7 +395,7 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
       iconClass = isVideoBtnContext ? 'fa-solid fa-clapperboard' : isAudioContext ? 'fa-solid fa-headphones' : 'fa-solid fa-play';
     } else if (continueReason === 'recent') {
       btnLabel = isVideoBtnContext
-        ? '이어보기'
+        ? uiText('detail.btn_resume', '이어보기')
         : isAudioContext
           ? (i18n.t('detail.continue_listening') || '이어서 듣기')
           : (i18n.t('detail.continue_reading') || '이어서 읽기');
@@ -382,7 +405,7 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
       iconClass = isVideoBtnContext ? 'fa-solid fa-clapperboard' : isAudioContext ? 'fa-solid fa-headphones' : 'fa-solid fa-play';
     } else {
       btnLabel = isVideoBtnContext
-        ? '처음부터 보기'
+        ? uiText('detail.watch_from_start', '처음부터 보기')
         : isAudioContext
           ? (i18n.t('detail.start_listening') || '처음부터 듣기')
           : (i18n.t('detail.start_reading') || '첫 권부터 읽기');
@@ -405,11 +428,11 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
               data-episode-id="${(meta && meta.current_episode_id) ? meta.current_episode_id : (continueTarget.video_id ? continueTarget.id : '')}"
               data-start-time="${resumeStartTime || 0}"
               data-book-id="${continueTarget.id || ''}"
-              data-file-format="${(continueTarget.file_format || '').replace(/"/g, '&quot;')}"
-              data-book-title="${(continueTarget.title || '').replace(/"/g, '&quot;')}"
+              data-file-format="${escapeHtml(continueTarget.file_format || '')}"
+              data-book-title="${escapeHtml(continueTarget.title || '')}"
               data-pages-read="${continueTarget.pages_read || 0}"
               data-total-pages="${continueTarget.total_pages || 0}"
-              title="${tooltipTitle.replace(/"/g, '&quot;')}">
+              title="${escapeHtml(tooltipTitle)}">
         <i class="${iconClass}"></i> ${btnLabel}
       </button>
     `;
@@ -439,31 +462,32 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
     ? i18n.t('detail.btn_mark_audiobook_completed')
     : i18n.t('detail.btn_mark_series_completed');
   const markSeriesCompletedBtnHtml = (isVideoContext || isMusicContext) ? '' : `
-    <button class="ridi-link-btn" data-role="detail-mark-series-complete" data-series-name="${safeSeriesName.replace(/"/g, '&quot;')}" data-library-id="${actualLibraryId}" style="margin: 0; background: #16a34a; border-color: #22c55e; display: inline-flex; align-items: center; gap: 0.3rem;"><i class="fa-solid fa-circle-check"></i> ${markSeriesCompletedLabel}</button>
+    <button class="ridi-link-btn" data-role="detail-mark-series-complete" data-series-name="${escapeHtml(safeSeriesName)}" data-library-id="${actualLibraryId}" style="margin: 0; background: #16a34a; border-color: #22c55e; display: inline-flex; align-items: center; gap: 0.3rem;"><i class="fa-solid fa-circle-check"></i> ${markSeriesCompletedLabel}</button>
   `;
   const identifierLabel = 'ISBN(WEB_ID)';
   const identifierValue = escapeHtml((isAudiobookContext || isVideoContext) ? (meta.web_id || '-') : (meta.isbn || '-'));
   const identifierEditValue = escapeHtml((isAudiobookContext || isVideoContext) ? (meta.web_id || '') : (meta.isbn || ''));
   const detailLockedBadgeHtml = isLocked ? `
-    <div class="book-card-locked-badge" title="메타데이터 잠김 (수동 편집됨)">
+    <div class="book-card-locked-badge" title="${escapeHtml(uiText('detail.metadata_locked', '메타데이터 잠김 (수동 편집됨)'))}">
       <i class="fa-solid fa-lock"></i>
     </div>
   ` : '';
-  const unlockBtnHtml = isLocked ? `
-    <button class="ridi-link-btn btn-unlock-metadata" data-role="detail-unlock-metadata" data-series-name="${safeSeriesName.replace(/"/g, '&quot;')}" data-library-id="${actualLibraryId}" data-book-id="${firstBookId || ''}" style="background: #16a34a; border-color: #22c55e; font-size: 0.75rem; padding: 0.2rem 0.6rem; display: inline-flex; align-items: center; gap: 0.2rem; margin-left: 0.3rem;" title="메타데이터 잠금을 해제하고 자동 스캔 갱신을 허용합니다">
-      <i class="fa-solid fa-lock-open"></i> 잠금해제
+  const showAdminControls = canUseAdminControls();
+  const unlockBtnHtml = (isLocked && showAdminControls) ? `
+    <button class="ridi-link-btn btn-unlock-metadata" data-role="detail-unlock-metadata" data-series-name="${escapeHtml(safeSeriesName)}" data-library-id="${actualLibraryId}" data-book-id="${firstBookId || ''}" style="background: #16a34a; border-color: #22c55e; font-size: 0.75rem; padding: 0.2rem 0.6rem; display: inline-flex; align-items: center; gap: 0.2rem; margin-left: 0.3rem;" title="${escapeHtml(uiText('detail.unlock_title', '메타데이터 잠금을 해제하고 자동 스캔 갱신을 허용합니다'))}">
+      <i class="fa-solid fa-lock-open"></i> ${escapeHtml(uiText('detail.unlock', '잠금해제'))}
     </button>
   ` : '';
   // 그리드 카드에서 이 표시를 없애고(카드가 많을 때 잡음이 심했음) 상세화면에서만
   // 보여주기로 함 - has_metadata는 book_detail_service.py가 계산해서 내려준다.
   const metadataMissingBadgeHtml = (!isMusicContext && Number(meta && meta.has_metadata) === 0) ? `
-    <span class="detail-metadata-missing-badge" title="메타데이터 정보 없음" aria-label="메타데이터 정보 없음">
+    <span class="detail-metadata-missing-badge" title="${escapeHtml(uiText('detail.metadata_missing_title', '메타데이터 정보 없음'))}" aria-label="${escapeHtml(uiText('detail.metadata_missing_title', '메타데이터 정보 없음'))}">
       <i class="fa-solid fa-link-slash" aria-hidden="true"></i> ${i18n.t('detail.metadata_missing') || '메타데이터 없음'}
     </span>
   ` : '';
 
   const seriesFavBtnHtml = `
-          <button class="btn-fav-toggle" data-role="detail-series-favorite" data-series-name="${safeSeriesName.replace(/"/g, '&quot;')}" data-library-id="${actualLibraryId}" data-next-status="${isSeriesFav ? 1 : 0}" style="background:none; border:none; color:${seriesFavIconColor}; cursor:pointer; font-size:1.4rem; display:inline-flex; align-items:center;" title="${i18n.t('detail.toggle_fav_series')}">
+          <button class="btn-fav-toggle" data-role="detail-series-favorite" data-series-name="${escapeHtml(safeSeriesName)}" data-library-id="${actualLibraryId}" data-next-status="${isSeriesFav ? 1 : 0}" style="background:none; border:none; color:${seriesFavIconColor}; cursor:pointer; font-size:1.4rem; display:inline-flex; align-items:center;" title="${i18n.t('detail.toggle_fav_series')}">
             <i class="${seriesFavIconClass}"></i>
           </button>
   `;
@@ -480,25 +504,27 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
         <input type="file" id="cover-upload-file-input" data-role="detail-cover-file-input" accept="image/*" style="display: none;">
   `;
   const pluginMetaSearchBtnHtml = (isVideoContext || isMusicContext) ? '' : `
-          <button id="btn-plugin-meta-search" class="ridi-link-btn" data-role="detail-plugin-meta-search" data-book-id="${firstBookId || ''}" data-series-name="${safeSeriesName.replace(/"/g, '&quot;')}" style="margin: 0; background: #2563eb; border-color: #3b82f6;"><i class="fa-solid fa-magnifying-glass"></i> ${i18n.t('detail.btn_search_meta')}</button>
+          <button id="btn-plugin-meta-search" class="ridi-link-btn" data-role="detail-plugin-meta-search" data-book-id="${firstBookId || ''}" data-series-name="${escapeHtml(safeSeriesName)}" style="margin: 0; background: #2563eb; border-color: #3b82f6;"><i class="fa-solid fa-magnifying-glass"></i> ${i18n.t('detail.btn_search_meta')}</button>
   `;
   const rescanSeriesBtnHtml = isVideoContext ? '' : `
-          <button class="ridi-link-btn" data-role="detail-rescan-series" data-series-name="${safeSeriesName.replace(/"/g, '&quot;')}" data-library-id="${actualLibraryId}" style="margin: 0; background: #ea580c; border-color: #f97316; display: inline-flex; align-items: center; gap: 0.3rem;"><i class="fa-solid fa-arrows-rotate"></i> ${isMusicContext ? '재스캔' : i18n.t('detail.btn_rescan_series')}</button>
+          <button class="ridi-link-btn" data-role="detail-rescan-series" data-series-name="${escapeHtml(safeSeriesName)}" data-library-id="${actualLibraryId}" style="margin: 0; background: #ea580c; border-color: #f97316; display: inline-flex; align-items: center; gap: 0.3rem;"><i class="fa-solid fa-arrows-rotate"></i> ${isMusicContext ? escapeHtml(uiText('detail.rescan_short', '재스캔')) : i18n.t('detail.btn_rescan_series')}</button>
   `;
-  const volumeCountLabel = isVideoContext ? `${books.length}편` : `${books.length}권`;
+  const volumeCountLabel = escapeHtml(isVideoContext
+    ? uiText('detail.episode_count', '{count}편', { count: books.length })
+    : uiText('detail.volume_count', '{count}권', { count: books.length }));
   // 원격 음악은 재생 전엔 곡 길이를 모르므로(0) 모든 곡 길이를 알 때만 총 재생시간을 보인다
   const musicTotalSeconds = books.length > 0 && books.every((book) => Number(book.duration) > 0)
     ? books.reduce((sum, book) => sum + Number(book.duration), 0)
     : 0;
   const musicMetaHtml = isMusicContext ? [
     meta.author && meta.author !== '-' ? `<span class="meta-item"><i class="fa-solid fa-user"></i> ${escapeHtml(meta.author)}</span>` : '',
-    `<span class="meta-item"><i class="fa-solid fa-music"></i> ${books.length}곡</span>`,
+    `<span class="meta-item"><i class="fa-solid fa-music"></i> ${escapeHtml(uiText('detail.track_count', '{count}곡', { count: books.length }))}</span>`,
     musicTotalSeconds > 0 ? `<span class="meta-item"><i class="fa-regular fa-clock"></i> ${formatClockDuration(musicTotalSeconds)}</span>` : '',
     meta.music_year ? `<span class="meta-item"><i class="fa-regular fa-calendar"></i> ${escapeHtml(meta.music_year)}</span>` : '',
     meta.music_genres ? `<span class="meta-item"><i class="fa-solid fa-tag"></i> ${escapeHtml(meta.music_genres)}</span>` : '',
   ].join('') : '';
   const musicShuffleBtnHtml = isMusicContext ? `
-          <button class="ridi-link-btn" data-role="detail-music-shuffle" data-audiobook-id="${meta.id || ''}" style="margin: 0; background: #0f766e; border-color: #14b8a6; display: inline-flex; align-items: center; gap: 0.3rem;"><i class="fa-solid fa-shuffle"></i> 셔플 재생</button>
+          <button class="ridi-link-btn" data-role="detail-music-shuffle" data-audiobook-id="${meta.id || ''}" style="margin: 0; background: #0f766e; border-color: #14b8a6; display: inline-flex; align-items: center; gap: 0.3rem;"><i class="fa-solid fa-shuffle"></i> ${escapeHtml(uiText('detail.shuffle_play', '셔플 재생'))}</button>
   ` : '';
   if (isMusicContext && continueTarget) {
     // 음악은 이어듣기가 없다: 항상 1번 곡부터 [재생]
@@ -506,16 +532,16 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
       <button class="ridi-link-btn" style="margin: 0; background: #10b981; border-color: #34d399; font-weight: bold; color: var(--app-text-primary); display: inline-flex; align-items: center; gap: 0.3rem;"
               data-role="detail-continue" data-continue-action="audio" data-audiobook-id="${meta.id || ''}"
               data-track-id="${books[0] ? books[0].id : ''}" data-start-time="0">
-        <i class="fa-solid fa-play"></i> 재생
+        <i class="fa-solid fa-play"></i> ${escapeHtml(uiText('detail.play', '재생'))}
       </button>
     `;
   }
 
   return `
     <!-- 상단 헤더: 커버(작게) + 메타정보 -->
-    <div class="detail-header-panel">
+    <div class="detail-header-panel" data-admin-controls="${showAdminControls ? 'on' : 'off'}">
       <div class="detail-cover-container${isMusicContext ? ' is-square' : ''}" data-role="detail-cover-dropzone" style="position: relative;">
-           <img class="detail-cover-sm" id="detail-cover-img-preview" src="${coverSrc}" alt="Cover" data-title="${(visibleTitle || '').replace(/"/g, '&quot;')}" data-format="${headerFormat}"
+           <img class="detail-cover-sm" id="detail-cover-img-preview" src="${escapeHtml(coverSrc)}" alt="Cover" data-title="${escapeHtml(visibleTitle || '')}" data-format="${escapeHtml(headerFormat)}"
               onerror="window.handleCoverError(this)">
         ${detailLockedBadgeHtml}
         ${coverUploadOverlayHtml}
@@ -556,7 +582,7 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
           ${shouldShowSummaryToggle ? `
           <button class="book-summary-toggle" type="button"
             aria-expanded="false"
-            data-role="detail-summary-toggle" data-more-label="${summaryToggleLabelMore.replace(/"/g, '&quot;')}" data-less-label="${summaryToggleLabelLess.replace(/"/g, '&quot;')}">${summaryToggleLabelMore}</button>
+            data-role="detail-summary-toggle" data-more-label="${escapeHtml(summaryToggleLabelMore)}" data-less-label="${escapeHtml(summaryToggleLabelLess)}">${summaryToggleLabelMore}</button>
           ` : ''}
         </div>
         ${linkHtml}
@@ -565,11 +591,11 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
         <div style="display: flex; gap: 0.5rem; margin-top: 1rem; flex-wrap: wrap; align-items: center;">
           ${continueBtnHtml}
           ${musicShuffleBtnHtml}
-          ${(isVideoContext || isMusicContext) ? '' : `<button id="btn-manual-meta-search" class="ridi-link-btn" style="display:none; margin: 0; background: color-mix(in srgb, var(--app-accent) 70%, black); border-color: var(--app-accent);"><i class="fa-solid fa-wand-magic-sparkles"></i> ${i18n.t('detail.btn_recommend_match')}</button>`}
+          ${(isVideoContext || isMusicContext) ? '' : `<button id="btn-manual-meta-search" class="ridi-link-btn" style="display:none; margin: 0; background: var(--app-accent-deep, color-mix(in srgb, var(--app-accent) 70%, black)); color: var(--app-accent-contrast, #fff); border-color: var(--app-accent);"><i class="fa-solid fa-wand-magic-sparkles"></i> ${i18n.t('detail.btn_recommend_match')}</button>`}
           ${pluginMetaSearchBtnHtml}
           ${rescanSeriesBtnHtml}
           ${markSeriesCompletedBtnHtml}
-          ${(isVideoContext || isMusicContext) ? '' : `<button type="button" class="ridi-link-btn" data-role="detail-mark-series-unread" data-series-name="${escapeHtml(safeSeriesName)}" data-library-id="${actualLibraryId}"><i class="fa-solid fa-rotate-left"></i> ${isAudiobookContext ? '청취 기록 초기화' : '모두 미독처리'}</button>`}
+          ${(isVideoContext || isMusicContext) ? '' : `<button type="button" class="ridi-link-btn" data-role="detail-mark-series-unread" data-series-name="${escapeHtml(safeSeriesName)}" data-library-id="${actualLibraryId}"><i class="fa-solid fa-rotate-left"></i> ${escapeHtml(isAudiobookContext ? uiText('detail.reset_listening', '청취 기록 초기화') : uiText('detail.btn_mark_series_unread', '모두 미독처리'))}</button>`}
         </div>
       </div>
 
@@ -625,14 +651,14 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
           </div>
         </div>
         <div class="edit-meta-buttons-row">
-          <button class="ridi-link-btn" data-role="detail-save-meta" data-series-name="${safeSeriesName.replace(/"/g, '&quot;')}" data-library-id="${actualLibraryId}" style="background: #22c55e; border-color: #4ade80;">${i18n.t('detail.btn_save')}</button>
+          <button class="ridi-link-btn" data-role="detail-save-meta" data-series-name="${escapeHtml(safeSeriesName)}" data-library-id="${actualLibraryId}" style="background: #22c55e; border-color: #4ade80;">${i18n.t('detail.btn_save')}</button>
           <button class="ridi-link-btn" data-role="detail-cancel-meta" style="background: #64748b; border-color: #94a3b8;">${i18n.t('detail.btn_cancel')}</button>
         </div>
       </div>
       
       <!-- 유사 메타데이터 추천 영역 (음악 카테고리는 도서 메타 추천 대상이 아님) -->
       ${isMusicContext ? '' : `<div id="meta-recommend-section" style="display:none; margin-top: 1rem; padding: 1rem; background: rgba(var(--app-panel-rgb), 0.5); border: 1px dashed rgba(168, 85, 247, 0.4); border-radius: 8px; width: 100%;">
-        <h5 style="margin: 0 0 0.8rem 0; color: var(--app-accent-hover); font-size: 0.85rem;"><i class="fa-solid fa-wand-magic-sparkles"></i> ${i18n.t('detail.title_recommend')}</h5>
+        <h5 style="margin: 0 0 0.8rem 0; color: var(--app-accent-text); font-size: 0.85rem;"><i class="fa-solid fa-wand-magic-sparkles"></i> ${i18n.t('detail.title_recommend')}</h5>
         <div id="recommend-candidates-list" style="display: flex; flex-direction: column; gap: 0.6rem;">
           <div style="font-size:0.75rem; color: var(--app-text-muted);"><i class="fa-solid fa-circle-notch fa-spin"></i> ${i18n.t('detail.loading_recommend')}</div>
         </div>

@@ -106,4 +106,11 @@ export function initViewerChrome() {
     setViewerChromeVisible(true, { autoHide: false });
   });
   document.addEventListener('viewer-request-chrome-hide', hideViewerChrome);
+  // 도구 모음을 숨긴 뒤 Tab으로 그 안의 버튼에 오면 도구 모음을 다시 보여 준다.
+  // 숨은 채로 두면 보이지 않는 버튼에 초점이 머문다.
+  modal.addEventListener('focusin', (event) => {
+    if (modal.classList.contains('viewer-chrome-hidden') && event.target?.closest?.('.ridi-viewer-toolbar')) {
+      setViewerChromeVisible(true, { autoHide: false });
+    }
+  });
 }

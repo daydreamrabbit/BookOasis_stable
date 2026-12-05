@@ -2,12 +2,16 @@
 // scan_activity_status.js의 팝오버 패턴을 그대로 재사용한다.
 import { initKosyncSettings } from './kosync_settings.js';
 
-function setAccountMenuOpen(open) {
+// restoreFocus: 메뉴 안에 키보드 초점이 있을 때 닫히면(Esc) 메뉴를 연 단추로 돌려준다.
+// 그냥 숨기면 초점이 문서(body)로 빠져 다음 Tab이 엉뚱한 곳에서 시작한다. 초점이 밖에 있으면 옮기지 않는다.
+function setAccountMenuOpen(open, { restoreFocus = false } = {}) {
   const button = document.getElementById('btn-account-menu');
   const popover = document.getElementById('account-menu-popover');
   if (!button || !popover) return;
+  const focusInside = !open && !popover.hidden && popover.contains(document.activeElement);
   popover.hidden = !open;
   button.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (restoreFocus && focusInside) button.focus();
 }
 
 function initAccountMenuPopover() {
@@ -37,7 +41,7 @@ function initAccountMenuPopover() {
   });
   document.addEventListener('click', () => setAccountMenuOpen(false));
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') setAccountMenuOpen(false);
+    if (event.key === 'Escape') setAccountMenuOpen(false, { restoreFocus: true });
   });
 }
 

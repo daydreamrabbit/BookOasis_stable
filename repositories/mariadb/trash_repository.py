@@ -43,5 +43,5 @@ class TrashRepository:
         return check_cover_reference_count(db_type, cover_image, _PLACEHOLDER)
 
     @staticmethod
-    def hard_delete_books_transaction(db_type, book_ids, target_covers):
+    def hard_delete_books_transaction(db_type, book_ids, target_covers=None):
         return hard_delete_books_transaction(db_type, book_ids, target_covers, _PLACEHOLDER)

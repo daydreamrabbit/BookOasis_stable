@@ -13,6 +13,13 @@ def canonical_path(path: str) -> str:
     return normalized
 
 
+def legacy_windows_path(path):
+    """Return the old native spelling for a local drive or UNC path on Windows."""
+    if os.name != 'nt' or not os.path.splitdrive(path)[0] or not os.path.isabs(path):
+        return None
+    return os.path.normpath(path)
+
+
 def join_canonical(root: str, *parts: str) -> str:
     return canonical_path(os.path.join(root, *parts))
 

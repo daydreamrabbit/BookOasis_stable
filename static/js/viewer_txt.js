@@ -3,8 +3,6 @@ import { createTxtPaginationEngine } from './viewer/txt_pagination_engine.js';
 import { state } from './state.js';
 import { getEpubImageLayout, rememberEpubImageSize, resolveEpubImageSpread, getEpubImages, getEpubImageSheets, epubImageSheetSignature } from './viewer/epub_image_layout.js';
 import { viewerStorage } from './viewer/storage.js';
-import { txtDiagSnapshot } from './viewer/diag_snapshot.js';
-import { isDiagKnownOff, refreshDiagState, remoteLog } from './remote_log.js';
 
 // Route all storage access through a wrapper for safer future refactors.
 const localStorage = viewerStorage;
@@ -24,7 +22,6 @@ let txtPendingRestoreTimer = null;
 let txtRestoreToastAt = 0;
 let txtRenderGeneration = 0;
 let txtSessionGeneration = 0;
-let txtDiagOpenId = '';
 let epubImagePairAnchor = null;
 const epubChapterFetchInFlight = new Map();
 const epubChapterRetryState = new Map();
@@ -85,15 +82,16 @@ export const txtRuntimeState = {
 };
 
 import { showViewerLoading, hideViewerLoading, showViewerError, showToast, showViewerBoundaryNotice } from './view_manager.js';
-import { saveProgress as queueProgress } from './viewer_progress.js?rev=20260927-tts-session-v8';
+import { saveProgress as queueProgress } from './viewer_progress.js';
 import { captureTextResume, restoreTextResume, readTextResume } from './viewer/text_resume.js';
 import { initPageStep, initReadingDirection, getComicReadingDirection, getSpreadShiftOffset, setSpreadShiftOffset } from './viewer/reader_settings.js';
-import { getTxtPageAdvanceWidth, getTxtViewportPageInfo, getTxtPhysicalPageInfo, getTxtScrollForPhysicalPage, getTxtPageScrollLeft, setTxtPageScrollLeft, snapTxtPageScrollLeft, isTxtScrollLeftAtMaxPage, getTxtPageMaxScroll, applyTxtTwoPageTrailingSpacer, applyTxtImageMaxHeight } from './viewer/txt_page_utils.js?rev=20260922-reader-session-v45';
+import { getTxtPageAdvanceWidth, getTxtViewportPageInfo, getTxtPhysicalPageInfo, getTxtScrollForPhysicalPage, getTxtPageScrollLeft, setTxtPageScrollLeft, snapTxtPageScrollLeft, isTxtScrollLeftAtMaxPage, getTxtPageMaxScroll, applyTxtTwoPageTrailingSpacer, applyTxtImageMaxHeight } from './viewer/txt_page_utils.js';
 import { chunkText, formatTxtToHtml, stripHtml } from './viewer/txt_text_utils.js';
+import { vt, pageLabel, emptyContentHtml, escapeHtml } from './viewer/viewer_i18n.js';
 import { renderTxtChunkView, applyTxtParagraphStyles, isEpubImageOnlyHtml } from './viewer/txt_render.js';
 import { getTxtAnchorInfoByMode, restoreTxtAnchorInfoByMode, captureTxtPageAnchor, locateTxtPageAnchor } from './viewer/txt_anchor_utils.js';
-import { findAnchorOffset, chunkStarts } from './viewer/text_position_utils.js?rev=20260927-tts-session-v8';
-import { setReadPositionProvider, reportReadNow, fetchSyncState, listenTargetForTxt, listenTargetForEpub, readTargetForTxt, readTargetForEpub } from './viewer/tts_sync.js?rev=20260927-tts-session-v8';
+import { findAnchorOffset, chunkStarts } from './viewer/text_position_utils.js';
+import { setReadPositionProvider, reportReadNow, fetchSyncState, listenTargetForTxt, listenTargetForEpub, readTargetForTxt, readTargetForEpub } from './viewer/tts_sync.js';
 import { applyTxtSettingsCore, applyFontFamilyToElement as applyTxtFontFamily } from './viewer/txt_settings_apply.js';
 import {
   prevTxtPageAction,
@@ -102,12 +100,12 @@ import {
   txtJumpToLastPageAction,
   txtSliderInputAction,
   txtSliderChangeAction,
-} from './viewer/txt_navigation.js?rev=20260927-tts-session-v8';
-import { renderEpubTocPanel, jumpToTxtTocChapter, highlightEpubTocChapter, updateEpubTocPageNumbers } from './viewer/txt_toc.js?rev=20261125-reading-note-delete-v1';
+} from './viewer/txt_navigation.js';
+import { renderEpubTocPanel, jumpToTxtTocChapter, highlightEpubTocChapter, updateEpubTocPageNumbers } from './viewer/txt_toc.js';
 import { loadAnnotationsForBook, getAnnotations, clearAnnotationState } from './viewer/annotation_state.js';
 import { applyAnnotationsToAllRenderedChunks } from './viewer/annotation_render.js';
 import { decodeAnchor } from './viewer/annotation_anchor.js';
-import { initAnnotationSelectionUI } from './viewer/annotation_ui.js?rev=20260922-reader-session-v45';
+import { initAnnotationSelectionUI } from './viewer/annotation_ui.js';
 
 import {
   clearEpubChapterRetryState,
@@ -382,9 +380,9 @@ export function resolveStoredTextLocation(item = {}) {
       const mark = document.querySelector(`mark.annotation-highlight[data-annotation-id="${CSS.escape(String(item.id))}"]`);
       if (mark) page = continuousTxtElementPage(mark);
     }
-    return { chapterIdx, percent, page, globalPage: legacyGlobalPage ?? page, label: `${legacyGlobalPage ?? page}페이지` };
+    return { chapterIdx, percent, page, globalPage: legacyGlobalPage ?? page, label: pageLabel(legacyGlobalPage ?? page) };
   }
-  return { chapterIdx, percent, page: chapterIdx + 1, label: `${chapterIdx + 1}페이지` };
+  return { chapterIdx, percent, page: chapterIdx + 1, label: pageLabel(chapterIdx + 1) };
 }
 
 function reconcileRenderedEpubPageCount(wrapper, renderedSpan = 1) {
@@ -1019,11 +1017,9 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
   contentArea.dataset.viewerBookId = String(bookId);
   contentArea.dataset.viewerSession = String(sessionId);
   txtContentLoading = state.currentViewerFormat === 'txt';
-  if (txtContentLoading) contentArea.textContent = '현재 로딩중입니다.';
+  if (txtContentLoading) contentArea.textContent = vt('viewer.chrome.loading_text', '현재 로딩중입니다.');
   pane.style.display = 'block';
   epubChapterRetryState.clear();
-  txtDiagOpenId = Math.random().toString(36).slice(2, 8);
-  refreshDiagState().then(() => requestAnimationFrame(() => emitTxtDiag('open')));
 
   loadAnnotationsForBook(bookId, state.currentLibraryType).then(() => {
     if (!isCurrentSession()) return;
@@ -1070,7 +1066,7 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
         if (!isCurrentSession()) return;
         const totalChapters = Number(meta?.total_chapters);
         if (!Number.isInteger(totalChapters) || totalChapters <= 0) {
-          throw new Error(meta?.error || 'EPUB 목차에서 챕터를 찾지 못했습니다.');
+          throw new Error(meta?.error || vt('viewer.chrome.epub_no_chapters', 'EPUB 목차에서 챕터를 찾지 못했습니다.'));
         }
         txtChunks = new Array(totalChapters).fill(null);
         
@@ -1120,20 +1116,20 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
         // ─── 2단계: 현재 읽고 있는 챕터만 즉시 청크 스트리밍 렌더링 (0.01초) ───
         fetch(`/api/media/epub/chapter?db_type=${state.currentLibraryType}&book_id=${bookId}&chapter_idx=${startIdx}`)
           .then(cRes => {
-            if (!cRes.ok) throw new Error(`EPUB 챕터 요청 실패 (HTTP ${cRes.status})`);
+            if (!cRes.ok) throw new Error(vt('viewer.chrome.epub_chapter_http', 'EPUB 챕터 요청 실패 (HTTP {status})', { status: cRes.status }));
             return cRes.json();
           })
           .then(async cData => {
             if (!isCurrentSession()) return;
             if (!cData || typeof cData.content !== 'string') {
-              throw new Error(cData?.error || 'EPUB 챕터 내용이 비어 있습니다.');
+              throw new Error(cData?.error || vt('viewer.chrome.epub_chapter_empty', 'EPUB 챕터 내용이 비어 있습니다.'));
             }
             if ((localStorage.getItem('comic_page_step') || '1') === '2') {
               await preloadEpubChapterImages(cData.content);
               if (!isCurrentSession()) return;
             }
             hideViewerLoading();
-            txtChunks[startIdx] = cData.content || '<p>내용이 없습니다.</p>';
+            txtChunks[startIdx] = cData.content || emptyContentHtml();
             
             initReadingDirection();
             initPageStep();
@@ -1314,7 +1310,7 @@ function showTxtRestoreLoadingToast(msg = null) {
   if (now - txtRestoreToastAt < 300) return;
   txtRestoreToastAt = now;
   if (typeof showToast === 'function') {
-    showToast(typeof msg === 'string' ? msg : '로딩중입니다', 'info');
+    showToast(typeof msg === 'string' ? msg : vt('viewer.chrome.loading_toast', '로딩중입니다'), 'info');
   }
 }
 
@@ -1351,11 +1347,11 @@ function renderCurrentChunk(initMode = false, onSettled) {
   // EPUB 메타 응답 전에 보기 방식/글자 설정이 바뀌면 렌더가 먼저 호출될 수 있다.
   // 이때 빈 txtChunks를 실제 빈 책으로 표시하지 말고 로딩 상태를 유지한다.
   if (isEpub && txtChunks.length === 0) {
-    contentArea.innerHTML = '<div class="epub-ch-loading" style="padding:2rem;text-align:center;opacity:.55;">챕터 불러오는 중...</div>';
+    contentArea.innerHTML = `<div class="epub-ch-loading" style="padding:2rem;text-align:center;opacity:.55;">${escapeHtml(vt('viewer.chrome.loading_chapter', '챕터 불러오는 중...'))}</div>`;
     return;
   }
   if (!isEpub && txtContentLoading) {
-    contentArea.textContent = '현재 로딩중입니다.';
+    contentArea.textContent = vt('viewer.chrome.loading_text', '현재 로딩중입니다.');
     return;
   }
 
@@ -1422,7 +1418,7 @@ function renderCurrentChunk(initMode = false, onSettled) {
             return;
           } else {
             if (!isCurrentRender()) return;
-            txtChunks[requestedIdx] = '<p>내용이 없습니다.</p>';
+            txtChunks[requestedIdx] = emptyContentHtml();
           }
           if (!isCurrentRender()) return;
           hideViewerLoading();
@@ -1613,26 +1609,7 @@ function persistTxtProgressSnapshot() {
 
 import { getViewerSettings } from './viewer_settings.js';
 
-function emitTxtDiag(event) {
-  if (isDiagKnownOff()) return;
-  const wrapper = document.getElementById('txt-scroll-wrapper');
-  const contentArea = document.getElementById('txt-content-area');
-  remoteLog('txt-layout', txtDiagSnapshot(event, {
-    win: window,
-    doc: document,
-    wrapper,
-    contentArea,
-    storage: localStorage,
-    fmt: state.currentViewerFormat,
-    chunkIdx: currentChunkIdx,
-    chunkCount: txtChunks.length,
-    open: txtDiagOpenId,
-    settings: getViewerSettings(),
-  }));
-}
-
 export function logActiveViewportText() {
-  emitTxtDiag('turn');
   try {
     const anchor = getTxtAnchorInfo();
     if (anchor && anchor.anchorText) {
@@ -1693,7 +1670,7 @@ function applySyncTarget(target) {
     saveDetailPosition();
     if (!hold.notified) {
       hold.notified = true;
-      showToast(target.kind === 'read' ? '다른 기기의 최신 읽기 위치로 이동했습니다.'
+      showToast(target.kind === 'read' ? vt('viewer.chrome.moved_to_latest', '다른 기기의 최신 읽기 위치로 이동했습니다.')
         : i18n.t('viewer.tts_moved_to_listen'), 'info');
     }
   };
@@ -1722,7 +1699,7 @@ function currentReadPosition() {
     }
     return null;
   }
-  const chapterIdx = Math.max(0, Math.min(txtChunks.length - 1, Number(info.chunkIdx) || currentChunkIdx));
+  const chapterIdx = Math.max(0, Math.min(txtChunks.length - 1, info.chunkIdx ?? currentChunkIdx));
   const chunkText = state.currentViewerFormat === 'epub'
     ? stripHtml(String(txtChunks[chapterIdx] || ''))
     : String(txtChunks[chapterIdx] || '');
@@ -2058,7 +2035,7 @@ export function updateTxtSeekBar() {
     slider.dataset.chapterPercent = String(withinChunk);
     slider.disabled = false;
     if (startLabel) startLabel.textContent = `${percent}%`;
-    if (pageInfo) pageInfo.textContent = `${percent}% · 구간 ${currentChunkIdx + 1}/${txtChunks.length}`;
+    if (pageInfo) pageInfo.textContent = vt('viewer.chrome.scroll_position', '{percent}% · 구간 {current}/{total}', { percent, current: currentChunkIdx + 1, total: txtChunks.length });
     slider.style.setProperty('--seek-progress', `${percent}%`);
     slider.dispatchEvent(new CustomEvent('viewer-position-sync', { bubbles: true }));
     rememberStableTxtPageAnchor();
@@ -2073,8 +2050,9 @@ export function updateTxtSeekBar() {
     slider.disabled = true;
     slider.dataset.seekMode = 'page';
     slider.style.setProperty('--seek-progress', '0%');
-    if (startLabel) startLabel.textContent = '페이지 계산 중…';
-    if (pageInfo) pageInfo.textContent = '페이지 계산 중…';
+    const calculating = vt('viewer.chrome.calculating_pages', '페이지 계산 중…');
+    if (startLabel) startLabel.textContent = calculating;
+    if (pageInfo) pageInfo.textContent = calculating;
     slider.dispatchEvent(new CustomEvent('viewer-position-sync', { bubbles: true }));
     return;
   }
@@ -2121,7 +2099,7 @@ export function updateTxtSeekBar() {
     if (pageInfo) {
       const inner = wrapper ? getTxtViewportPageInfo(wrapper) : { current: 1, total: 1 };
       const chapterLabel = renderedSpan > 1 ? `${currentChunkIdx + 1}-${visibleEndIdx + 1}` : `${currentChunkIdx + 1}`;
-      pageInfo.textContent = `${chapterLabel} / ${txtChunks.length} · 화면 ${inner.current} / ${inner.total}`;
+      pageInfo.textContent = vt('viewer.chrome.screen_position', '{page} · 화면 {current} / {total}', { page: `${chapterLabel} / ${txtChunks.length}`, current: inner.current, total: inner.total });
     }
   }
 

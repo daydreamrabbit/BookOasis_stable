@@ -11,6 +11,11 @@ import yaml
 from services.audiobook_scanner import natural_sort_key
 
 VIDEO_EXTENSIONS = ('.mp4', '.mkv', '.avi', '.webm', '.mov', '.m4v', '.ts', '.wmv', '.flv')
+POSTER_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp')
+POSTER_FILENAMES = tuple(
+    stem + extension for extension in POSTER_EXTENSIONS for stem in ('poster', 'cover', 'folder')
+)
+COURSE_SIDECARS = ('show.yaml', 'metadata.json')
 
 # 자막 사이드카 탐색 확장자 (같은 파일명, 확장자만 다른 파일을 우선순위 순으로 찾음)
 SUBTITLE_EXTENSIONS = ('.smi', '.srt', '.vtt')
@@ -60,14 +65,7 @@ def _find_sidecar_subtitle(file_path):
 EPISODE_CODE_RE = re.compile(r'S(\d+)E(\d+)', re.IGNORECASE)
 
 # 파일명 앞의 "S01E02." 접두어를 제거하기 위한 정규식 (show.yaml 매칭 실패 시 title fallback용)
-EPISODE_PREFIX_RE = re.compile(r'^\s*S\d+E\d+\s*(?:[.\-–_:]\s*)?', re.IGNORECASE)
-
-FOLDER_POSTER_NAMES = (
-    'poster.jpg', 'cover.jpg', 'folder.jpg', 'poster.png', 'cover.png', 'folder.png',
-    'poster.jpeg', 'cover.jpeg', 'folder.jpeg', 'poster.webp', 'cover.webp', 'folder.webp',
-    'poster.gif', 'cover.gif', 'folder.gif', 'poster.bmp', 'cover.bmp', 'folder.bmp',
-)
-FOLDER_IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp')
+EPISODE_PREFIX_RE = re.compile(r'^\s*S\d+E\d+(?=[.\-–_:\s]|$)\s*[.\-–_:]?\s*', re.IGNORECASE)
 
 # 브라우저가 별도 트랜스코딩 없이 <video> 태그로 직접 재생 가능한 컨테이너/코덱 조합.
 # mkv는 Chrome/Edge 계열에서 h264+aac 조합이면 대체로 잘 재생되지만, Safari는 MKV
@@ -159,89 +157,75 @@ def _probe_video_info(file_path):
         return 0.0, 0, 0, '', '', ''
 
 
-def _first_str(value):
-    """YAML 값이 문자열 목록이어도 첫 유효 값을 반환한다."""
-    if isinstance(value, list):
-        value = next((item for item in value if isinstance(item, str) and item.strip()), '')
-    return value.strip() if isinstance(value, str) else ''
+def _sidecar_texts(value):
+    candidates = value if isinstance(value, list) else (value,)
+    return [item.strip() for item in candidates if isinstance(item, str) and item.strip()]
 
 
-def _pick_folder_poster_name(file_names):
-    by_lower = {name.lower(): name for name in file_names}
-    for candidate in FOLDER_POSTER_NAMES:
-        if candidate in by_lower:
-            return by_lower[candidate]
-    for name in sorted(file_names, key=natural_sort_key):
-        if name.lower().endswith(FOLDER_IMAGE_EXTENSIONS):
+def _course_file(folder_path, name):
+    root = os.path.realpath(folder_path)
+    try:
+        candidate = os.path.realpath(os.path.join(root, name.replace('\\', os.sep)))
+        if os.path.normcase(os.path.commonpath((root, candidate))) != os.path.normcase(root):
+            return ''
+    except (OSError, ValueError):
+        return ''
+    return candidate if os.path.isfile(candidate) else ''
+
+
+def _poster_source(folder_path, value):
+    for name in _sidecar_texts(value):
+        if name.startswith(('http://', 'https://')):
             return name
+        if name.lower().endswith(POSTER_EXTENSIONS):
+            resolved = _course_file(folder_path, name)
+            if resolved:
+                return resolved
     return ''
 
 
-def _load_course_metadata_json(folder_path, file_names):
-    """metadata.json의 cover_url 및 clips 번호별 제목을 읽는다."""
-    metadata_name = next((name for name in file_names if name.lower() == 'metadata.json'), None)
-    if not metadata_name:
+def _load_course_json(folder_path, file_names):
+    name = next((item for item in file_names if item.casefold() == 'metadata.json'), '')
+    path = _course_file(folder_path, name) if name else ''
+    if not path:
         return '', {}
+
     from services.audiobook_scanner import load_json_any_encoding
     try:
-        data, _ = load_json_any_encoding(os.path.join(folder_path, metadata_name))
-    except Exception as err:
-        print(f"[VideoScanner Warning] metadata.json read error in {folder_path}: {err}")
+        if os.path.getsize(path) > 20 * 1024 * 1024:
+            return '', {}
+        data, _ = load_json_any_encoding(path)
+    except (OSError, ValueError) as error:
+        print(f"[VideoScanner] metadata.json could not be read ({type(error).__name__})")
         return '', {}
     if not isinstance(data, dict):
         return '', {}
 
-    cover_url = _first_str(data.get('cover_url'))
-    if not cover_url.startswith(('http://', 'https://')):
-        cover_url = ''
-    clip_titles = {}
+    cover = next((value for value in _sidecar_texts(data.get('cover_url'))
+                  if value.startswith(('http://', 'https://'))), '')
+    titles = {}
     clips = data.get('clips')
-    if isinstance(clips, list):
-        for clip in clips:
-            if not isinstance(clip, dict):
-                continue
-            try:
-                number = int(clip.get('num'))
-            except (TypeError, ValueError):
-                continue
-            title = html.unescape(_first_str(clip.get('title')))
-            if title:
-                clip_titles[number] = title
-    return cover_url, clip_titles
-
-
-def _resolve_course_poster(folder_path, file_names, course_meta, metadata_cover_url):
-    """표지 우선순위: 폴더 이미지, show.yaml, metadata.json URL."""
-    poster_name = _pick_folder_poster_name(file_names)
-    if poster_name:
-        return os.path.normpath(os.path.join(folder_path, poster_name))
-
-    for key in ('art', 'posters'):
-        value = _first_str((course_meta or {}).get(key))
-        if not value:
+    if not isinstance(clips, list):
+        return cover, titles
+    for clip in clips:
+        if not isinstance(clip, dict):
             continue
-        if value.startswith(('http://', 'https://')):
-            return value
-        relative = value.replace('\\', '/').lstrip('/')
-        if relative and '..' not in relative.split('/') and os.path.isfile(os.path.join(folder_path, relative)):
-            return os.path.normpath(os.path.join(folder_path, relative))
-    return metadata_cover_url or ''
+        number = str(clip.get('num', '')).strip()
+        title = _sidecar_texts(clip.get('title'))
+        if number.isascii() and number.isdigit() and len(number) <= 9 and title:
+            titles.setdefault(int(number), html.unescape(title[0]))
+    return cover, titles
 
 
-def _episode_code_and_title(fname, index, episode_by_index, clip_titles):
-    match = EPISODE_CODE_RE.search(fname)
-    if match:
-        episode_num = int(match.group(2))
-        episode_code = f"S{int(match.group(1)):02d}E{episode_num:02d}"
-    else:
-        episode_num = index
-        episode_code = ''
-    episode_meta = episode_by_index.get(episode_num, {})
-    title = episode_meta.get('title', '') or clip_titles.get(episode_num, '')
-    if not title:
-        stripped = EPISODE_PREFIX_RE.sub('', fname)
-        title = os.path.splitext(stripped)[0].strip() or fname
-    return episode_code, title, episode_meta.get('originally_available_at', '')
+def _course_posters(folder_path, file_names, meta, json_cover):
+    names = {name.casefold(): name for name in file_names}
+    named = _poster_source(folder_path, [names[key] for key in POSTER_FILENAMES if key in names])
+    art = _poster_source(folder_path, meta.get('art'))
+    declared = _poster_source(folder_path, meta.get('posters'))
+    if named or art or declared:
+        return named or art or declared, art
+    other = _poster_source(folder_path, sorted(file_names, key=natural_sort_key))
+    return other or json_cover, art
 
 
 def _load_show_yaml(folder_path):
@@ -252,8 +236,8 @@ def _load_show_yaml(folder_path):
 
     멀티 시즌은 1단계에서 미지원 — seasons[0]만 사용합니다.
     """
-    yaml_path = os.path.join(folder_path, 'show.yaml')
-    if not os.path.exists(yaml_path):
+    yaml_path = _course_file(folder_path, 'show.yaml')
+    if not yaml_path:
         return None, {}
 
     try:
@@ -270,13 +254,12 @@ def _load_show_yaml(folder_path):
     # 경우가 많은데, 그런 도구 상당수가 HTML 엔티티(&lt; &amp; &#x27; 등)를 디코딩하지 않고
     # 원문 그대로 저장한다. html.unescape()는 엔티티가 없는 일반 텍스트에는 영향이 없으므로,
     # 안전하게 방어적으로 적용해 "&lt;강좌명&gt;" 같은 원문 노출을 막는다.
-    genres = data.get('genres', [])
     course_meta = {
-        'title': html.unescape(str(data.get('title', '')).strip()),
-        'genres': ", ".join(genres) if isinstance(genres, list) else str(genres or ''),
+        'title': html.unescape(str(data.get('title') or '').strip()),
+        'genres': ", ".join(_sidecar_texts(data.get('genres'))),
         'summary': html.unescape(str(data.get('summary', '')).strip()),
-        'art': _first_str(data.get('art')),
-        'posters': _first_str(data.get('posters')),
+        'art': _sidecar_texts(data.get('art')),
+        'posters': _sidecar_texts(data.get('posters')),
         'code': str(data.get('code', '')).strip(),
     }
 
@@ -294,12 +277,12 @@ def _load_show_yaml(folder_path):
                 except (TypeError, ValueError):
                     continue
                 episode_by_index[idx] = {
-                    'title': html.unescape(str(ep.get('title', '')).strip()),
-                    'originally_available_at': str(ep.get('originally_available_at', '')).strip(),
+                    'title': html.unescape(str(ep.get('title') or '').strip()),
+                    'originally_available_at': str(ep.get('originally_available_at') or '').strip(),
                 }
         # 시즌 자체의 art가 있으면 최상위 art보다 우선
         if not course_meta['art']:
-            course_meta['art'] = _first_str(season0.get('art'))
+            course_meta['art'] = _sidecar_texts(season0.get('art'))
 
     return course_meta, episode_by_index
 
@@ -312,10 +295,14 @@ def parse_video_folder(folder_path, existing_episode_cache=None):
     if not os.path.exists(folder_path) or not os.path.isdir(folder_path):
         return None
 
-    folder_name = os.path.basename(os.path.normpath(folder_path))
+    folder_path = os.path.normpath(folder_path)
+    folder_name = os.path.basename(folder_path)
     video_files = []
+    top_files = []
 
     for root, _, files in os.walk(folder_path):
+        if root == folder_path:
+            top_files = files
         for file in files:
             if file.lower().endswith(VIDEO_EXTENSIONS):
                 full_path = os.path.normpath(os.path.join(root, file))
@@ -327,20 +314,16 @@ def parse_video_folder(folder_path, existing_episode_cache=None):
     video_files.sort(key=lambda p: natural_sort_key(os.path.basename(p)))
 
     course_meta, episode_by_index = _load_show_yaml(folder_path)
-    try:
-        top_level_files = [name for name in os.listdir(folder_path)
-                           if os.path.isfile(os.path.join(folder_path, name))]
-    except OSError:
-        top_level_files = []
-    metadata_cover_url, clip_titles = _load_course_metadata_json(folder_path, top_level_files)
+    json_cover, clip_titles = _load_course_json(folder_path, top_files)
+    poster, backdrop = _course_posters(folder_path, top_files, course_meta or {}, json_cover)
 
     meta = {
         'title': (course_meta or {}).get('title') or folder_name,
         'sort_title': '',
         'web_id': (course_meta or {}).get('code', ''),
         'genres': (course_meta or {}).get('genres', ''),
-        'poster': _resolve_course_poster(folder_path, top_level_files, course_meta, metadata_cover_url),
-        'backdrop': (course_meta or {}).get('art', ''),
+        'poster': poster,
+        'backdrop': backdrop,
         'premiered': '',
         'description': (course_meta or {}).get('summary', ''),
         'folder_name': folder_name,
@@ -365,8 +348,21 @@ def parse_video_folder(folder_path, existing_episode_cache=None):
             file_size = 0
             file_mtime = 0.0
 
-        episode_code, title, premiered = _episode_code_and_title(
-            fname, idx, episode_by_index, clip_titles)
+        m = EPISODE_CODE_RE.search(fname)
+        if m:
+            season_num = int(m.group(1))
+            ep_num = int(m.group(2))
+            episode_code = f"S{season_num:02d}E{ep_num:02d}"
+        else:
+            ep_num = idx
+            episode_code = ''
+
+        ep_meta = episode_by_index.get(ep_num, {})
+        title = ep_meta.get('title') or clip_titles.get(ep_num)
+        if not title:
+            stem = os.path.splitext(fname)[0]
+            title = EPISODE_PREFIX_RE.sub('', stem).strip() or stem or fname
+        premiered = ep_meta.get('originally_available_at', '')
 
         # duration/width/height는 여기서 ffprobe로 동기 추출하지 않는다 (원격 드라이브에서 파일당
         # 수 초씩 걸려 스캔 전체가 매우 느려짐 - Plex/Jellyfin처럼 "발견"과 "분석"을 분리).
@@ -531,7 +527,9 @@ def scan_video_library(library_path, library_id=None, force=False, cancel_event=
         has_video_files = any(f.lower().endswith(VIDEO_EXTENSIONS) for f in files)
 
         if has_video_files:
-            if (skip_existing and os.path.normpath(root) in existing_folder_paths
+            has_sidecar = any(name.casefold() in COURSE_SIDECARS or
+                              name.casefold().endswith(POSTER_EXTENSIONS) for name in files)
+            if (skip_existing and not has_sidecar and os.path.normpath(root) in existing_folder_paths
                     and set(_audio_signature(root, VIDEO_EXTENSIONS)) == episode_signatures.get(os.path.normpath(root), set())):
                 skipped += 1
                 dirs.clear()

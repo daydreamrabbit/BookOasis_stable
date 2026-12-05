@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
+import json
 import os
 import subprocess
 import sys
+import tempfile
+import time
 from repositories.book_scan_repository import BookScanRepository
 from utils.redis_helper import redis_delete_pattern
+from utils.i18n import _t
 from tools.scanner import (
     merge_local_metadata,
     extract_cover_from_b64,
@@ -23,6 +27,18 @@ _COMICINFO_SINGLE_BOOK_FIELDS = (
     'books_lv', 'link', 'document_series_name', 'document_volume_index',
     'document_number', 'document_volume_count',
 )
+
+
+class BookScanRequestError(Exception):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def _reject_book_scan(code, detail, raise_on_error):
+    if raise_on_error:
+        raise BookScanRequestError(code)
+    return False, detail, None
 
 
 def _merge_comicinfo_metadata(target, comicinfo):
@@ -50,28 +66,66 @@ def _document_scan_timeout(book_count):
     )
 
 
-def _cover_snapshot(covers_dir, cover_image):
-    """(표지 상대경로, 수정 시각) - 표지 파일이 없거나 비어 있으면 (경로, None)."""
-    if not cover_image or cover_image == 'NO_COVER':
-        return (cover_image, None)
-    cover_path = os.path.join(covers_dir, cover_image)
+def _has_cover_file(covers_dir, cover):
+    if not cover or cover == 'NO_COVER':
+        return False
+    path = os.path.join(covers_dir, cover)
     try:
-        if os.path.isfile(cover_path) and os.path.getsize(cover_path) > 0:
-            return (cover_image, os.path.getmtime(cover_path))
+        return os.path.isfile(path) and os.path.getsize(path) > 0
     except OSError:
-        pass
-    return (cover_image, None)
+        return False
+
+
+from services.scan_cancellation import DocumentScanPaused
+from services.scan_delivery import child_environment, selected_scan
+
+
+def _run_document_scan(command, base_dir, timeout, check_shutdown):
+    options = {
+        'cwd': base_dir,
+        'stdout': subprocess.DEVNULL,
+        'stderr': subprocess.DEVNULL,
+        **child_environment(),
+    }
+    if check_shutdown is None:
+        return subprocess.run(command, timeout=timeout, check=False, **options).returncode, False
+
+    if check_shutdown():
+        return None, True
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(command, **options) as process:
+        while True:
+            if check_shutdown():
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    return process.wait(timeout=3), True
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    return process.wait(), True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                process.kill()
+                process.wait()
+                raise subprocess.TimeoutExpired(command, timeout)
+            try:
+                code = process.wait(timeout=min(0.25, remaining))
+                return code, code == 10 or check_shutdown()
+            except subprocess.TimeoutExpired:
+                continue
 
 
 class BookScanService:
     @staticmethod
-    def scan_document_books(db_type, book_ids, task_id=None):
+    def scan_document_books(db_type, book_ids, task_id=None, *, check_shutdown=None):
         """선택한 PDF 표지를 격리된 프로세스 한 번으로 추출하고 끝날 때까지 기다린다.
 
         PDF 파서는 OOM/세그폴트 위험 때문에 API/큐 워커 안에서 직접 돌리지 않는다. 예전에는 권마다
         detached 프로세스를 띄우고 곧바로 성공을 보고해서, 시리즈 스캔 시 PDF 수만큼 프로세스가 동시에
         뜨고 결과는 확인되지 않았다. 여기서는 lazy_scanner 한 개가 모든 권을 순차 처리하고, 종료 후
-        권마다 표지가 실제로 새로 추출됐는지(파일이 새로 생겼거나 갱신됨) 확인해서 결과를 돌려준다.
+        권마다 작업자가 확인한 표지 경로가 현재 DB와 실제 파일에 일치하는지 확인한다.
         반환: (전부 성공 여부, 메시지, {book_id: 표지 경로 또는 None})
         """
         ids = []
@@ -90,15 +144,6 @@ class BookScanService:
         from services.cover_storage_service import get_covers_dir
         covers_dir = get_covers_dir()
 
-        before = {}
-        for book_id in ids:
-            try:
-                book = BookScanRepository.get_book_basic_info_raw(db_type, book_id)
-                before[book_id] = _cover_snapshot(covers_dir, book.get('cover_image') if book else None)
-            except Exception as lookup_error:
-                print(f"[BookScanService WARNING] 문서 표지 사전 조회 실패 (book_id={book_id}): {lookup_error}")
-                before[book_id] = (None, None)
-
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         script_path = os.path.join(base_dir, 'tools', 'lazy_scanner.py')
         command = [
@@ -113,16 +158,18 @@ class BookScanService:
         print(f"[BookScanService] 문서 표지 격리 스캔 시작: IDs={ids}, DB={db_type}")
         returncode = None
         timed_out = False
+        paused = False
+        reported = {}
         try:
-            result = subprocess.run(
-                command,
-                cwd=base_dir,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=_document_scan_timeout(len(ids)),
-            )
-            returncode = result.returncode
+            with tempfile.TemporaryDirectory(prefix='bookoasis-document-covers-') as temp_dir:
+                result_path = os.path.join(temp_dir, 'covers.json')
+                returncode, paused = _run_document_scan(
+                    [*command, '--document-cover-results', result_path], base_dir,
+                    _document_scan_timeout(len(ids)), check_shutdown,
+                )
+                if (returncode == 0 or paused) and os.path.isfile(result_path):
+                    with open(result_path, encoding='utf-8') as result_file:
+                        reported = json.load(result_file)
         except subprocess.TimeoutExpired:
             timed_out = True
             print(f"[BookScanService ERROR] 문서 표지 격리 스캔이 제한 시간을 넘겨 종료했습니다: IDs={ids}")
@@ -135,18 +182,14 @@ class BookScanService:
         for book_id in ids:
             try:
                 book = BookScanRepository.get_book_basic_info_raw(db_type, book_id)
-                after = _cover_snapshot(covers_dir, book.get('cover_image') if book else None)
-                before_cover, before_mtime = before.get(book_id, (None, None))
-                # 격리 스캐너가 성공적으로 끝났고 유효한 표지가 있으면 성공으로 본다.
-                # 표지 파일이 이미 존재하고 내용이 동일한 경우에도 즉시 스캔 결과는
-                # 정상적으로 처리된 것이므로 mtime 변경 여부를 성공 조건으로 삼지 않는다.
-                scan_succeeded = returncode == 0 and not timed_out and after[1] is not None
-                if scan_succeeded:
-                    outcomes[book_id] = after[0]
+                cover = reported.get(str(book_id))
+                if (cover and book and book.get('cover_image') == cover
+                        and _has_cover_file(covers_dir, cover)):
+                    outcomes[book_id] = cover
                     # 격리 스캐너가 books를 갱신하지만, 시리즈 대표 표지는 동기 스캔 경로처럼 함께 맞춘다.
                     try:
                         BookScanRepository.update_book_scanned_metadata(
-                            db_type, book_id, book.get('series_name') or '', after[0],
+                            db_type, book_id, book.get('series_name') or '', cover,
                             {'author': '', 'publisher': '', 'link': '', 'score': 0,
                              'summary': '', 'release_date': ''},
                         )
@@ -164,6 +207,8 @@ class BookScanService:
         except Exception as cache_error:
             print(f"[BookScanService WARNING] 레디스 캐시 소거 실패: {cache_error}")
 
+        if paused:
+            raise DocumentScanPaused(outcomes)
         successful_count = sum(1 for cover in outcomes.values() if cover)
         message = (
             f'EPUB/PDF 표지 스캔 완료 · 표지 확인 {successful_count}/{len(ids)}권 '
@@ -176,28 +221,30 @@ class BookScanService:
         return successful_count == len(ids), message, outcomes
 
     @staticmethod
-    def scan_single_audiobook(audiobook_id):
+    def scan_single_audiobook(audiobook_id, *, raise_on_error=False):
         """오디오북 한 권(폴더)을 즉시 재스캔한다. 일반 스캔은 음원 구성이 그대로인 폴더를 건너뛰므로
         metadata.json·표지만 바뀐 책은 이 경로로 갱신한다."""
         from repositories.audiobook_repository import AudiobookRepository
         from services.audiobook_scanner import scan_and_save_audiobook_folder
         audiobook = AudiobookRepository.get_audiobook_by_id(audiobook_id)
         if not audiobook:
-            return False, "존재하지 않는 오디오북입니다.", None
+            return _reject_book_scan("book_not_found", "존재하지 않는 오디오북입니다.", raise_on_error)
         folder_path = audiobook.get('folder_path') or ''
         if not os.path.isdir(folder_path):
-            return False, f"서버에 오디오북 폴더가 존재하지 않습니다: {folder_path}", None
+            return _reject_book_scan("book_source_missing", f"서버에 오디오북 폴더가 존재하지 않습니다: {folder_path}", raise_on_error)
         saved_id = scan_and_save_audiobook_folder(folder_path, audiobook.get('library_id'))
         if not saved_id:
-            return False, "오디오북 스캔에 실패했습니다. 알림센터에서 원인을 확인하세요.", None
-        return True, f"'{audiobook.get('title') or os.path.basename(folder_path)}' 오디오북 스캔 완료", None
+            return _reject_book_scan("book_scan_incomplete", "오디오북 스캔에 실패했습니다. 알림센터에서 원인을 확인하세요.", raise_on_error)
+        title = audiobook.get('title') or os.path.basename(folder_path)
+        return True, _t('api.scan_request.audiobook_scanned', title=title), None
 
     @staticmethod
-    def scan_single_book(db_type, book_id):
+    @selected_scan
+    def scan_single_book(db_type, book_id, *, raise_on_error=False):
         """지정 도서의 메타데이터를 동기화하고, 가능한 표지와 로컬 오프셋도 갱신합니다."""
         print(f"[BookScanService] 단일 도서 스캔 요청 시작: DB={db_type}, ID={book_id}")
         if db_type == 'audiobook':
-            return BookScanService.scan_single_audiobook(book_id)
+            return BookScanService.scan_single_audiobook(book_id, raise_on_error=raise_on_error)
         # 방금 폴더에 넣은 cover.jpg 등을 이번 즉시 스캔이 바로 보도록 폴더 표지 조회 캐시를 비운다.
         from tools.scanner.folder_image import clear_folder_listing_cache
         clear_folder_listing_cache()
@@ -206,7 +253,7 @@ class BookScanService:
             book = BookScanRepository.get_book_basic_info_raw(db_type, book_id)
             if not book:
                 print(f"[BookScanService ERROR] DB에서 book_id={book_id}를 찾을 수 없습니다.")
-                return False, "존재하지 않는 도서입니다.", None
+                return _reject_book_scan("book_not_found", "존재하지 않는 도서입니다.", raise_on_error)
                 
             file_path = book['file_path']
             library_id = book['library_id']
@@ -226,7 +273,7 @@ class BookScanService:
                 resolved = resolve_gdrive_local_path(file_path)
                 if resolved == file_path:
                     print(f"[BookScanService ERROR] gdrive 원격 파일 다운로드 실패: {file_path}")
-                    return False, "원격(Google Drive) 파일을 받아오지 못했습니다.", None
+                    return _reject_book_scan("book_source_unavailable", "원격(Google Drive) 파일을 받아오지 못했습니다.", raise_on_error)
                 file_path = resolved
             else:
                 # 가상 책(imgdir)인 경우 __folder__.imgdir 파일은 존재하지 않으므로 부모 폴더가 존재하는지 검증합니다.
@@ -234,13 +281,17 @@ class BookScanService:
 
             if not is_remote_file and not os.path.exists(check_path):
                 print(f"[BookScanService ERROR] 물리 파일/디렉토리가 경로에 존재하지 않음: {check_path}")
-                return False, f"서버에 물리 파일/디렉토리가 경로에 존재하지 않습니다: {check_path}", None
+                return _reject_book_scan("book_source_missing", f"서버에 물리 파일/디렉토리가 경로에 존재하지 않습니다: {check_path}", raise_on_error)
 
             # PDF는 파서가 세그폴트/OOM을 일으킬 수 있어 API/큐 워커 안에서 직접 열지 않고, 격리된
             # lazy_scanner 프로세스가 끝날 때까지 기다린 실제 결과를 반환한다.
             filename = os.path.basename(file_path)
             if (file_format or '').lower() == 'pdf' or file_path.lower().endswith('.pdf'):
                 scan_ok, scan_message, scan_outcomes = BookScanService.scan_document_books(db_type, [book_id])
+                if raise_on_error:
+                    if not scan_ok:
+                        raise BookScanRequestError('book_scan_incomplete')
+                    scan_message = _t('api.scan_request.document_scanned')
                 return scan_ok, f"'{filename}' {scan_message}", scan_outcomes.get(int(book_id))
 
             # 부모 폴더 경로
@@ -349,9 +400,15 @@ class BookScanService:
                 print(f"[BookScanService WARNING] 레디스 캐시 소거 실패: {cache_err}")
 
             print(f"[BookScanService SUCCESS] '{filename}' 단독 재스캔 처리 최종 완료.")
-            filled_note = f" (파일 내장 메타 {len(embedded_filled)}개 채움)" if embedded_filled else ""
-            return True, f"'{filename}' 도서 스캔 및 메타데이터 동기화 완료!{filled_note}", cover_image
+            message = _t('api.scan_request.book_scanned', title=filename)
+            if embedded_filled:
+                message += _t('api.scan_request.book_metadata_filled', count=len(embedded_filled))
+            return True, message, cover_image
             
+        except BookScanRequestError:
+            raise
         except Exception as e:
+            if raise_on_error:
+                raise
             print(f"[BookScanService ERROR] 처리 중 예외 발생: {str(e)}")
             return False, f"도서 스캔 실패: {str(e)}", None

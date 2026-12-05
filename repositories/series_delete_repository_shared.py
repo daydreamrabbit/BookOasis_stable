@@ -9,6 +9,10 @@ import os
 import database
 
 
+class SeriesDeleteSelectionError(ValueError):
+    """A deletion anchor no longer identifies the selected series."""
+
+
 _BOOK_DEPENDENT_TABLES = (
     'user_progress',
     'user_reading_log',
@@ -39,6 +43,17 @@ def _series_filter(placeholder):
     )
 
 
+def _checked_series_key(anchor, expected_library_id):
+    library_id = int(anchor['library_id'])
+    if expected_library_id is not None and library_id != int(expected_library_id):
+        raise SeriesDeleteSelectionError('선택한 도서와 라이브러리 정보가 일치하지 않습니다.')
+    # Match the database filter exactly, including significant whitespace.
+    series_key = anchor['series_name'] or anchor['title']
+    if not series_key:
+        raise SeriesDeleteSelectionError('삭제할 시리즈를 식별할 수 없습니다.')
+    return library_id, series_key
+
+
 def delete_series_batch(db_type, targets, placeholder):
     """Resolve all anchors before writing, then delete a bounded batch in one transaction."""
     conn = database.get_connection(db_type)
@@ -58,12 +73,7 @@ def delete_series_batch(db_type, targets, placeholder):
                 results.append({'book_id': target['book_id'], 'success': False,
                                 'error': '삭제할 시리즈를 찾을 수 없습니다.'})
                 continue
-            if int(anchor['library_id']) != target['library_id']:
-                raise ValueError('선택한 도서와 라이브러리 정보가 일치하지 않습니다.')
-            # Match the SQL expression exactly, including significant whitespace.
-            key = (int(anchor['library_id']), anchor['series_name'] or anchor['title'])
-            if not key[1]:
-                raise ValueError('삭제할 시리즈를 식별할 수 없습니다.')
+            key = _checked_series_key(anchor, target['library_id'])
             result = {'library_id': key[0], 'series_name': key[1], 'deleted_count': 0}
             results.append({'book_id': target['book_id'], 'success': True, 'result': result})
             groups.setdefault(key, result)
@@ -141,14 +151,7 @@ def delete_series_by_anchor(db_type, book_id, expected_library_id, placeholder):
         if not anchor:
             return None
 
-        library_id = int(anchor['library_id'])
-        if expected_library_id is not None and int(expected_library_id) != library_id:
-            raise ValueError('선택한 도서와 라이브러리 정보가 일치하지 않습니다.')
-
-        raw_series_name = str(anchor['series_name'] or '').strip()
-        series_key = raw_series_name or str(anchor['title'] or '').strip()
-        if not series_key:
-            raise ValueError('삭제할 시리즈를 식별할 수 없습니다.')
+        library_id, series_key = _checked_series_key(anchor, expected_library_id)
 
         where = _series_filter(placeholder)
         params = (library_id, series_key)
@@ -195,11 +198,11 @@ def delete_series_by_anchor(db_type, book_id, expected_library_id, placeholder):
         )
 
         # 구형 설치에만 남아 있을 수 있는 legacy series 테이블도 같은 범위로 정리한다.
-        if raw_series_name:
+        if anchor['series_name']:
             try:
                 cursor.execute(
                     f"DELETE FROM series WHERE library_id = {placeholder} AND name = {placeholder}",
-                    (library_id, raw_series_name),
+                    (library_id, series_key),
                 )
             except Exception:
                 pass

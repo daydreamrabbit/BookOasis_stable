@@ -5,17 +5,24 @@
 //   const loadViewer = lazyModule(() => import('../viewer.js'));
 //   (await loadViewer()).openReader(...)
 
+// 언어 팩 문구. 사전을 아직 못 읽었으면(키가 그대로 오면) 한국어 기본 문구를 쓴다.
+function feedbackText(key, fallback, vars = {}) {
+  const text = window.i18n?.t?.(key, vars);
+  if (text && text !== key) return text;
+  return String(fallback).replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
+}
+
 function notifyLoadFailure() {
   try {
     if (typeof window.showToast === 'function') {
-      window.showToast('화면 구성 요소를 불러오지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.', 'error');
+      window.showToast(feedbackText('common.component_load_failed', '화면 구성 요소를 불러오지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.'), 'error');
     }
   } catch (e) {}
 }
 
 // 한 번만 불러오고(같은 Promise 공유), 실패하면 한 번 다시 시도한다 - 모바일 불안정 회선에서
 // 동적 import 실패가 관측됐다(2026-10-10). 그래도 실패하면 다음 호출 때 다시 시도할 수 있게 비워 둔다.
-export function lazyModule(loader) {
+export function lazyModule(loader, { notifyFailure = true } = {}) {
   let promise = null;
   let loadedModule = null;
   const load = () => {
@@ -29,7 +36,7 @@ export function lazyModule(loader) {
         .catch((err) => {
           promise = null;
           console.error('[lazyModule] 모듈 불러오기 실패:', err);
-          notifyLoadFailure();
+          if (notifyFailure) notifyLoadFailure();
           throw err;
         });
     }

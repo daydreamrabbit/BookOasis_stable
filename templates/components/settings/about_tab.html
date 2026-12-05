@@ -1,68 +1,52 @@
-            <!-- 6. 이 S/W는... 탭 (About) -->
+            <!-- 6. 소프트웨어 정보 탭 (About) -->
             <div id="settings-tab-about" class="settings-tab-content" style="display: none; flex-direction: column; align-items: center; justify-content: center; padding: 3rem 1.5rem; text-align: center; color: var(--app-text-primary);">
                 <div style="margin-bottom: 1.5rem;">
-                    <img src="{{ static_asset_url('images/logo.png') }}" alt="BookOasis" style="width: 5rem; height: 5rem; object-fit: contain; border-radius: 12px;">
+                    <img src="{{ static_asset_url('images/logo.png') }}" alt="BookOasis" loading="lazy" decoding="async" style="width: 5rem; height: 5rem; object-fit: contain; border-radius: 12px;">
                 </div>
                 <h2 style="font-size: 2.2rem; font-weight: 800; margin: 0; background: linear-gradient(135deg, #fff 30%, #a855f7 100%); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;">BookOasis</h2>
-                <p style="color: var(--app-text-muted); font-size: 0.9rem; margin-top: 0.5rem; margin-bottom: 2rem;">북오아시스 미디어 서재 관리 도구</p>
+                <p style="color: var(--app-text-secondary); font-size: 0.9rem; margin-top: 0.5rem; margin-bottom: 2rem;" data-i18n="settings.about_subtitle">북오아시스 미디어 서재 관리 도구</p>
                 
                 <div style="width: 100%; max-width: 500px; background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); padding: 1.5rem; border-radius: 8px; margin-bottom: 2rem; text-align: left;">
                     <div style="display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 0.75rem; margin-bottom: 0.75rem; font-size: 0.88rem;">
-                        <span style="color: var(--app-text-muted);" data-i18n="settings.about_col_ver">현재 대시보드 버전</span>
-                        <span style="color: var(--app-text-primary); font-weight: 600;" id="about-ver-dashboard" data-i18n="common.loading">로드 중...</span>
+                        <span style="color: var(--app-text-secondary);" data-i18n="settings.about_col_ver">현재 대시보드 버전</span>
+                        <span style="color: var(--app-text-primary); font-weight: 600;" id="about-ver-dashboard" data-i18n="common.loading">불러오는 중...</span>
                     </div>
-                    <div style="display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 0.75rem; margin-bottom: 0.75rem; font-size: 0.88rem;" title="현재 커스텀 DB 구조의 기록번호입니다. 실제 DB 엔진 버전이나 공식 스키마 전체 반영 버전이 아닙니다.">
-                        <span style="color: var(--app-text-muted);">커스텀 DB 스키마</span>
-                        <span style="color: var(--app-text-primary); font-weight: 600; overflow-wrap: anywhere;" id="about-ver-dbms">확인 중...</span>
-                    </div>
-                    <div style="display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 0.75rem; margin-bottom: 0.75rem; font-size: 0.88rem;">
-                        <span style="color: var(--app-text-muted);" data-i18n="settings.about_col_latest_ver">최신 배포 버전</span>
-                        <span style="color: #10b981; font-weight: 600;" id="about-ver-latest" data-i18n="common.loading">로드 중...</span>
+                    <div style="display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 0.75rem; margin-bottom: 0.75rem; font-size: 0.88rem;" title="현재 커스텀 DB 구조의 기록 번호입니다. DB 엔진 버전이나 공식 스키마 버전이 아닙니다." data-i18n-title="settings.about_schema_hint">
+                        <span style="color: var(--app-text-secondary);" data-i18n="settings.about_col_schema">커스텀 DB 스키마</span>
+                        <span style="color: var(--app-text-primary); font-weight: 600; overflow-wrap: anywhere;" id="about-ver-dbms" data-i18n="common.loading">불러오는 중...</span>
                     </div>
                     <div style="display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 0.75rem; margin-bottom: 0.75rem; font-size: 0.88rem;">
-                        <span style="color: var(--app-text-muted);" data-i18n="settings.about_col_status">상태</span>
-                        <span style="color: var(--app-accent-hover); font-weight: 600;" id="about-ver-state" data-i18n="common.loading">로드 중...</span>
+                        <span style="color: var(--app-text-secondary);" data-i18n="settings.about_col_latest_ver">최신 배포 버전</span>
+                        <span style="color: #10b981; font-weight: 600;" id="about-ver-latest" data-i18n="common.loading">불러오는 중...</span>
                     </div>
                     <div style="display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 0.75rem; margin-bottom: 0.75rem; font-size: 0.88rem;">
-                        <span style="color: var(--app-text-muted);">업데이트 가능 여부</span>
-                        <span style="color: var(--app-text-muted); font-weight: 600;" id="about-update-status">확인 중...</span>
+                        <span style="color: var(--app-text-secondary);" data-i18n="settings.about_col_status">상태</span>
+                        <span style="color: var(--app-accent-text); font-weight: 600;" id="about-ver-state" data-i18n="common.loading">불러오는 중...</span>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 0.75rem; margin-bottom: 0.75rem; font-size: 0.88rem;">
+                        <span style="color: var(--app-text-secondary);" data-i18n="settings.about_col_update">업데이트 상태</span>
+                        <span style="color: var(--app-text-secondary); font-weight: 600;" id="about-update-status" data-i18n="common.loading">불러오는 중...</span>
                     </div>
                     <div style="display: flex; justify-content: space-between; font-size: 0.88rem; align-items: center;">
-                        <span style="color: var(--app-text-muted);" data-i18n="settings.about_col_github">GitHub 배포처 (Stable)</span>
+                        <span style="color: var(--app-text-secondary);" data-i18n="settings.about_col_github">GitHub 저장소</span>
                         <a href="https://github.com/daydreamrabbit/BookOasis_stable" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline; font-weight: 600;">
-                            BookOasis_stable <i class="fa-solid fa-arrow-up-right-from-square" style="font-size: 0.75rem; margin-left: 0.2rem;"></i>
+                            BookOasis_stable <i class="fa-solid fa-arrow-up-right-from-square" style="font-size: 0.75rem; margin-left: 0.2rem;" aria-hidden="true"></i>
                         </a>
-                    </div>
-                </div>
-
-                <div id="github-update-panel" style="display:none; width:100%; max-width:500px; box-sizing:border-box; background:rgba(var(--app-panel-rgb),0.4); border:1px solid rgba(var(--app-panel-border-rgb),0.12); border-radius:8px; padding:1rem; margin-bottom:1.5rem; text-align:left;">
-                    <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.65rem 1.25rem; margin-bottom:0.75rem;">
-                        <span><span style="color:var(--app-text-muted);" data-i18n="settings.update_current">현재 서버</span> <strong id="github-update-current">확인 중...</strong></span>
-                        <span><span style="color:var(--app-text-muted);" data-i18n="settings.update_latest">GitHub 최신</span> <strong id="github-update-latest">확인 중...</strong></span>
-                        <span id="github-update-status" role="status" aria-live="polite" style="color:var(--app-text-muted);" data-i18n="settings.update_checking">GitHub 업데이트 확인 중...</span>
-                    </div>
-                    <div style="display:flex; flex-wrap:wrap; gap:0.6rem;">
-                        <button type="button" data-role="github-update-check" class="btn-toggle" style="padding:0.55rem 0.85rem; border-radius:6px; cursor:pointer;">
-                            <i class="fa-solid fa-rotate"></i> <span data-i18n="settings.update_check_button">GitHub 업데이트 확인</span>
-                        </button>
-                        <button type="button" data-role="github-update-start" disabled style="display:none; padding:0.55rem 0.85rem; border:0; border-radius:6px; background:#0ea5e9; color:white; font-weight:700; cursor:pointer;">
-                            <i class="fa-solid fa-cloud-arrow-down"></i> <span data-i18n="settings.update_apply_button">이 서버 업데이트</span>
-                        </button>
                     </div>
                 </div>
 
                 <div style="width: 100%; max-width: 850px; margin-top: 1rem;">
                     
                     <!-- License -->
-                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; text-align: left; font-size: 0.8rem; color: var(--app-text-muted); line-height: 1.5; padding: 0 0.5rem;">
-                        <div>
-                            <h4 style="color: var(--app-text-muted); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;"><i class="fa-solid fa-scale-balanced" style="margin-right: 0.3rem;"></i> 오픈소스 라이선스 안내</h4>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; text-align: left; font-size: 0.8rem; color: var(--app-text-secondary); line-height: 1.5; padding: 0 0.5rem;">
+                        <div lang="ko">
+                            <h4 style="color: var(--app-text-secondary); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;"><i class="fa-solid fa-scale-balanced" style="margin-right: 0.3rem;" aria-hidden="true"></i> 오픈소스 라이선스 안내</h4>
                             <p style="margin: 0; text-align: justify;">
                                 이 소프트웨어는 <strong>GNU Affero General Public License v3 (AGPL-3.0)</strong>에 따라 라이선스가 부여됩니다. 누구나 소스 코드를 자유롭게 사용, 수정 및 배포할 수 있습니다. 단, 이 프로그램을 네트워크 서비스를 통해 이용자에게 제공하는 경우에도 변경된 전체 소스 코드를 공개해야 할 의무가 부여됩니다.
                             </p>
                         </div>
-                        <div>
-                            <h4 style="color: var(--app-text-muted); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;"><i class="fa-solid fa-scale-balanced" style="margin-right: 0.3rem;"></i> Open Source License</h4>
+                        <div lang="en">
+                            <h4 style="color: var(--app-text-secondary); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;"><i class="fa-solid fa-scale-balanced" style="margin-right: 0.3rem;" aria-hidden="true"></i> Open Source License</h4>
                             <p style="margin: 0; text-align: justify;">
                                 This software is licensed under the <strong>GNU Affero General Public License v3 (AGPL-3.0)</strong>. Anyone is free to use, modify, and distribute the source code. However, if you provide this program to users over a network service, you are required to disclose the entire modified source code.
                             </p>
@@ -70,15 +54,15 @@
                     </div>
 
                     <!-- Disclaimer -->
-                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; text-align: left; font-size: 0.8rem; color: var(--app-text-muted); line-height: 1.5; padding: 1rem 0.5rem 0 0.5rem; margin-top: 1rem; border-top: 1px solid rgba(255,255,255,0.06);">
-                        <div>
-                            <h4 style="color: var(--app-text-muted); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;"><i class="fa-solid fa-triangle-exclamation" style="margin-right: 0.3rem;"></i> 콘텐츠 면책 조항</h4>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; text-align: left; font-size: 0.8rem; color: var(--app-text-secondary); line-height: 1.5; padding: 1rem 0.5rem 0 0.5rem; margin-top: 1rem; border-top: 1px solid rgba(255,255,255,0.06);">
+                        <div lang="ko">
+                            <h4 style="color: var(--app-text-secondary); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;"><i class="fa-solid fa-triangle-exclamation" style="margin-right: 0.3rem;" aria-hidden="true"></i> 콘텐츠 면책 조항</h4>
                             <p style="margin: 0; text-align: justify;">
                                 BookOasis는 사용자가 정당하게 소유한 개인 E-Book 데이터를 체계적으로 관리하고 감상할 수 있도록 돕는 뷰어/매니저 관리 도구입니다. 본 소프트웨어는 <strong>어떠한 형태의 도서, 만화 등의 콘텐츠도 자체 제공하거나 다운로드를 알선하지 않으며</strong>, 사용에 따른 저작권 준수 책임은 전적으로 개별 이용자에게 있습니다.
                             </p>
                         </div>
-                        <div>
-                            <h4 style="color: var(--app-text-muted); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;"><i class="fa-solid fa-triangle-exclamation" style="margin-right: 0.3rem;"></i> Content Disclaimer</h4>
+                        <div lang="en">
+                            <h4 style="color: var(--app-text-secondary); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;"><i class="fa-solid fa-triangle-exclamation" style="margin-right: 0.3rem;" aria-hidden="true"></i> Content Disclaimer</h4>
                             <p style="margin: 0; text-align: justify;">
                                 BookOasis is a viewer/manager tool designed to help users systematically manage and enjoy their legitimately owned personal E-Book data. This software <strong>does not provide or facilitate the downloading of any books, comics, or other content</strong>. The responsibility for copyright compliance arising from its use rests entirely with the individual user.
                             </p>
@@ -86,15 +70,15 @@
                     </div>
 
                     <!-- Trademark & Copyright -->
-                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; text-align: left; font-size: 0.8rem; color: var(--app-text-muted); line-height: 1.5; padding: 1rem 0.5rem 0 0.5rem; margin-top: 1rem; border-top: 1px solid rgba(255,255,255,0.06);">
-                        <div>
-                            <h4 style="color: var(--app-text-muted); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;"><i class="fa-solid fa-registered" style="margin-right: 0.3rem;"></i> 저작권 및 상표권 안내</h4>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; text-align: left; font-size: 0.8rem; color: var(--app-text-secondary); line-height: 1.5; padding: 1rem 0.5rem 0 0.5rem; margin-top: 1rem; border-top: 1px solid rgba(255,255,255,0.06);">
+                        <div lang="ko">
+                            <h4 style="color: var(--app-text-secondary); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;"><i class="fa-solid fa-registered" style="margin-right: 0.3rem;" aria-hidden="true"></i> 저작권 및 상표권 안내</h4>
                             <p style="margin: 0; text-align: justify;">
                                 BookOasis 명칭 및 관련 로고 이미지는 원작자의 고유 식별 상표(Trademark)로 보호됩니다. 본 프로그램을 포크 및 변경하여 배포 시 원본 소스코드의 Copyright 표기는 준수하되, 동일한 명칭("BookOasis")과 공식 로고를 제품명에 사용하여 재배포할 수 없으며 반드시 이름을 변경하여 식별되도록 해야 합니다.
                             </p>
                         </div>
-                        <div>
-                            <h4 style="color: var(--app-text-muted); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;"><i class="fa-solid fa-registered" style="margin-right: 0.3rem;"></i> Trademark & Copyright</h4>
+                        <div lang="en">
+                            <h4 style="color: var(--app-text-secondary); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;"><i class="fa-solid fa-registered" style="margin-right: 0.3rem;" aria-hidden="true"></i> Trademark & Copyright</h4>
                             <p style="margin: 0; text-align: justify;">
                                 The name "BookOasis" and its official logos are protected trademarks of the original author. If you fork and redistribute this software, you must respect the original copyrights, but you may not use the same name ("BookOasis") or official logo for your derivative works. You must rename it to avoid confusion.
                             </p>
@@ -102,7 +86,7 @@
                     </div>
 
                     <!-- Copyright Footer -->
-                    <div style="margin-top: 2rem; font-size: 0.75rem; color: #475569;">
+                    <div lang="en" style="margin-top: 2rem; font-size: 0.75rem; color: var(--app-text-secondary);">
                         Copyright &copy; 2026 leeyj (Carls, leeyj78@gmail.com). All rights reserved.
                     </div>
                 </div>

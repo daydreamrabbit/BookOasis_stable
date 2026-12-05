@@ -5,10 +5,14 @@ browse_routes.py – 경로 탐색 라우터 (로컬 파일시스템)
 import os
 from flask import Blueprint, request, jsonify
 from api.auth import admin_required
-from api.helpers.route_helpers import error_response
+from utils.http_errors import failure_response, request_rejection
 
 browse_bp = Blueprint('browse', __name__)
 MAX_BROWSE_PATH_LENGTH = 1024
+
+
+class BrowseInputError(ValueError):
+    pass
 
 @browse_bp.route('/api/media/browse-paths', methods=['GET'])
 @admin_required
@@ -24,8 +28,8 @@ def browse_paths():
         # TODO: rclone RC API 지원은 향후 추가 예정
         return _browse_local(path)
         
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return failure_response(error, 500, 'browse_failed', 'api.browse_request.failed')
 
 
 def _norm_abs(path_value):
@@ -65,8 +69,7 @@ def _get_allowed_roots():
     return [_norm_abs('/')]
 
 
-def _is_under_allowed_roots(path_value, allowed_roots):
-    path_norm = _norm_abs(path_value)
+def _is_under_allowed_roots(path_norm, allowed_roots):
     for root in allowed_roots:
         try:
             if os.path.commonpath([path_norm, root]) == root:
@@ -79,9 +82,9 @@ def _is_under_allowed_roots(path_value, allowed_roots):
 def _resolve_request_path(raw_path):
     text = str(raw_path or '').strip()
     if '\x00' in text:
-        raise ValueError('경로에 허용되지 않는 NULL 문자가 포함되어 있습니다.')
+        raise BrowseInputError('invalid_path')
     if len(text) > MAX_BROWSE_PATH_LENGTH:
-        raise ValueError(f'경로 입력 길이는 최대 {MAX_BROWSE_PATH_LENGTH}자까지 허용됩니다.')
+        raise BrowseInputError('path_too_long')
     if not text:
         return ''
     if text == '.':
@@ -105,14 +108,15 @@ def _browse_local(path):
     allowed_roots = _get_allowed_roots()
     try:
         resolved_path = _resolve_request_path(path)
-    except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
+    except BrowseInputError as error:
+        code = str(error)
+        return request_rejection(400, f'browse_{code}', f'api.browse_request.{code}', limit=MAX_BROWSE_PATH_LENGTH)
 
     if not resolved_path:
         return _list_root_entries(allowed_roots)
 
     if not _is_under_allowed_roots(resolved_path, allowed_roots):
-        return jsonify({'success': False, 'error': f'허용되지 않은 경로입니다: {resolved_path}'}), 403
+        return request_rejection(403, 'browse_outside_roots', 'api.browse_request.outside_roots')
 
     if not os.path.exists(resolved_path):
         # 존재하지 않는 경로 요청 시 루트 선택 화면으로 복귀
@@ -120,7 +124,7 @@ def _browse_local(path):
     
     # 디렉토리 내용 읽기
     if not os.path.isdir(resolved_path):
-        return jsonify({'success': False, 'error': f'경로가 디렉토리가 아닙니다: {resolved_path}'}), 400
+        return request_rejection(400, 'browse_directory_required', 'api.browse_request.directory_required')
     
     dirs = []
     try:
@@ -133,16 +137,14 @@ def _browse_local(path):
                 # 끊어진 정션/심볼릭 링크나 인식 불가 파일시스템으로 연결된 항목 하나가
                 # realpath()에서 실패해도 나머지 항목 목록까지 통째로 날리지 않는다.
                 continue
-            if is_dir:
+            if is_dir and _is_under_allowed_roots(full_path, allowed_roots):
                 dirs.append({
                     'name': entry,
                     'path': full_path,
                     'isDir': True
                 })
     except PermissionError:
-        return jsonify({'success': False, 'error': f'접근 권한 없음: {resolved_path}'}), 403
-    except Exception as e:
-        return jsonify({'success': False, 'error': f'디렉토리 읽기 오류: {str(e)}'}), 400
+        return request_rejection(403, 'browse_permission_denied', 'api.browse_request.permission_denied')
     
     # 상위 디렉토리 (..) 추가
     parent = _norm_abs(os.path.dirname(resolved_path))

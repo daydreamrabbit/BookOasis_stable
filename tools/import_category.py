@@ -92,7 +92,7 @@ def upsert_record(cursor, table, key_columns, values):
     return cursor.lastrowid
 
 
-def resolve_content_kind(cursor, lib_info):
+def resolve_content_kind(cursor, lib_info, *, lock_for_import=False):
     """가져올 카테고리의 속성 코드를 이 DB에서 쓸 수 있는 코드로 바꾼다. 이 DB의 속성 목록에 없는 코드는
     패키지에 든 이름(없으면 코드)으로 사용자 정의 속성을 새로 만들어 속성이 사라지지 않게 하고,
     코드 형식이 올바르지 않거나 테이블이 없으면 '미지정'으로 둔다."""
@@ -104,8 +104,14 @@ def resolve_content_kind(cursor, lib_info):
     # that has libraries.content_kind but not library_kinds yet.
     if code in ('manga', 'novel', 'book'):
         return code
+    query = "SELECT code FROM library_kinds WHERE code = ?"
+    mariadb_lock = lock_for_import and database.is_mariadb_mode()
+    if mariadb_lock:
+        query += " FOR UPDATE"
+    elif lock_for_import:
+        cursor.execute("BEGIN IMMEDIATE")
     try:
-        cursor.execute("SELECT code FROM library_kinds WHERE code = ?", (code,))
+        cursor.execute(query, (code,))
         if cursor.fetchone():
             return code
         base_name = (str(lib_info.get('content_kind_name') or '').strip() or code)[:25]
@@ -118,6 +124,10 @@ def resolve_content_kind(cursor, lib_info):
         )
         return code
     except Exception as kind_err:
+        if mariadb_lock:
+            from pymysql.constants import ER
+            if kind_err.args and kind_err.args[0] in (ER.LOCK_WAIT_TIMEOUT, ER.LOCK_DEADLOCK):
+                raise
         print(f"[!] Could not resolve content kind '{code}' ({kind_err}); importing as unspecified.")
         return 'unspecified'
 
@@ -351,7 +361,8 @@ def import_category(input_path, target_paths_raw, db_type=None, name=None, merge
         # 카테고리 속성 컬럼은 최신 스키마에만 있다 - 구버전 DB로 가져올 때는 넣지 않는다.
         library_table_columns = get_table_columns(cursor, 'libraries')
         if 'content_kind' in library_table_columns:
-            library_columns.append(('content_kind', resolve_content_kind(cursor, lib_info)))
+            code = resolve_content_kind(cursor, lib_info, lock_for_import=True)
+            library_columns.append(('content_kind', code))
         if 'use_folder_cover' in library_table_columns:
             library_columns.append(('use_folder_cover', 1 if lib_info.get('use_folder_cover') else 0))
         cursor.execute(
@@ -415,6 +426,14 @@ def import_category(input_path, target_paths_raw, db_type=None, name=None, merge
     video_episode_progress_list = metadata.get('video_episode_progress', [])
     user_progress_list = metadata.get('user_progress', [])
     user_favorites_list = metadata.get('user_favorites', [])
+
+    favorite_claimed = False
+    if user_favorites_list and target_db_type not in ('video', 'audiobook') and database.is_mariadb_mode():
+        # Very old import targets may not have a migration ledger yet.
+        if get_table_columns(cursor, 'app_migrations'):
+            from repositories.mariadb.favorite_backfill import begin_personal_favorite_import
+
+            favorite_claimed = begin_personal_favorite_import(cursor)
 
     imported_books_count = 0
     skipped_duplicate_books_count = 0
@@ -926,6 +945,16 @@ def import_category(input_path, target_paths_raw, db_type=None, name=None, merge
 
         invalidate_series_summary(cursor, target_library_id)
 
+    if favorite_claimed:
+        from repositories.mariadb.favorite_backfill import finish_personal_favorite_import
+
+        try:
+            finish_personal_favorite_import(cursor, applied=imported_user_favorites_count > 0)
+        except Exception:
+            conn.rollback()
+            conn.close()
+            raise
+
     conn.commit()
     conn.close()
 
@@ -966,17 +995,17 @@ def main():
    python tools/import_category.py -i 백업파일.oasis.zip --info
 
 2. 신규 카테고리로 가져오기 (Import as New Category):
-   python tools/import_category.py -i 백업파일.oasis.zip -p "/volume1/mnt/만화" -n "이관된 만화함"
+   python tools/import_category.py -i 백업파일.oasis.zip -p "/media/library/만화" -n "이관된 만화함"
 
 3. 기존 카테고리에 병합(Merge)하기 (Category Merge into Existing):
    # 카테고리 ID로 병합
-   python tools/import_category.py -i 백업파일.oasis.zip --merge-to 15 -p "/volume1/mnt/만화B"
+   python tools/import_category.py -i 백업파일.oasis.zip --merge-to 15 -p "/media/library/만화B"
 
    # 카테고리 이름으로 병합
-   python tools/import_category.py -i 백업파일.oasis.zip --merge-to "판타지 소설" -p "/volume1/mnt/소설B"
+   python tools/import_category.py -i 백업파일.oasis.zip --merge-to "판타지 소설" -p "/media/library/소설B"
 
 4. 도커(Docker) 환경 실행 예시:
-   docker exec -it bookoasis python tools/import_category.py -i /app/covers/백업.oasis.zip --merge-to 15 -p "/volume1/mnt/만화B"
+   docker exec -it bookoasis python tools/import_category.py -i /app/covers/백업.oasis.zip --merge-to 15 -p "/media/library/만화B"
 """
     )
     parser.add_argument("-i", "--input", type=str, required=True, help="Path to input .oasis.zip package")

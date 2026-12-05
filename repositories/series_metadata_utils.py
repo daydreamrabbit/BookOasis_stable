@@ -2,6 +2,10 @@
 """Helpers for presenting per-book metadata as series-level detail metadata."""
 import re
 
+MAX_ORDINAL = 1000000
+# Standalone and special sort keys start at 100000.
+MAX_VOLUME_ORDINAL = 99999
+
 _VOLUME_PATTERNS = (
     re.compile(r'(?:제\s*)?(\d+(?:\.\d+)?)\s*(?:권|巻)', re.IGNORECASE),
     re.compile(r'\bvol(?:ume)?\.?\s*(\d+(?:\.\d+)?)\b|\bv\s*(\d+(?:\.\d+)?)\b', re.IGNORECASE),
@@ -11,8 +15,8 @@ _VOLUME_PATTERNS = (
 
 def _volume_number(row):
     for key, upper_bound in (
-        ('document_volume_index', 100000),
-        ('document_number', 1000000),
+        ('document_volume_index', MAX_VOLUME_ORDINAL + 1),
+        ('document_number', MAX_ORDINAL),
     ):
         try:
             raw_value = row.get(key)
@@ -62,6 +66,12 @@ def select_series_cover_row(rows):
         if cover and cover.upper() != 'NO_COVER':
             return row
     return None
+
+
+def epub_volume_sql(alias):
+    """Match the EPUB reader's case-insensitive, exact file format on both engines."""
+    field = f'{alias}.file_format'
+    return f"CASE WHEN LOWER({field})='epub' AND LENGTH({field})=4 THEN 1 ELSE 0 END"
 
 
 def series_cover_id_sql(alias, mariadb=False, fallback=True):
@@ -197,6 +207,7 @@ def merge_series_metadata_rows(rows):
             volume_one_links = links
             break
     result['link'] = '\n'.join(volume_one_links or fallback_links)
+    result.pop('_series_book_id', None)
     result.pop('_volume_title', None)
     result.pop('_volume_path', None)
 

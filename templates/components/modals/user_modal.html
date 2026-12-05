@@ -5,27 +5,47 @@
             <h3><span data-i18n="modal.add_user">사용자 추가</span></h3>
             <span class="library-modal-close" data-role="user-modal-close">&times;</span>
         </div>
-        <form id="user-crud-form">
+        <form id="user-crud-form" novalidate>
             <div class="library-form-group">
                 <label for="user-form-username" data-i18n="modal.username_label">사용자 아이디 (로그인용)</label>
-                <input type="text" id="user-form-username" name="username" required maxlength="128" data-i18n-placeholder="modal.username_placeholder" placeholder="예: reading_fan">
+                <input type="text" id="user-form-username" name="username" required maxlength="128" autocomplete="off" data-i18n-placeholder="modal.username_placeholder" placeholder="예: reading_fan">
             </div>
             <div class="library-form-group">
                 <label for="user-form-password" data-i18n="modal.password_label">초기 비밀번호 (최소 4자)</label>
-                <input type="password" id="user-form-password" name="password" required maxlength="256" data-i18n-placeholder="modal.password_placeholder" placeholder="예: user1234">
+                <input type="password" id="user-form-password" name="password" required maxlength="256" autocomplete="new-password" data-i18n-placeholder="modal.password_placeholder" placeholder="예: user1234">
             </div>
             <div class="library-form-group">
-                <label for="user-form-role" data-i18n="modal.role_label">권한 역할 (Role)</label>
-                <select id="user-form-role" name="role" style="width: 100%; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; cursor: pointer; font-size: 0.9rem;">
-                    <option value="user" data-i18n="modal.role_user">일반 사용자 (user)</option>
-                    <option value="admin" data-i18n="modal.role_admin">관리자 (admin)</option>
+                <label for="user-form-role" data-i18n="modal.role_label">역할</label>
+                <select id="user-form-role" name="role" style="width: 100%; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; cursor: pointer; font-size: 0.9rem;">
+                    <option value="user" data-i18n="modal.role_user">일반 사용자</option>
+                    <option value="admin" data-i18n="modal.role_admin">관리자</option>
                 </select>
             </div>
-            <div class="library-form-group" style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem;">
-                <input type="checkbox" id="user-form-adult-access" name="has_adult_access" checked style="width: auto; cursor: pointer; accent-color: #a855f7;">
-                <label for="user-form-adult-access" style="cursor: pointer; margin: 0; font-size: 0.9rem;">성인 도서 접근 허용</label>
-            </div>
-            <div class="library-form-group" style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.25rem;">
+            <!-- 새 계정의 이용 권한. 보내지 않은 값은 서버가 '허용(1)'으로 저장하므로 처음에는 모두 켜 둔다(api/auth.py add_user).
+                 관리자를 고르면 오디오북·영상 강좌 메뉴는 켠 채로 잠근다. 권한 관리 탭이 관리자의 두 메뉴를 끌 수 없게 하기 때문이다. -->
+            <fieldset class="user-form-access">
+                <legend data-i18n="modal.access_legend">이용 권한</legend>
+                <div class="library-form-group-row user-form-access-row">
+                    <input type="checkbox" id="user-form-adult-access" name="has_adult_access" checked aria-describedby="user-form-adult-help">
+                    <label for="user-form-adult-access" data-i18n="modal.adult_access_label">성인 서재 열기 허용</label>
+                </div>
+                <p id="user-form-adult-help" class="user-form-access-help" data-i18n="modal.adult_access_help">별도로 보관된 성인 서재를 메뉴에 보이고 열 수 있게 합니다. 어느 서재에서든 콘텐츠 등급 상한보다 높은 책은 보이지 않습니다.</p>
+                <div class="library-form-group-row user-form-access-row">
+                    <input type="checkbox" id="user-form-audiobook-access" name="has_audiobook_access" checked>
+                    <label for="user-form-audiobook-access" data-i18n="modal.audiobook_access_label">오디오북 메뉴 사용 허용</label>
+                </div>
+                <div class="library-form-group-row user-form-access-row">
+                    <input type="checkbox" id="user-form-video-access" name="has_video_access" checked>
+                    <label for="user-form-video-access" data-i18n="modal.video_access_label">영상 강좌 메뉴 사용 허용</label>
+                </div>
+                <div class="library-form-group-row user-form-access-row">
+                    <input type="checkbox" id="user-form-download-access" name="has_download_access" checked>
+                    <label for="user-form-download-access" data-i18n="modal.download_access_label">원본 파일 다운로드 허용</label>
+                </div>
+                <p id="user-form-admin-note" class="user-form-access-help" data-i18n="modal.admin_menu_note" hidden>관리자는 오디오북·영상 강좌 메뉴가 켜진 상태로 만들어집니다.</p>
+            </fieldset>
+            <p class="user-form-access-help" data-i18n="modal.rating_default_note">콘텐츠 등급 상한은 18세 이상(성인)으로 시작합니다. 사용자·권한 › 권한 관리 › 콘텐츠 등급에서 바꿀 수 있습니다.</p>
+            <div class="user-form-error" data-role="user-form-error" role="alert" hidden></div>
             <div class="library-modal-footer">
                 <button type="button" class="btn-cancel" data-role="user-modal-close" data-i18n="common.cancel">취소</button>
                 <button type="submit" class="btn-submit" id="user-form-submit-btn" data-i18n="common.save">등록</button>
@@ -41,17 +61,18 @@
             <h3><span data-i18n="modal.reset_pwd_title">비밀번호 강제 재설정</span></h3>
             <span class="library-modal-close" data-role="user-reset-modal-close">&times;</span>
         </div>
-        <form id="user-reset-pwd-form">
+        <form id="user-reset-pwd-form" novalidate>
             <input type="hidden" id="reset-pwd-user-id" name="user_id">
             <input type="hidden" id="reset-pwd-role" name="role" value="user">
             <p style="margin: 0 0 0.8rem 0; padding: 0.65rem 0.75rem; border-radius: 6px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #fcd34d; font-size: 0.82rem; line-height: 1.45;">
-                <i class="fa-solid fa-circle-info" style="margin-right: 0.35rem;"></i>
+                <i aria-hidden="true" class="fa-solid fa-circle-info" style="margin-right: 0.35rem;"></i>
                 <span data-i18n="modal.reset_pwd_help">이 기능은 사용자 비밀번호를 초기 비밀번호로 다시 설정합니다. 다음 로그인 시 사용자에게 비밀번호를 변경하도록 안내해 주세요.</span>
             </p>
             <div class="library-form-group">
                 <label for="reset-pwd-new" data-i18n="modal.new_password_label">새 비밀번호 (최소 4자)</label>
-                <input type="password" id="reset-pwd-new" name="new_password" required maxlength="256" data-i18n-placeholder="modal.new_password_placeholder" placeholder="새 비밀번호 입력">
+                <input type="password" id="reset-pwd-new" name="new_password" required maxlength="256" autocomplete="new-password" data-i18n-placeholder="modal.new_password_placeholder" placeholder="새 비밀번호 입력">
             </div>
+            <div class="user-form-error" data-role="user-form-error" role="alert" hidden></div>
             <div class="library-modal-footer">
                 <button type="button" class="btn-cancel" data-role="user-reset-modal-close" data-i18n="common.cancel">취소</button>
                 <button type="submit" class="btn-submit" data-i18n="common.save">저장</button>
@@ -67,17 +88,18 @@
             <h3><span data-i18n="modal.change_pwd_title">관리자 비밀번호 변경</span></h3>
             <span class="library-modal-close" data-role="admin-pwd-modal-close">&times;</span>
         </div>
-        <form id="admin-change-pwd-form">
+        <form id="admin-change-pwd-form" novalidate>
             <input type="hidden" id="change-pwd-admin-id" name="user_id">
             <input type="hidden" id="change-pwd-role" name="role" value="admin">
             <div class="library-form-group">
                 <label for="change-pwd-current" data-i18n="modal.current_password_label">현재 비밀번호</label>
-                <input type="password" id="change-pwd-current" name="current_password" required maxlength="256" data-i18n-placeholder="modal.current_password_placeholder" placeholder="해당 관리자 계정의 현재 비밀번호 입력">
+                <input type="password" id="change-pwd-current" name="current_password" required maxlength="256" autocomplete="current-password" data-i18n-placeholder="modal.current_password_placeholder" placeholder="해당 관리자 계정의 현재 비밀번호 입력">
             </div>
             <div class="library-form-group">
                 <label for="change-pwd-new" data-i18n="modal.new_password_label">새 비밀번호 (최소 4자)</label>
-                <input type="password" id="change-pwd-new" name="new_password" required maxlength="256" data-i18n-placeholder="modal.new_password_placeholder" placeholder="새 비밀번호 입력">
+                <input type="password" id="change-pwd-new" name="new_password" required maxlength="256" autocomplete="new-password" data-i18n-placeholder="modal.new_password_placeholder" placeholder="새 비밀번호 입력">
             </div>
+            <div class="user-form-error" data-role="user-form-error" role="alert" hidden></div>
             <div class="library-modal-footer">
                 <button type="button" class="btn-cancel" data-role="admin-pwd-modal-close" data-i18n="common.cancel">취소</button>
                 <button type="submit" class="btn-submit" data-i18n="common.save">저장</button>

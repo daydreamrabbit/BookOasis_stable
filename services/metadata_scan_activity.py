@@ -9,7 +9,7 @@ _FINISHED_TTL_SECONDS = 180
 
 
 def save_metadata_scan_activity(activity):
-    """Save metadata progress; the API restricts the current book title to admins."""
+    """Save one metadata activity without exposing book or series titles."""
     if not isinstance(activity, dict):
         return False
     db_type = str(activity.get('db_type') or '').strip()

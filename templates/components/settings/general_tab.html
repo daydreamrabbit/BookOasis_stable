@@ -1,7 +1,7 @@
             {# 체크박스 스위치 행(.settings-checkbox-row) 반복 매크로 - 이 파일에서만 사용 #}
             {% macro checkbox_row(id, name, checked=False, i18n_key=None, extra_class='', input_class='') %}
             <div class="settings-checkbox-row{% if extra_class %} {{ extra_class }}{% endif %}">
-                <input type="checkbox" id="{{ id }}" name="{{ name }}"{% if input_class %} class="{{ input_class }}"{% endif %}{% if checked %} checked{% endif %}>
+                <input type="checkbox" data-default="0" id="{{ id }}" name="{{ name }}"{% if input_class %} class="{{ input_class }}"{% endif %}{% if checked %} checked{% endif %}>
                 <label for="{{ id }}"{% if i18n_key %} data-i18n="{{ i18n_key }}"{% endif %}>{{ caller() }}</label>
             </div>
             {% endmacro %}
@@ -11,85 +11,79 @@
                 <div class="dashboard-section">
                     <div class="section-header" style="margin-bottom: 1.2rem;">
                         <h3 class="section-title" style="margin: 0; color: var(--app-text-primary); font-size: 1.2rem; font-weight: 700;">
-                            <i class="fa-solid fa-screwdriver-wrench" style="color: var(--app-accent); margin-right: 0.5rem;"></i> <span data-i18n="settings.general_title">기본 시스템 설정</span>
+                            <i class="fa-solid fa-sliders" style="color: var(--app-accent); margin-right: 0.5rem;" aria-hidden="true"></i> <span data-i18n="settings.general_title">일반 설정</span>
                         </h3>
-                        <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.general_subtitle">북오아시스 미디어 서버의 전반적인 환경설정을 직접 관리할 수 있습니다.</p>
+                        <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.general_subtitle">BookOasis 서버 전체에 적용되는 설정을 관리합니다.</p>
                     </div>
-                    <div style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; padding: 1.5rem; backdrop-filter: blur(10px); color: var(--app-text-muted);">
-                        <form id="settings-general-form" style="display: flex; flex-direction: column; gap: 2rem;">
-
-                            <!-- ============================================================ -->
-                            <!-- 🎨 1. 화면 및 뷰어 환경 설정 (UI & Viewer Settings)          -->
-                            <!-- ============================================================ -->
-                            <div style="background: rgba(var(--app-panel-rgb), 0.4); border: 1px solid color-mix(in srgb, var(--app-accent) 20%, transparent); border-radius: 8px; padding: 1.25rem;">
-                                <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1.2rem; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 0.6rem;">
-                                    <i class="fa-solid fa-desktop" style="color: var(--app-accent); font-size: 1.1rem;"></i>
-                                    <h4 style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;">화면 및 뷰어 환경 설정</h4>
-                                </div>
-                                <div style="display: flex; flex-direction: column; gap: 1.25rem;">
-
+                    <div class="settings-narrow-card" style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; backdrop-filter: blur(10px); color: var(--app-text-muted);">
+                        <div id="settings-general-form">
+                            <div id="general-settings-load-error" hidden>
+                                <span role="status" data-i18n="settings.advanced_load_error">설정을 불러오지 못했습니다.</span>
+                                <button type="button" data-role="reload-general" data-i18n="settings.advanced_retry">다시 시도</button>
+                            </div>
+                            <details class="general-settings-section" open>
+                                <summary><i aria-hidden="true" class="fa-solid fa-desktop" style="color: var(--app-accent); font-size: 1.1rem;"></i> <span data-i18n="settings.advanced_display">표시 및 뷰어</span></summary>
+                                <form data-general-section="display" novalidate>
+                                    <fieldset disabled>
                                     <!-- 도서 카드 너비 슬라이더 -->
                                     <div class="library-form-group">
                                         <label for="setting-thumbnail-width" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-image" style="color: var(--app-accent); margin-right: 0.3rem;"></i> <span data-i18n="settings.thumb_width_label">보관함 도서 카드 너비</span>: <span id="setting-thumbnail-width-val" style="color: var(--app-accent-hover);">160</span>px
+                                            <i aria-hidden="true" class="fa-solid fa-image" style="color: var(--app-accent); margin-right: 0.3rem;"></i> <span data-i18n="settings.thumb_width_label">서재 카드 너비</span>: <span id="setting-thumbnail-width-val" style="color: var(--app-accent-text);">160</span>px
                                         </label>
-                                        <input type="range" id="setting-thumbnail-width" name="BOOK_THUMBNAIL_WIDTH" min="120" max="240" step="10" value="160" data-role="general-thumbnail-width" style="width: 100%; max-width: 480px; cursor: pointer; accent-color: var(--app-accent);">
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.thumb_width_desc">보관함의 도서 커버 크기를 120px ~ 240px 범위 내에서 본인 모니터 해상도에 최적화하여 조절합니다.</p>
+                                        <input type="range" id="setting-thumbnail-width" aria-describedby="setting-thumbnail-width-desc" name="BOOK_THUMBNAIL_WIDTH" min="120" max="240" step="10" value="160" data-role="general-thumbnail-width" style="width: 100%; max-width: 480px; cursor: pointer; accent-color: var(--app-accent);">
+                                        <p id="setting-thumbnail-width-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.thumb_width_desc">개인 너비를 선택하지 않은 계정에 적용하는 서버 기본값입니다. 각 사용자는 내 설정에서 너비를 바꿀 수 있습니다.</p>
                                     </div>
 
                                     <!-- 페이지당 로드 수 제한 -->
                                     <div class="library-form-group">
                                         <label for="setting-page-limit" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-list-ol" style="color: var(--app-accent); margin-right: 0.3rem;"></i> <span data-i18n="settings.page_limit_label">1회당 도서 로딩 수 (Limit)</span>
+                                            <i aria-hidden="true" class="fa-solid fa-list-ol" style="color: var(--app-accent); margin-right: 0.3rem;"></i> <span data-i18n="settings.page_limit_label">한 번에 불러올 도서 수</span>
                                         </label>
-                                        <select id="setting-page-limit" name="PAGE_LIMIT" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; cursor: pointer;">
+                                        <select id="setting-page-limit" aria-describedby="setting-page-limit-desc" name="PAGE_LIMIT" data-default="60" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; cursor: pointer;">
                                             <option value="30" data-i18n="settings.limit_30">30개씩 불러오기</option>
                                             <option value="60" data-i18n="settings.limit_60">60개씩 불러오기 (기본값)</option>
                                             <option value="90" data-i18n="settings.limit_90">90개씩 불러오기</option>
                                             <option value="120" data-i18n="settings.limit_120">120개씩 불러오기 (고해상도 권장)</option>
                                         </select>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.page_limit_desc">무한 스크롤 및 보관함 로딩 시 한 화면에 렌더링할 도서 카드의 단위 개수입니다.</p>
+                                        <p id="setting-page-limit-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.page_limit_desc">서재 목록을 스크롤할 때 한 번에 가져오는 도서 카드 수입니다.</p>
                                     </div>
 
                                     <!-- 만화 뷰어 로딩 지연 시간 -->
                                     <div class="library-form-group">
                                         <label for="setting-comic-loading-delay" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-hourglass-start" style="color: var(--app-accent); margin-right: 0.3rem;"></i> <span data-i18n="settings.comic_delay_label">만화 뷰어 로딩 지연 시간 (ms)</span>
+                                            <i aria-hidden="true" class="fa-solid fa-hourglass-start" style="color: var(--app-accent); margin-right: 0.3rem;"></i> <span data-i18n="settings.advanced_comic_delay">이 브라우저의 만화 뷰어 로딩 표시 지연 시간(밀리초)</span>
                                         </label>
-                                        <input type="number" id="setting-comic-loading-delay" name="COMIC_LOADING_DELAY" min="0" max="5000" step="50" value="700" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;">
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.comic_delay_desc">이미지 로드 시작 후 로딩 오버레이가 나타날 때까지 대기할 지연 시간입니다.</p>
+                                        <input type="number" id="setting-comic-loading-delay" aria-describedby="setting-comic-loading-delay-desc" name="COMIC_LOADING_DELAY" data-empty-value="700" min="0" max="5000" step="50" value="700" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;">
+                                        <p id="setting-comic-loading-delay-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.comic_delay_desc">이미지를 불러오기 시작한 뒤 로딩 표시가 나타날 때까지 기다리는 시간입니다. 외부에서 접속할 때(Cloudflare 등)는 500밀리초(0.5초) 이상을 권장합니다. 이 브라우저에만 저장됩니다.</p>
                                     </div>
 
                                     <!-- 최근 읽은 도서 개수 설정 -->
                                     <div class="library-form-group">
                                         <label for="setting-recent-books-limit" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-clock-rotate-left" style="color: var(--app-accent); margin-right: 0.3rem;"></i> <span data-i18n="settings.recent_limit_label">최근 읽은 도서 노출 개수</span>
+                                            <i aria-hidden="true" class="fa-solid fa-clock-rotate-left" style="color: var(--app-accent); margin-right: 0.3rem;"></i> <span data-i18n="settings.recent_limit_label">최근 읽은 도서 노출 개수</span>
                                         </label>
-                                        <input type="number" id="setting-recent-books-limit" name="RECENT_BOOKS_LIMIT" min="10" max="100" value="30" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;">
+                                        <input type="number" id="setting-recent-books-limit" name="RECENT_BOOKS_LIMIT" data-empty-value="30" min="10" max="100" value="30" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;">
                                     </div>
-
-                                </div>
-                            </div>
-
-                            <!-- ============================================================ -->
-                            <!-- ⚡ 2. 백그라운드 스캐너 설정 (Scanner & Queue Settings)        -->
-                            <!-- ============================================================ -->
-                            <div style="background: rgba(var(--app-panel-rgb), 0.4); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: 8px; padding: 1.25rem;">
-                                <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1.2rem; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 0.6rem;">
-                                    <i class="fa-solid fa-bolt" style="color: #38bdf8; font-size: 1.1rem;"></i>
-                                    <h4 style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;">백그라운드 스캐너 설정</h4>
-                                </div>
-                                <div style="display: flex; flex-direction: column; gap: 1.25rem;">
-
+                                        <div class="general-section-actions">
+                                            <button type="submit" class="btn-submit" data-i18n="settings.advanced_save_section">변경 사항 저장</button>
+                                            <span role="status" aria-live="polite"></span>
+                                        </div>
+                                    </fieldset>
+                                </form>
+                            </details>
+                            <details class="general-settings-section">
+                                <summary><i aria-hidden="true" class="fa-solid fa-bolt" style="color: #38bdf8; font-size: 1.1rem;"></i> <span data-i18n="settings.advanced_scanner">백그라운드 스캐너</span></summary>
+                                <form data-general-section="scanner" novalidate>
+                                    <fieldset disabled>
                                     <!-- Lazy 표지 스캐너 크론 주기 -->
                                     <div class="library-form-group">
                                         <label for="setting-lazy-scan-cron" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-clock" style="color: #38bdf8; margin-right: 0.3rem;"></i> <span data-i18n="settings.lazy_cron_label">Lazy 표지 스캐너 백그라운드 구동 주기 (Cron식)</span>
+                                            <i aria-hidden="true" class="fa-solid fa-clock" style="color: #38bdf8; margin-right: 0.3rem;"></i> <span data-i18n="settings.lazy_cron_label">표지 보완 스캔 일정 (Cron 예약식)</span>
                                         </label>
                                         <div style="display: flex; gap: 0.5rem; align-items: center; max-width: 480px; width: 100%; flex-wrap: wrap;">
-                                            <input type="text" id="setting-lazy-scan-cron" name="LAZY_SCAN_CRON" value="0 3 * * *" style="flex: 1; min-width: 200px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;" required>
-                                            <button type="button" data-role="general-lazy-scan-now" class="btn-toggle" style="background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, black) 100%); color: var(--app-accent-contrast); border: none; padding: 0.6rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 0.3rem; height: 38px;">
-                                                <i class="fa-solid fa-play"></i> <span data-i18n="settings.btn_run_now">지금 실행</span>
+                                            <input type="text" id="setting-lazy-scan-cron" name="LAZY_SCAN_CRON" value="0 3 * * *" style="flex: 1 1 12rem; min-width: 0; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;" required>
+                                            <button type="button" data-role="general-lazy-scan-now" class="btn-toggle" style="background: linear-gradient(135deg, var(--app-accent) 0%, var(--app-accent-deep) 100%); color: var(--app-accent-contrast); border: none; padding: 0.6rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 0.3rem; height: 38px;">
+                                                <i aria-hidden="true" class="fa-solid fa-play"></i> <span data-i18n="settings.btn_run_now">지금 실행</span>
                                             </button>
                                         </div>
                                     </div>
@@ -97,55 +91,55 @@
                                     <!-- Lazy 스캐너 개별 파일 크기 제한 -->
                                     <div class="library-form-group">
                                         <label for="setting-lazy-scan-max-file-size" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-weight-hanging" style="color: #38bdf8; margin-right: 0.3rem;"></i> Lazy 스캐너 개별 파일 크기 제한 (MB)
+                                            <i aria-hidden="true" class="fa-solid fa-weight-hanging" style="color: #38bdf8; margin-right: 0.3rem;"></i> <span data-i18n="settings.advanced_lazy_file_size">백그라운드 스캔: 파일 하나의 최대 크기 (MB)</span>
                                         </label>
                                         <div style="display: flex; gap: 0.5rem; align-items: center; max-width: 480px; width: 100%;">
-                                            <input type="number" id="setting-lazy-scan-max-file-size" name="LAZY_SCAN_MAX_FILE_SIZE_MB" min="0" max="10240" value="300" style="flex: 1; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;">
+                                            <input type="number" id="setting-lazy-scan-max-file-size" aria-describedby="setting-lazy-scan-max-file-size-desc" name="LAZY_SCAN_MAX_FILE_SIZE_MB" data-empty-value="300" min="0" max="10240" value="300" style="flex: 1; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;">
                                             <span style="color: var(--app-text-muted); font-size: 0.85rem; white-space: nowrap;">MB</span>
                                         </div>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;">이 크기를 초과하는 ZIP/CBZ 파일은 스캔을 건너뛰고 오류 리포트에 기록합니다. <strong style="color: #fbbf24;">0 = 제한 없음.</strong> (기본값: 300 MB)</p>
+                                        <p id="setting-lazy-scan-max-file-size-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.lazy_file_size_desc">이 크기보다 큰 ZIP/CBZ 파일은 스캔을 건너뛰고 오류 리포트에 기록합니다. <strong>0은 제한 없음입니다.</strong> (기본값: 300 MB)</p>
                                     </div>
 
                                     <!-- Lazy 스캐너 1회 세션 누적 용량 한도 -->
                                     <div class="library-form-group">
                                         <label for="setting-lazy-scan-max-batch-size" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-layer-group" style="color: #38bdf8; margin-right: 0.3rem;"></i> Lazy 스캐너 1회 세션 누적 용량 한도 (MB)
+                                            <i aria-hidden="true" class="fa-solid fa-layer-group" style="color: #38bdf8; margin-right: 0.3rem;"></i> <span data-i18n="settings.advanced_lazy_batch_size">백그라운드 스캔: 한 번에 처리할 최대 용량 (MB)</span>
                                         </label>
                                         <div style="display: flex; gap: 0.5rem; align-items: center; max-width: 480px; width: 100%;">
-                                            <input type="number" id="setting-lazy-scan-max-batch-size" name="LAZY_SCAN_MAX_BATCH_SIZE_MB" min="0" max="51200" value="1024" style="flex: 1; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;">
+                                            <input type="number" id="setting-lazy-scan-max-batch-size" aria-describedby="setting-lazy-scan-max-batch-size-desc" name="LAZY_SCAN_MAX_BATCH_SIZE_MB" data-empty-value="1024" min="0" max="51200" value="1024" style="flex: 1; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;">
                                             <span style="color: var(--app-text-muted); font-size: 0.85rem; white-space: nowrap;">MB</span>
                                         </div>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;">1회 백그라운드 스캔 회차에서 처리할 수 있는 최대 누적 파일 용량입니다. <strong style="color: #fbbf24;">0 = 제한 없음.</strong> (기본값: 1024 MB)</p>
+                                        <p id="setting-lazy-scan-max-batch-size-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.lazy_batch_size_desc">백그라운드 스캔 한 번에 처리할 수 있는 파일 용량의 합계입니다. <strong>0은 제한 없음입니다.</strong> (기본값: 1024 MB)</p>
                                     </div>
 
                                     <div class="library-form-group">
                                         <label for="setting-lazy-scan-video-max-episodes" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-clapperboard" style="color: #38bdf8; margin-right: 0.3rem;"></i> Lazy 스캐너 영상 강좌 재생시간 분석 1회 처리량 (건)
+                                            <i aria-hidden="true" class="fa-solid fa-clapperboard" style="color: #38bdf8; margin-right: 0.3rem;"></i> <span data-i18n="settings.advanced_lazy_episode_limit">백그라운드 스캔: 한 번에 분석할 영상 수 (건)</span>
                                         </label>
                                         <div style="display: flex; gap: 0.5rem; align-items: center; max-width: 480px; width: 100%;">
-                                            <input type="number" id="setting-lazy-scan-video-max-episodes" name="LAZY_SCAN_VIDEO_MAX_EPISODES_PER_RUN" min="1" max="2000" value="300" style="flex: 1; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;">
-                                            <span style="color: var(--app-text-muted); font-size: 0.85rem; white-space: nowrap;">건</span>
+                                            <input type="number" id="setting-lazy-scan-video-max-episodes" aria-describedby="setting-lazy-scan-video-max-episodes-desc" name="LAZY_SCAN_VIDEO_MAX_EPISODES_PER_RUN" data-empty-value="300" min="1" max="2000" value="300" style="flex: 1; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;">
+                                            <span style="color: var(--app-text-muted); font-size: 0.85rem; white-space: nowrap;" data-i18n="settings.unit_items">건</span>
                                         </div>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;">1회 Lazy 스캔 실행마다 ffprobe로 재생시간/해상도를 분석할 영상 강좌 에피소드 최대 건수입니다. 원격 드라이브에서 느린 파일이 섞여 있으면 값이 클수록 책 커버 스캔이 그만큼 늦게 시작됩니다. (기본값: 300건, 서버가 자주 재시작되는 환경이라면 값을 줄이세요)</p>
+                                        <p id="setting-lazy-scan-video-max-episodes-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.lazy_episode_limit_desc">백그라운드 스캔 한 번에 ffprobe로 재생시간·해상도를 분석할 영상 강좌 에피소드의 최대 수입니다. 원격 드라이브에 느린 파일이 섞여 있으면 값이 클수록 표지 스캔이 늦게 시작됩니다. (기본값: 300건. 서버가 자주 재시작되면 줄이세요.)</p>
                                     </div>
 
                                     <div class="library-form-group">
                                         <label for="setting-lazy-scan-video-probe-workers" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-gauge-high" style="color: #38bdf8; margin-right: 0.3rem;"></i> Lazy 스캐너 영상 재생시간 분석 동시 처리 개수
+                                            <i aria-hidden="true" class="fa-solid fa-gauge-high" style="color: #38bdf8; margin-right: 0.3rem;"></i> <span data-i18n="settings.advanced_lazy_video_workers">영상 재생시간 동시 분석 수</span>
                                         </label>
                                         <div style="display: flex; gap: 0.5rem; align-items: center; max-width: 480px; width: 100%;">
-                                            <input type="number" id="setting-lazy-scan-video-probe-workers" name="LAZY_SCAN_VIDEO_PROBE_WORKERS" min="1" max="16" value="4" style="flex: 1; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;">
-                                            <span style="color: var(--app-text-muted); font-size: 0.85rem; white-space: nowrap;">개</span>
+                                            <input type="number" id="setting-lazy-scan-video-probe-workers" aria-describedby="setting-lazy-scan-video-probe-workers-desc" name="LAZY_SCAN_VIDEO_PROBE_WORKERS" data-empty-value="4" min="1" max="16" value="4" style="flex: 1; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;">
+                                            <span style="color: var(--app-text-muted); font-size: 0.85rem; white-space: nowrap;" data-i18n="settings.unit_count">개</span>
                                         </div>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;">ffprobe 분석을 몇 개씩 동시에 돌릴지입니다. ffprobe는 파일을 읽어들이는 대기 시간이 대부분이라, 원격(rclone) 드라이브에서 값을 올리면 처리 속도가 크게 빨라집니다. 너무 높이면 원격 저장소 쪽 동시 요청 제한에 걸릴 수 있습니다. (기본값: 4)</p>
+                                        <p id="setting-lazy-scan-video-probe-workers-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.lazy_video_workers_desc">ffprobe 분석을 동시에 몇 개 실행할지 정합니다. 원격(rclone) 드라이브에서는 값을 올리면 크게 빨라지지만, 너무 높으면 원격 저장소의 동시 요청 제한에 걸릴 수 있습니다. (기본값: 4)</p>
                                     </div>
 
                                     <!-- 스캐너 실행 로그 저장 옵션 -->
                                     <div class="library-form-group">
                                         <label for="setting-scanner-write-log" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-terminal" style="color: #38bdf8; margin-right: 0.3rem;"></i> <span data-i18n="settings.scanner_log_label">스캐너 실행 로그 저장 옵션 (media_server.log)</span>
+                                            <i aria-hidden="true" class="fa-solid fa-terminal" style="color: #38bdf8; margin-right: 0.3rem;"></i> <span data-i18n="settings.scanner_log_label">스캐너 실행 로그 저장 옵션 (media_server.log)</span>
                                         </label>
-                                        <select id="setting-scanner-write-log" name="SCANNER_WRITE_LOG" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; cursor: pointer;">
+                                        <select id="setting-scanner-write-log" name="SCANNER_WRITE_LOG" data-default="1" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; cursor: pointer;">
                                             <option value="1" data-i18n="settings.log_dev">로그 실시간 출력 및 파일 기록 (개발 모드)</option>
                                             <option value="0" data-i18n="settings.log_prod">로그 출력 감추기 (운영 권장 / 용량 절약 모드)</option>
                                         </select>
@@ -154,274 +148,212 @@
                                     <!-- 스캔 제외 패턴 설정 (Scan Ignore Patterns) -->
                                     <div class="library-form-group">
                                         <label for="setting-scan-ignore-patterns" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-filter-circle-xmark" style="color: #ef4444; margin-right: 0.3rem;"></i> <span data-i18n="settings.scan_ignore_patterns_label">스캔 제외 패턴 (Scan Ignore Patterns)</span>
+                                            <i aria-hidden="true" class="fa-solid fa-filter-circle-xmark" style="color: #ef4444; margin-right: 0.3rem;"></i> <span data-i18n="settings.scan_ignore_patterns_label">스캔 제외 패턴</span>
                                         </label>
-                                        <textarea id="setting-scan-ignore-patterns" name="SCAN_IGNORE_PATTERNS" rows="5" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; font-family: monospace; font-size: 0.85rem; line-height: 1.4; resize: vertical;" placeholder="@eaDir&#10;#recycle&#10;*.tmp&#10;*.sample.cbz"></textarea>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0; line-height: 1.5;" data-i18n="settings.scan_ignore_patterns_desc">도서 스캔 시 제외할 <strong>파일 및 디렉토리 패턴을 한 줄에 하나씩</strong> 입력하세요.<br><strong>디렉토리는 끝에 /</strong>를 붙여 명시할 수 있습니다. (예: <code>@eaDir/</code>, <code>#recycle/</code>, <code>*.tmp</code>, <code>*.sample.cbz</code>)<br>폴더 내 <strong>.bookoasisignore 파일</strong>로도 개별 설정 가능합니다.</p>
+                                        <textarea id="setting-scan-ignore-patterns" aria-describedby="setting-scan-ignore-patterns-desc" name="SCAN_IGNORE_PATTERNS" data-default="@eaDir/&#10;#recycle/&#10;*.tmp&#10;*.sample.cbz&#10;.DS_Store&#10;Thumbs.db&#10;desktop.ini" rows="5" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; font-family: monospace; font-size: 0.85rem; line-height: 1.4; resize: vertical;" placeholder="@eaDir&#10;#recycle&#10;*.tmp&#10;*.sample.cbz"></textarea>
+                                        <p id="setting-scan-ignore-patterns-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0; line-height: 1.5;" data-i18n="settings.scan_ignore_patterns_desc">도서 스캔 시 제외할 <strong>파일 및 디렉토리 패턴을 한 줄에 하나씩</strong> 입력하세요.<br><strong>디렉토리는 끝에 /</strong>를 붙여 명시할 수 있습니다. (예: <code>@eaDir/</code>, <code>#recycle/</code>, <code>*.tmp</code>, <code>*.sample.cbz</code>)<br>폴더 내 <strong>.bookoasisignore 파일</strong>로도 개별 설정 가능합니다.</p>
                                     </div>
 
                                     <!-- HDD 적극 웜업 설정 -->
-                                    {% call checkbox_row('setting-hdd-aggressive-warmup', 'HDD_AGGRESSIVE_WARMUP', i18n_key='settings.hdd_aggressive_warmup_label', extra_class='settings-checkbox-row--divider', input_class='settings-checkbox-input--blue') %}HDD 환경시 체크 (적극 웜업){% endcall %}
+                                    {% call checkbox_row('setting-hdd-aggressive-warmup', 'HDD_AGGRESSIVE_WARMUP', i18n_key='settings.hdd_aggressive_warmup_label', extra_class='settings-checkbox-row--divider', input_class='settings-checkbox-input--blue') %}HDD에서 스캔 전 디스크 예열 강화{% endcall %}
 
                                     <!-- 성인 장르/태그 키워드 (콘텐츠 등급 판정용) -->
                                     <div class="library-form-group" style="margin-top: 1rem;">
                                         <label for="setting-adult-genre-tag-keywords" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-user-shield" style="color: #ef4444; margin-right: 0.3rem;"></i> <span data-i18n="settings.adult_genre_tag_keywords_label">성인 장르/태그 키워드 (콘텐츠 등급)</span>
+                                            <i aria-hidden="true" class="fa-solid fa-user-shield" style="color: #ef4444; margin-right: 0.3rem;"></i> <span data-i18n="settings.adult_genre_tag_keywords_label">성인 장르/태그 키워드 (콘텐츠 등급)</span>
                                         </label>
-                                        <textarea id="setting-adult-genre-tag-keywords" name="ADULT_GENRE_TAG_KEYWORDS" rows="2" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; font-family: monospace; font-size: 0.85rem; line-height: 1.4; resize: vertical;" placeholder="성인, 19금, BL, R18"></textarea>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0; line-height: 1.5;" data-i18n="settings.adult_genre_tag_keywords_desc">일반 도서 DB에서 <strong>장르 또는 태그에 포함되면 성인 등급(18세)으로 취급</strong>할 키워드를 <strong>콤마(,)로 구분</strong>해 입력하세요. 권한 관리 &gt; 콘텐츠 등급에서 사용자별 최대 열람 등급을 설정할 수 있습니다.</p>
+                                        <textarea id="setting-adult-genre-tag-keywords" aria-describedby="setting-adult-genre-tag-keywords-desc" name="ADULT_GENRE_TAG_KEYWORDS" rows="2" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; font-family: monospace; font-size: 0.85rem; line-height: 1.4; resize: vertical;" placeholder="성인, 19금, BL, R18" data-i18n-placeholder="settings.adult_keywords_placeholder"></textarea>
+                                        <p id="setting-adult-genre-tag-keywords-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0; line-height: 1.5;" data-i18n="settings.adult_genre_tag_keywords_desc">일반 도서 DB에서 <strong>장르 또는 태그에 포함되면 성인 등급(18세)으로 취급</strong>할 키워드를 <strong>콤마(,)로 구분</strong>해 입력하세요. 권한 관리 &gt; 콘텐츠 등급에서 사용자별 최대 열람 등급을 설정할 수 있습니다.</p>
                                     </div>
-                                </div>
-                            </div>
-
-                            <!-- ============================================================ -->
-                            <!-- 🗄️ 커버 저장 경로 (COVER_STORAGE_ROOT)                       -->
-                            <!-- ============================================================ -->
-                            <div style="background: rgba(var(--app-panel-rgb), 0.4); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: 8px; padding: 1.25rem;">
-                                <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1.2rem; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 0.6rem;">
-                                    <i class="fa-solid fa-hard-drive" style="color: #38bdf8; font-size: 1.1rem;"></i>
-                                    <h4 style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;">커버 저장 경로</h4>
-                                </div>
-                                <div style="display: flex; flex-direction: column; gap: 0.6rem;">
+                                        <div class="general-section-actions">
+                                            <button type="submit" class="btn-submit" data-i18n="settings.advanced_save_section">변경 사항 저장</button>
+                                            <span role="status" aria-live="polite"></span>
+                                        </div>
+                                    </fieldset>
+                                </form>
+                            </details>
+                            <details class="general-settings-section">
+                                <summary><i aria-hidden="true" class="fa-solid fa-hard-drive" style="color: #38bdf8; font-size: 1.1rem;"></i> <span data-i18n="settings.advanced_covers">표지 저장 경로</span></summary>
+                                <form data-general-section="covers" novalidate>
+                                    <fieldset disabled>
                                     <div class="library-form-group">
                                         <label for="setting-cover-storage-root" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-folder-tree" style="color: #38bdf8; margin-right: 0.3rem;"></i> 커버 이미지 저장 루트 경로 (절대경로)
+                                            <i aria-hidden="true" class="fa-solid fa-folder-tree" style="color: #38bdf8; margin-right: 0.3rem;"></i> <span data-i18n="settings.advanced_cover_root">커버 이미지 저장 루트 경로 (절대경로)</span>
                                         </label>
-                                        <input type="text" id="setting-cover-storage-root" name="COVER_STORAGE_ROOT" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;" placeholder="비워두면 기본값(./covers) 사용">
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0; line-height: 1.5;">
-                                            비워두면 기존과 동일하게 프로젝트 내 <code>./covers</code>에 저장됩니다. 다른 마운트된
-                                            디스크로 바꾸려면 그 경로의 절대경로를 입력하세요. <strong style="color: #fbbf24;">Docker
-                                            환경이면 이 경로를 컨테이너 안에도 별도 볼륨으로 마운트해야 합니다</strong> (라이브러리
-                                            물리 경로와 동일한 책임 분담). 저장 즉시(재시작 없이) 새 커버부터 이 경로에
-                                            쌓이기 시작하며, <strong>기존에 저장된 커버 파일은 자동으로 옮겨지지 않습니다</strong> —
-                                            아래 버튼으로 명시적으로 이관하세요.
-                                        </p>
+                                        <input type="text" id="setting-cover-storage-root" aria-describedby="setting-cover-storage-root-desc" name="COVER_STORAGE_ROOT" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;" placeholder="비워 두면 기본값(./covers) 사용" data-i18n-placeholder="settings.cover_root_placeholder">
+                                        <p id="setting-cover-storage-root-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0; line-height: 1.5;" data-i18n="settings.cover_root_desc">비워 두면 지금처럼 프로젝트 안의 <code>./covers</code>에 저장합니다. 다른 디스크를 쓰려면 절대 경로를 입력하세요. <strong>Docker에서는 이 경로를 컨테이너에도 볼륨으로 마운트해야 합니다.</strong> 저장하면 재시작 없이 새 표지부터 이 경로에 쌓이며, <strong>기존 표지는 자동으로 옮겨지지 않습니다</strong>. 아래 버튼으로 옮기세요.</p>
                                     </div>
                                     <div style="display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap;">
-                                        <button type="button" data-role="cover-storage-migrate" class="btn-toggle" style="background: color-mix(in srgb, #38bdf8 70%, black); color: #fff; border: none; padding: 0.55rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 0.3rem;">
-                                            <i class="fa-solid fa-truck-fast"></i> 기존 커버 파일을 새 경로로 이관
+                                        <button type="button" data-role="cover-storage-migrate" class="btn-toggle" style="background: color-mix(in srgb, #38bdf8 60%, black); color: #fff; border: none; padding: 0.55rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 0.3rem;">
+                                            <i aria-hidden="true" class="fa-solid fa-truck-fast"></i> <span data-i18n="settings.advanced_migrate_covers">기존 커버 파일을 새 경로로 이관</span>
                                         </button>
                                         <span id="cover-storage-migrate-result" style="font-size: 0.82rem; color: var(--app-text-muted);"></span>
                                     </div>
-                                </div>
-                            </div>
-
-                            <!-- ============================================================ -->
-                            <!-- 🎨 커스텀 테마 (themes/*.yaml)                                -->
-                            <!-- ============================================================ -->
-                            <div style="background: rgba(var(--app-panel-rgb), 0.4); border: 1px solid color-mix(in srgb, var(--app-accent) 20%, transparent); border-radius: 8px; padding: 1.25rem;">
-                                <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1.2rem; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 0.6rem;">
-                                    <i class="fa-solid fa-palette" style="color: var(--app-accent); font-size: 1.1rem;"></i>
-                                    <h4 style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;">커스텀 테마</h4>
-                                </div>
-                                <div style="display: flex; flex-direction: column; gap: 0.6rem;">
-                                    <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0; line-height: 1.5;">
-                                        서버의 <code>themes/</code> 디렉토리에 규격에 맞는 <code>.yaml</code> 파일을 넣으면
-                                        "내 설정" 탭의 테마 선택 목록에 자동으로 나타납니다. 작성 규격은
-                                        <code>themes/README.md</code>를 참고하세요. 파일을 새로 넣거나 수정했다면
-                                        아래 버튼으로 다시 스캔하세요 (서버 재시작 불필요).
-                                    </p>
+                                        <div class="general-section-actions">
+                                            <button type="submit" class="btn-submit" data-i18n="settings.advanced_save_section">변경 사항 저장</button>
+                                            <span role="status" aria-live="polite"></span>
+                                        </div>
+                                    </fieldset>
+                                </form>
+                            </details>
+                            <details class="general-settings-section">
+                                <summary><i aria-hidden="true" class="fa-solid fa-palette" style="color: var(--app-accent); font-size: 1.1rem;"></i> <span data-i18n="settings.advanced_themes">커스텀 테마</span></summary>
+                                <form data-general-section="themes" novalidate>
+                                    <fieldset disabled>
+                                    <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0; line-height: 1.5;" data-i18n="settings.themes_desc">서버의 <code>themes/</code> 폴더에 규격에 맞는 <code>.yaml</code> 파일을 넣으면 ‘내 설정’의 테마 목록에 나타납니다. 규격은 <code>themes/README.md</code>를 보세요. 파일을 추가하거나 고쳤다면 아래 버튼으로 다시 스캔하세요(재시작 불필요).</p>
                                     <div style="display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap;">
-                                        <button type="button" data-role="custom-theme-rescan" class="btn-toggle" style="background: color-mix(in srgb, var(--app-accent) 70%, black); color: var(--app-accent-contrast); border: none; padding: 0.55rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 0.3rem;">
-                                            <i class="fa-solid fa-rotate"></i> 커스텀 테마 다시 스캔
+                                        <button type="button" data-role="custom-theme-rescan" class="btn-toggle" style="background: color-mix(in srgb, var(--app-accent) 85%, black); color: var(--app-accent-contrast); border: none; padding: 0.55rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 0.3rem;">
+                                            <i aria-hidden="true" class="fa-solid fa-rotate"></i> <span data-i18n="settings.advanced_rescan_themes">커스텀 테마 다시 스캔</span>
                                         </button>
                                         <span id="custom-theme-rescan-result" style="font-size: 0.82rem; color: var(--app-text-muted);"></span>
                                     </div>
-                                </div>
-                            </div>
-
-                            <!-- ============================================================ -->
-                            <!-- ⚙️ 3. 시스템 및 메모리 리소스 (System & Memory Resources)     -->
-                            <!-- ============================================================ -->
-                            <div style="background: rgba(var(--app-panel-rgb), 0.4); border: 1px solid rgba(52, 211, 153, 0.2); border-radius: 8px; padding: 1.25rem;">
-                                <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1.2rem; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 0.6rem;">
-                                    <i class="fa-solid fa-microchip" style="color: #34d399; font-size: 1.1rem;"></i>
-                                    <h4 style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;">시스템 및 메모리 리소스 설정</h4>
-                                </div>
-                                <div style="display: flex; flex-direction: column; gap: 1.25rem;">
-
+                                    </fieldset>
+                                </form>
+                            </details>
+                            <details class="general-settings-section">
+                                <summary><i aria-hidden="true" class="fa-solid fa-microchip" style="color: #34d399; font-size: 1.1rem;"></i> <span data-i18n="settings.advanced_system">메모리·데이터베이스·시간대</span></summary>
+                                <form data-general-section="system" novalidate>
+                                    <fieldset disabled>
                                     <!-- 스캐너 시스템 여유 메모리 하한 -->
                                     <div class="library-form-group">
                                         <label for="setting-system-mem-limit" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-memory" style="color: #34d399; margin-right: 0.3rem;"></i> <span data-i18n="settings.sys_mem_label">스캐너 시스템 여유 메모리 하한 (MB)</span>
+                                            <i aria-hidden="true" class="fa-solid fa-memory" style="color: #34d399; margin-right: 0.3rem;"></i> <span data-i18n="settings.sys_mem_label">스캐너 시스템 여유 메모리 하한 (MB)</span>
                                         </label>
-                                        <input type="number" id="setting-system-mem-limit" name="SYSTEM_MEM_LIMIT" min="512" max="16384" step="256" value="1536" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;">
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.sys_mem_desc">시스템 가용 메모리가 이 값 미만으로 떨어지면 스캔을 중단합니다. (기본 1536MB)</p>
+                                        <input type="number" id="setting-system-mem-limit" aria-describedby="setting-system-mem-limit-desc" name="SYSTEM_MEM_LIMIT" data-empty-value="1536" min="512" max="16384" step="256" value="1536" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;">
+                                        <p id="setting-system-mem-limit-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.sys_mem_desc">스캐너 동작 중 시스템 전체 가용 메모리가 이 값(MB) 미만으로 떨어지면 스캔 작업을 일시 중단하여 시스템 뻗음을 방지합니다. (기본 1536MB)</p>
                                     </div>
 
                                     <!-- 스캐너 프로세스 최대 메모리 사용량 -->
                                     <div class="library-form-group">
                                         <label for="setting-process-rss-limit" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-server" style="color: #34d399; margin-right: 0.3rem;"></i> <span data-i18n="settings.proc_rss_label">스캐너 프로세스 최대 메모리 사용량 (MB)</span>
+                                            <i aria-hidden="true" class="fa-solid fa-server" style="color: #34d399; margin-right: 0.3rem;"></i> <span data-i18n="settings.proc_rss_label">스캐너 프로세스 최대 메모리 사용량 (MB)</span>
                                         </label>
-                                        <input type="number" id="setting-process-rss-limit" name="PROCESS_RSS_LIMIT" min="512" max="16384" step="256" value="2048" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;">
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.proc_rss_desc">프로세스 점유 메모리가 이 값을 초과할 경우 스캔을 안전 재시작합니다. (기본 2048MB)</p>
+                                        <input type="number" id="setting-process-rss-limit" aria-describedby="setting-process-rss-limit-desc" name="PROCESS_RSS_LIMIT" data-empty-value="2048" min="512" max="16384" step="256" value="2048" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;">
+                                        <p id="setting-process-rss-limit-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.proc_rss_desc">스캐너 자체 프로세스가 소모하는 메모리가 이 값(MB)을 초과할 경우 안전하게 스캔을 종료 및 재시작하여 메모리 누수를 방지합니다. (기본 2048MB)</p>
                                     </div>
 
                                     <!-- DB 커넥션 풀 크기 -->
                                     <div class="library-form-group">
                                         <label for="setting-db-pool-size" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-database" style="color: #34d399; margin-right: 0.3rem;"></i> <span data-i18n="settings.db_pool_label">DB 커넥션 풀 크기 (최대 50개 제한)</span>
+                                            <i aria-hidden="true" class="fa-solid fa-database" style="color: #34d399; margin-right: 0.3rem;"></i> <span data-i18n="settings.db_pool_label">DB pool 크기 (최대 50)</span>
                                         </label>
-                                        <input type="number" id="setting-db-pool-size" name="DB_POOL_SIZE" min="1" max="50" value="10" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;" required>
+                                        <input type="number" id="setting-db-pool-size" aria-describedby="setting-db-pool-size-desc" name="DB_POOL_SIZE" min="1" max="50" value="10" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;" required>
+                                        <p id="setting-db-pool-size-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.db_pool_desc">SQLite 또는 MariaDB 연결을 재사용하는 개수입니다(1~50). 저장한 작업 프로세스는 다음 연결부터 새 크기를 쓰고, 다른 작업 프로세스는 30초 안에 새 값을 읽습니다.</p>
                                     </div>
 
                                     <!-- 크론 스케줄 타임존 -->
                                     <div class="library-form-group">
                                         <label for="setting-timezone" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-earth-asia" style="color: #34d399; margin-right: 0.3rem;"></i> <span data-i18n="settings.timezone_label">크론 스케줄 타임존 (Timezone)</span>
+                                            <i aria-hidden="true" class="fa-solid fa-earth-asia" style="color: #34d399; margin-right: 0.3rem;"></i> <span data-i18n="settings.timezone_label">예약 실행 시간대</span>
                                         </label>
-                                        <select id="setting-timezone" name="TIMEZONE" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; cursor: pointer;">
-                                            <option value="UTC">UTC (Universal Coordinated Time)</option>
-                                            <option value="Asia/Seoul">Asia/Seoul (한국 표준시, KST)</option>
-                                            <option value="Asia/Tokyo">Asia/Tokyo (일본 표준시)</option>
-                                            <option value="Asia/Shanghai">Asia/Shanghai (중국 표준시)</option>
-                                            <option value="America/New_York">America/New_York (미국 동부 시간)</option>
-                                            <option value="America/Los_Angeles">America/Los_Angeles (미국 태평양 시간)</option>
-                                            <option value="Europe/London">Europe/London (런던 시간)</option>
-                                            <option value="Europe/Paris">Europe/Paris (파리 시간)</option>
+                                        <select id="setting-timezone" aria-describedby="setting-timezone-desc" name="TIMEZONE" data-default="UTC" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; cursor: pointer;">
+                                            <option value="UTC" data-i18n="settings.tz_utc">UTC (협정 세계시)</option>
+                                            <option value="Asia/Seoul" data-i18n="settings.tz_asia_seoul">Asia/Seoul (한국 표준시, KST)</option>
+                                            <option value="Asia/Tokyo" data-i18n="settings.tz_asia_tokyo">Asia/Tokyo (일본 표준시)</option>
+                                            <option value="Asia/Shanghai" data-i18n="settings.tz_asia_shanghai">Asia/Shanghai (중국 표준시)</option>
+                                            <option value="America/New_York" data-i18n="settings.tz_america_new_york">America/New_York (미국 동부 시간)</option>
+                                            <option value="America/Los_Angeles" data-i18n="settings.tz_america_los_angeles">America/Los_Angeles (미국 태평양 시간)</option>
+                                            <option value="Europe/London" data-i18n="settings.tz_europe_london">Europe/London (영국 시간)</option>
+                                            <option value="Europe/Paris" data-i18n="settings.tz_europe_paris">Europe/Paris (중앙유럽 시간)</option>
                                         </select>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.timezone_desc">자동 스캔 등 "몇 시에 실행할지" 크론 예약 시각에만 적용됩니다. 스캔완료시각 등 화면에 표시되는 타임스탬프의 기준시간대를 바꾸려면 docker-compose.yml의 TZ 환경변수를 함께 설정하세요.</p>
+                                        <p id="setting-timezone-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.timezone_desc">자동 스캔처럼 정해진 시각에 실행하는 예약에만 적용됩니다. 스캔 완료 시각처럼 화면에 표시되는 시각의 기준 시간대를 바꾸려면 docker-compose.yml의 TZ 환경 변수도 함께 설정하세요.</p>
                                     </div>
-                                </div>
-                            </div>
-
-                            <!-- ============================================================ -->
-                            <!-- 🔐 4. 네트워크 및 보안 설정 (Network & Security Settings)    -->
-                            <!-- ============================================================ -->
-                            <div style="background: rgba(var(--app-panel-rgb), 0.4); border: 1px solid rgba(248, 113, 113, 0.2); border-radius: 8px; padding: 1.25rem;">
-                                <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1.2rem; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 0.6rem;">
-                                    <i class="fa-solid fa-shield-halved" style="color: #f87171; font-size: 1.1rem;"></i>
-                                    <h4 style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;">네트워크 및 보안 설정</h4>
-                                </div>
-                                <div style="display: flex; flex-direction: column; gap: 1.25rem;">
-
+                                        <div class="general-section-actions">
+                                            <button type="submit" class="btn-submit" data-i18n="settings.advanced_save_section">변경 사항 저장</button>
+                                            <span role="status" aria-live="polite"></span>
+                                        </div>
+                                    </fieldset>
+                                </form>
+                            </details>
+                            <details class="general-settings-section">
+                                <summary><i aria-hidden="true" class="fa-solid fa-shield-halved" style="color: #f87171; font-size: 1.1rem;"></i> <span data-i18n="settings.advanced_network">네트워크 및 보안</span></summary>
+                                <form data-general-section="network" novalidate>
+                                    <fieldset disabled>
                                     <!-- rclone 원격 제어 주소 -->
                                     <div class="library-form-group">
                                         <label for="setting-rclone-rc-url" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-network-wired" style="color: #f87171; margin-right: 0.3rem;"></i> <span data-i18n="settings.rclone_rc_label">rclone 원격 제어(RC) API 주소</span>
+                                            <i aria-hidden="true" class="fa-solid fa-network-wired" style="color: #f87171; margin-right: 0.3rem;"></i> <span data-i18n="settings.rclone_rc_label">rclone 원격 제어(RC) API 주소</span>
                                         </label>
-                                        <input type="text" id="setting-rclone-rc-url" name="RCLONE_RC_URL" value="http://localhost:5572" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none;">
+                                        <input type="text" id="setting-rclone-rc-url" aria-describedby="setting-rclone-rc-url-desc" name="RCLONE_RC_URL" data-empty-value="http://localhost:5572" value="http://localhost:5572" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px;">
+                                        <p id="setting-rclone-rc-url-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.rclone_rc_desc">스캔 전에 원격 마운트(예: 구글 드라이브)의 VFS 캐시를 새로 고칠 때 스캐너가 부르는 rclone RC 서버 주소입니다. 쉼표(,)로 여러 주소를 적을 수 있습니다(예: http://localhost:5572, http://localhost:5573). 서재 설정에 Rclone RC API 주소를 따로 적은 서재는 그 주소를 씁니다.</p>
                                     </div>
 
                                     <!-- Proxy Header Auth (SSO) -->
                                     <div class="library-form-group" style="background: rgba(239, 68, 68, 0.05); padding: 1rem; border-radius: 6px; border: 1px dashed rgba(239, 68, 68, 0.3);">
                                         <label for="setting-proxy-header-auth" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-lock" style="color: #ef4444; margin-right: 0.3rem;"></i> <span data-i18n="settings.proxy_auth_label">Proxy Header Auth (리버스 프록시 자동 로그인)</span>
+                                            <i aria-hidden="true" class="fa-solid fa-lock" style="color: #ef4444; margin-right: 0.3rem;"></i> <span data-i18n="settings.proxy_auth_label">리버스 프록시 헤더로 자동 로그인 (SSO)</span>
                                         </label>
-                                        <select id="setting-proxy-header-auth" name="PROXY_HEADER_AUTH" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; cursor: pointer;">
+                                        <select id="setting-proxy-header-auth" aria-describedby="setting-proxy-header-auth-desc" name="PROXY_HEADER_AUTH" data-default="0" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; cursor: pointer;">
                                             <option value="0" data-i18n="settings.disabled_default">비활성화 (기본값)</option>
                                             <option value="1" data-i18n="settings.enabled_risk">활성화 (위험성 인지 후 사용)</option>
                                         </select>
-                                        <p style="font-size: 0.78rem; color: #f87171; margin: 0.6rem 0 0 0; line-height: 1.4;" data-i18n="settings.proxy_auth_desc">
-                                            <strong>[경고]</strong> 리버스 프록시(Authentik, Authelia 등)가 앞단에 구축된 홈랩 환경에서만 활성화하세요.
-                                        </p>
+                                        <p id="setting-proxy-header-auth-desc" style="font-size: 0.78rem; color: var(--app-danger-text, #f87171); margin: 0.6rem 0 0 0; line-height: 1.4;" data-i18n="settings.proxy_auth_desc"><strong>[경고]</strong> 리버스 프록시(Authentik, Authelia 등)가 앞단에 구축된 홈랩 환경에서만 활성화하세요. 이 옵션을 켜면 Remote-User 등 HTTP 헤더의 유저명을 신뢰하여 비밀번호 없이 세션을 강제 생성합니다. 외부망에 직접 노출된 상태로 켤 경우 심각한 보안 취약점이 됩니다!</p>
                                     </div>
 
                                     <!-- MCP 쓰기 도구 허용 -->
                                     <div class="library-form-group" style="background: rgba(239, 68, 68, 0.05); padding: 1rem; border-radius: 6px; border: 1px dashed rgba(239, 68, 68, 0.3);">
                                         <label for="setting-mcp-write-enabled" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-pen-to-square" style="color: #ef4444; margin-right: 0.3rem;"></i> MCP 쓰기 도구 허용
+                                            <i aria-hidden="true" class="fa-solid fa-pen-to-square" style="color: #ef4444; margin-right: 0.3rem;"></i> <span data-i18n="settings.advanced_mcp_write">MCP 쓰기 도구 허용</span>
                                         </label>
-                                        <select id="setting-mcp-write-enabled" name="MCP_WRITE_ENABLED" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; cursor: pointer;">
-                                            <option value="0">비활성화 (기본값)</option>
-                                            <option value="1">활성화 (Claude 등 MCP 클라이언트가 도서 메타데이터를 직접 수정 가능)</option>
+                                        <select id="setting-mcp-write-enabled" aria-describedby="setting-mcp-write-enabled-desc" name="MCP_WRITE_ENABLED" data-default="0" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; cursor: pointer;">
+                                            <option value="0" data-i18n="settings.disabled_default">비활성화 (기본값)</option>
+                                            <option value="1" data-i18n="settings.advanced_mcp_write_on">활성화 (Claude 등 MCP 클라이언트가 도서 메타데이터를 직접 수정 가능)</option>
                                         </select>
-                                        <p style="font-size: 0.78rem; color: #f87171; margin: 0.6rem 0 0 0; line-height: 1.4;">
-                                            <strong>[경고]</strong> MCP(tools/mcp_server.py)의 장르/태그 수정, 즐겨찾기 일괄 처리 등
-                                            쓰기 도구를 허용합니다. 코어나 플러그인 코드/파일은 절대 건드리지 않으며 서재 DB 메타데이터만
-                                            변경 가능합니다. 모든 변경은 <code>logs/mcp_write_audit.log</code>에 기록됩니다. 자세한 내용은
-                                            <code>docs/guide_mcp_server.md</code>를 참고하세요.
-                                        </p>
+                                        <p id="setting-mcp-write-enabled-desc" style="font-size: 0.78rem; color: var(--app-danger-text, #f87171); margin: 0.6rem 0 0 0; line-height: 1.4;" data-i18n="settings.mcp_write_desc"><strong>[경고]</strong> MCP(tools/mcp_server.py)의 쓰기 도구를 허용합니다. 시리즈의 장르·태그·작가 같은 메타데이터를 고치고, 즐겨찾기를 한꺼번에 등록·해제할 수 있습니다. 여러 시리즈를 한꺼번에 고치거나 500권이 넘는 즐겨찾기를 바꾸는 작업은 바로 반영되지 않고 ‘MCP 승인 대기’에서 승인해야 반영됩니다. 코드와 파일은 건드리지 않고 서재 DB만 바꾸며, 모든 변경은 <code>logs/mcp_write_audit.log</code>에 기록됩니다. 자세한 내용은 <code>docs/guide_mcp_server.md</code>를 보세요.</p>
                                     </div>
-                                </div>
-                            </div>
-
-                            <!-- ============================================================ -->
-                            <!-- 🎬 5. 영상 강좌 트랜스코딩 설정 (Video Transcoding, 실험적)  -->
-                            <!-- ============================================================ -->
-                            <div style="background: rgba(var(--app-panel-rgb), 0.4); border: 1px solid rgba(192, 132, 252, 0.2); border-radius: 8px; padding: 1.25rem;">
-                                <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1.2rem; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 0.6rem;">
-                                    <i class="fa-solid fa-film" style="color: var(--app-accent-hover); font-size: 1.1rem;"></i>
-                                    <h4 style="margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700;">영상 강좌 트랜스코딩 설정 (실험적)</h4>
-                                </div>
-                                <div style="display: flex; flex-direction: column; gap: 1.25rem;">
-
-                                    <div style="background: rgba(192, 132, 252, 0.08); border: 1px dashed rgba(192, 132, 252, 0.3); border-radius: 6px; padding: 0.8rem 1rem; font-size: 0.8rem; color: var(--app-text-muted); line-height: 1.7;">
-                                        <strong style="color: var(--app-accent-hover);">자동 재생 정책 (수동 스위치 없음)</strong><br>
-                                        1) 브라우저가 원본을 직접 재생할 수 있으면(mp4/webm + H.264/VP8/VP9 + AAC/Opus 등) 항상 원본을 그대로 스트리밍합니다.<br>
-                                        2) 직접 재생이 안 되는 파일(MKV 컨테이너 등)만 아래 ffmpeg 폴백을 자동으로 거칩니다.<br>
-                                        3) 폴백 시 기본은 CPU(libx264) 인코딩이며, 아래 점검에서 VAAPI가 감지되면 자동으로 VAAPI 인코딩을 사용합니다.<br>
-                                        각 항목별 실제 재생 가능 여부는 스캔 후 백그라운드(Lazy) 분석이 끝나야 확정됩니다.
-                                    </div>
+                                        <div class="general-section-actions">
+                                            <button type="submit" class="btn-submit" data-i18n="settings.advanced_save_section">변경 사항 저장</button>
+                                            <span role="status" aria-live="polite"></span>
+                                        </div>
+                                    </fieldset>
+                                </form>
+                            </details>
+                            <details class="general-settings-section">
+                                <summary><i aria-hidden="true" class="fa-solid fa-film" style="color: var(--app-accent-text); font-size: 1.1rem;"></i> <span data-i18n="settings.advanced_video">영상 트랜스코딩</span></summary>
+                                <form data-general-section="video" novalidate>
+                                    <fieldset disabled>
+                                    <div style="background: rgba(192, 132, 252, 0.08); border: 1px dashed rgba(192, 132, 252, 0.3); border-radius: 6px; padding: 0.8rem 1rem; font-size: 0.8rem; color: var(--app-text-muted); line-height: 1.7;" data-i18n="settings.video_policy_desc"><strong>자동 재생 방식 (수동 스위치 없음)</strong><br>1) 브라우저가 원본을 직접 재생할 수 있으면(mp4/webm + H.264/VP8/VP9 + AAC/Opus 등) 원본을 그대로 스트리밍합니다.<br>2) 직접 재생할 수 없는 파일(MKV 등)만 아래 ffmpeg 대체 인코딩을 거칩니다.<br>3) 대체 인코딩은 기본적으로 CPU(libx264)를 쓰고, 아래 점검에서 VAAPI가 감지되면 VAAPI를 씁니다.<br>파일별 재생 가능 여부는 스캔 뒤 백그라운드 분석이 끝나야 확정됩니다.</div>
 
                                     <!-- VAAPI 지원 여부 체크 -->
                                     <div class="library-form-group">
-                                        <label style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-microchip" style="color: var(--app-accent-hover); margin-right: 0.3rem;"></i> 하드웨어 가속(VAAPI) 사용 가능 여부 점검
+                                        <label for="setting-vaapi-device-path" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
+                                            <i aria-hidden="true" class="fa-solid fa-microchip" style="color: var(--app-accent-text); margin-right: 0.3rem;"></i> <span data-i18n="settings.advanced_vaapi_path">하드웨어 가속(VAAPI) 장치 경로</span>
                                         </label>
                                         <div style="display: flex; gap: 0.5rem; align-items: center; max-width: 480px; width: 100%; flex-wrap: wrap;">
-                                            <input type="text" id="setting-vaapi-device-path" name="FFMPEG_VAAPI_DEVICE" value="/dev/dri/renderD128" style="flex: 1; min-width: 200px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; font-family: monospace; font-size: 0.85rem;">
-                                            <button type="button" id="btn-check-vaapi" style="background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, black) 100%); color: var(--app-accent-contrast); border: none; padding: 0.6rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 0.3rem; height: 38px;">
-                                                <i class="fa-solid fa-magnifying-glass"></i> 지금 점검
+                                            <input type="text" id="setting-vaapi-device-path" aria-describedby="setting-vaapi-device-path-desc" name="FFMPEG_VAAPI_DEVICE" data-empty-value="/dev/dri/renderD128" value="/dev/dri/renderD128" style="flex: 1 1 12rem; min-width: 0; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; font-family: monospace; font-size: 0.85rem;">
+                                            <button type="button" id="btn-check-vaapi" aria-describedby="setting-vaapi-device-path-desc" style="background: linear-gradient(135deg, var(--app-accent) 0%, var(--app-accent-deep) 100%); color: var(--app-accent-contrast); border: none; padding: 0.6rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 0.3rem; height: 38px;">
+                                                <i aria-hidden="true" class="fa-solid fa-magnifying-glass"></i> <span data-i18n="settings.advanced_vaapi_check">VAAPI 점검</span>
                                             </button>
                                         </div>
-                                        <div id="vaapi-check-result" style="display: none; margin-top: 0.6rem; padding: 0.8rem 1rem; border-radius: 6px; font-size: 0.82rem; line-height: 1.6; white-space: pre-wrap; font-family: monospace; max-width: 700px; max-height: 260px; overflow-y: auto;"></div>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;">서버(컨테이너)에서 ffmpeg가 VAAPI 하드웨어 가속을 실제로 사용할 수 있는지(빌드 지원 + 인코더 + <code>/dev/dri</code> 디바이스 패스스루 + vainfo 드라이버 응답)를 단계별로 점검합니다. 도커라면 <code>docker-compose.yml</code>에 <code>devices: - /dev/dri:/dev/dri</code>가 있어야 디바이스가 잡힙니다. <strong style="color: var(--app-accent-hover);">점검 버튼을 누르면 이 서버 경로 값도 함께 저장되고, 결과가 즉시 실제 스트리밍 판단에도 반영됩니다.</strong></p>
+                                        <div id="vaapi-check-result" role="status" aria-live="polite" style="display: none; margin-top: 0.6rem; padding: 0.8rem 1rem; border-radius: 6px; border: 1px solid var(--app-border); background: var(--app-input-bg); color: var(--app-text-primary); font-size: 0.82rem; line-height: 1.6; max-width: 700px; max-height: 260px; overflow-y: auto; overflow-wrap: anywhere;"></div>
+                                        <p id="setting-vaapi-device-path-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.vaapi_check_desc">서버(컨테이너)의 ffmpeg가 VAAPI 하드웨어 가속을 실제로 쓸 수 있는지(빌드 지원, 인코더, <code>/dev/dri</code> 장치 연결, vainfo 드라이버 응답)를 단계별로 점검합니다. Docker라면 <code>docker-compose.yml</code>에 <code>devices: - /dev/dri:/dev/dri</code>가 있어야 장치가 보입니다. <strong>점검 버튼을 누르면 이 장치 경로도 함께 저장되고, 결과가 실제 스트리밍 판단에 바로 반영됩니다.</strong></p>
                                     </div>
 
                                     <!-- CPU/기타 GPU 폴백 인코딩 파라미터 -->
                                     <div class="library-form-group">
                                         <label for="setting-ffmpeg-transcode-args" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-terminal" style="color: var(--app-accent-hover); margin-right: 0.3rem;"></i> 기본 폴백 인코딩 파라미터 (VAAPI 미감지 시 사용)
+                                            <i aria-hidden="true" class="fa-solid fa-terminal" style="color: var(--app-accent-text); margin-right: 0.3rem;"></i> <span data-i18n="settings.advanced_ffmpeg_args">기본 폴백 인코딩 파라미터 (VAAPI 미감지 시 사용)</span>
                                         </label>
-                                        <textarea id="setting-ffmpeg-transcode-args" name="FFMPEG_TRANSCODE_ARGS" rows="2" style="width: 100%; max-width: 700px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; font-family: monospace; font-size: 0.85rem; line-height: 1.4; resize: vertical;" placeholder="-c:v libx264 -preset veryfast -crf 23 -c:a aac -b:a 128k"></textarea>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0; line-height: 1.6;">
-                                            비워두면 기본값(<code>-c:v libx264 -preset veryfast -crf 23 -c:a aac -b:a 128k</code>, CPU 소프트웨어 인코딩)을 사용합니다. 입력/출력 파일 인자는 서버가 자동으로 붙이므로 중간 인코딩 옵션만 적으세요.<br>
-                                            <strong style="color: var(--app-accent-hover);">NVIDIA GPU(NVENC, 예: P600 등)가 있다면</strong> VAAPI 전용 자동 판별은 별도로 만들지 않았으니, 이 필드에 직접 NVENC 옵션을 넣으면 됩니다(호스트에 NVIDIA 드라이버 + <code>nvidia-container-toolkit</code> 설치 및 <code>docker-compose.yml</code>의 NVIDIA GPU 예약 설정 활성화가 선행되어야 함):<br>
-                                            <code>-c:v h264_nvenc -preset p4 -tune ll -c:a aac -b:a 128k</code><br>
-                                            ffmpeg가 이 서버에서 NVENC를 실제로 쓸 수 있는지는 <code>ffmpeg -h encoder=h264_nvenc</code> 및 <code>nvidia-smi</code> 명령을 컨테이너 안에서 직접 실행해 확인하세요(VAAPI처럼 자동 점검 버튼은 제공하지 않습니다).
-                                        </p>
+                                        <textarea id="setting-ffmpeg-transcode-args" aria-describedby="setting-ffmpeg-transcode-args-desc" name="FFMPEG_TRANSCODE_ARGS" rows="2" style="width: 100%; max-width: 700px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; font-family: monospace; font-size: 0.85rem; line-height: 1.4; resize: vertical;" placeholder="-c:v libx264 -preset veryfast -crf 23 -c:a aac -b:a 128k"></textarea>
+                                        <p id="setting-ffmpeg-transcode-args-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0; line-height: 1.6;" data-i18n="settings.ffmpeg_args_desc">비워 두면 기본값(<code>-c:v libx264 -preset veryfast -crf 23 -c:a aac -b:a 128k</code>, CPU 소프트웨어 인코딩)을 씁니다. 입력·출력 파일 인자는 서버가 붙이므로 중간 인코딩 옵션만 적으세요.<br><strong>NVIDIA GPU(NVENC)가 있다면</strong> 이 칸에 NVENC 옵션을 직접 넣으세요. 호스트에 NVIDIA 드라이버와 <code>nvidia-container-toolkit</code>을 설치하고 <code>docker-compose.yml</code>의 NVIDIA GPU 예약 설정을 켜야 합니다:<br><code>-c:v h264_nvenc -preset p4 -tune ll -c:a aac -b:a 128k</code><br>이 서버에서 NVENC를 쓸 수 있는지는 컨테이너 안에서 <code>ffmpeg -h encoder=h264_nvenc</code>와 <code>nvidia-smi</code>를 실행해 확인하세요(VAAPI와 달리 자동 점검 버튼은 없습니다).</p>
                                     </div>
 
                                     <!-- VAAPI 폴백 인코딩 파라미터 -->
                                     <div class="library-form-group">
                                         <label for="setting-ffmpeg-vaapi-args" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-microchip" style="color: var(--app-accent-hover); margin-right: 0.3rem;"></i> VAAPI 폴백 인코딩 파라미터 (VAAPI 감지 시)
+                                            <i aria-hidden="true" class="fa-solid fa-microchip" style="color: var(--app-accent-text); margin-right: 0.3rem;"></i> <span data-i18n="settings.advanced_vaapi_args">VAAPI 폴백 인코딩 파라미터 (VAAPI 감지 시)</span>
                                         </label>
-                                        <textarea id="setting-ffmpeg-vaapi-args" name="FFMPEG_VAAPI_ARGS" rows="2" style="width: 100%; max-width: 700px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; outline: none; font-family: monospace; font-size: 0.85rem; line-height: 1.4; resize: vertical;" placeholder="-vf format=nv12,hwupload -c:v h264_vaapi -qp 24 -c:a aac -b:a 128k"></textarea>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;">비워두면 기본값(<code>-vf format=nv12,hwupload -c:v h264_vaapi -qp 24 -c:a aac -b:a 128k</code>)을 사용합니다. <code>-vaapi_device</code> 옵션은 위 디바이스 경로 값을 서버가 자동으로 붙이므로 여기엔 적지 않아도 됩니다.</p>
+                                        <textarea id="setting-ffmpeg-vaapi-args" aria-describedby="setting-ffmpeg-vaapi-args-desc" name="FFMPEG_VAAPI_ARGS" rows="2" style="width: 100%; max-width: 700px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; font-family: monospace; font-size: 0.85rem; line-height: 1.4; resize: vertical;" placeholder="-vf format=nv12,hwupload -c:v h264_vaapi -qp 24 -c:a aac -b:a 128k"></textarea>
+                                        <p id="setting-ffmpeg-vaapi-args-desc" style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.vaapi_args_desc">비워 두면 기본값(<code>-vf format=nv12,hwupload -c:v h264_vaapi -qp 24 -c:a aac -b:a 128k</code>)을 씁니다. <code>-vaapi_device</code> 옵션은 위 장치 경로로 서버가 붙이므로 적지 않아도 됩니다.</p>
                                     </div>
-                                </div>
-                            </div>
-
-                            <div class="library-form-group" style="background: rgba(var(--app-panel-rgb), 0.3); padding: 1rem; border-radius: 6px; border: 1px dashed rgba(var(--app-panel-border-rgb), 0.25); margin-top: 1rem;">
-                                <label for="client-diag-hours" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                    <i class="fa-solid fa-stethoscope" style="margin-right: 0.3rem;"></i>
-                                    <span data-i18n="settings.gen_client_diag_label">뷰어 진단 로그</span>
-                                </label>
-                                <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center;">
-                                    <select id="client-diag-hours" style="background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.5rem 0.7rem; border-radius: 6px;">
-                                        <option value="1" data-i18n="settings.gen_client_diag_1h">1시간</option>
-                                        <option value="24" selected data-i18n="settings.gen_client_diag_24h">24시간</option>
-                                        <option value="168" data-i18n="settings.gen_client_diag_7d">7일</option>
-                                    </select>
-                                    <button type="button" class="btn-secondary" data-role="client-diag-on" data-i18n="settings.gen_client_diag_on_btn">켜기</button>
-                                    <button type="button" class="btn-secondary" data-role="client-diag-off" data-i18n="settings.gen_client_diag_off_btn">지금 끄기</button>
-                                    <span id="client-diag-status" style="font-size: 0.82rem; color: var(--app-text-secondary);"></span>
-                                </div>
-                                <p style="font-size: 0.78rem; color: var(--app-text-secondary); margin: 0.6rem 0 0; line-height: 1.5;" data-i18n="settings.gen_client_diag_desc">
-                                    켜 둔 동안 뷰어 상태를 별도 로그에 기록합니다. 책 본문·제목·번호는 기록하지 않습니다. 시간이 지나면 자동으로 꺼집니다.
-                                </p>
-                            </div>
-
-                            <div style="margin-top: 0.5rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 1rem; display: flex; justify-content: flex-end;">
-                                <button type="submit" class="btn-submit" style="display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.7rem 1.8rem; font-size: 0.95rem; font-weight: 700; border-radius: 6px; background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, black) 100%); color: var(--app-accent-contrast); border: none; cursor: pointer;">
-                                    <i class="fa-regular fa-floppy-disk"></i> <span data-i18n="settings.btn_save_config">설정 저장</span>
-                                </button>
-                            </div>
-                        </form>
+                                        <div class="general-section-actions">
+                                            <button type="submit" class="btn-submit" data-i18n="settings.advanced_save_section">변경 사항 저장</button>
+                                            <span role="status" aria-live="polite"></span>
+                                        </div>
+                                    </fieldset>
+                                </form>
+                            </details>
+                        </div>
                     </div>
                 </div>
             </div>
-

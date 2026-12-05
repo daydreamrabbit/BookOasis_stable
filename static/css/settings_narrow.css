@@ -1,0 +1,202 @@
+/* 좁은 화면에서 설정 폼과 표가 패널 안에 들어오게 한다.
+   대상: 일반 설정·사용자 관리·권한 관리·키 설정·외부 도메인 탭 (삭제 관리는 settings_trash.css).
+   넓은 화면의 배치는 바꾸지 않는다. 미디어 쿼리 밖에 둔 규칙은 넓은 화면에서 계산 결과가 예전과 같다. */
+
+/* 패널 안쪽 카드의 여백. 인라인 스타일 대신 여기에 두어 휴대폰에서 줄일 수 있게 한다. */
+.settings-narrow-card { padding: 1.5rem; }
+
+/* 일반 설정: 격자 열이 가장 긴 버튼이나 입력란의 최소 폭만큼 넓어져 패널 밖으로 나가던 것을 막는다. */
+#settings-general-form,
+.general-settings-section fieldset { grid-template-columns: minmax(0, 1fr); }
+.general-settings-section { min-width: 0; }
+#settings-tab-general .library-form-group :is(input, select, textarea) { min-width: 0; }
+
+/* 키 설정: 지정된 키를 보여 주는 읽기 전용 칸. 한 줄일 때는 입력란과 같은 모양이다. */
+.shortcut-key-display { resize: none; overflow: hidden; }
+
+/* 외부 도메인: 긴 도메인은 줄을 바꾸고 삭제 버튼은 제 폭을 지킨다. */
+#settings-tab-external-domains .external-domain-row { gap: .6rem; }
+#settings-tab-external-domains .external-domain-pattern { min-width: 0; overflow-wrap: anywhere; }
+#settings-tab-external-domains .btn-remove-external-domain { flex: none; white-space: nowrap; }
+
+/* 권한 표: 칸 안의 사용자 이름은 카드 배치(좁은 화면)에서만 보인다. */
+.permission-check-user { display: none; }
+
+/* 사이드바가 없는 배치: width:100%에 안쪽 여백과 테두리가 더해져 칸보다 넓어지던 입력란을 칸에 맞춘다. */
+@media (max-width: 1200px) {
+    #settings-tab-general .library-form-group :is(input:not([type="checkbox"]):not([type="radio"]), textarea) {
+        box-sizing: border-box;
+    }
+    /* 슬라이더는 브라우저 기본 바깥 여백(2px)만큼 칸 밖으로 나간다. */
+    #settings-tab-general .library-form-group input[type="range"] { margin-inline: 0; }
+}
+
+@media (max-width: 768px) {
+    /* 한글은 낱말 사이에서만 줄을 바꾸고, 공백이 없는 긴 경로와 주소는 필요한 곳에서 끊는다. */
+    #settings-tab-general,
+    #settings-tab-users,
+    #settings-tab-permissions,
+    #settings-tab-keys,
+    #settings-tab-external-domains {
+        word-break: keep-all;
+        overflow-wrap: anywhere;
+    }
+
+    /* 손가락으로 누르는 컨트롤은 44px 이상. 인라인 height(32~38px)보다 min-height가 우선한다. */
+    :is(#settings-tab-general, #settings-tab-users, #settings-tab-permissions, #settings-tab-keys, #settings-tab-external-domains)
+        :is(button, select, textarea, input:not([type="checkbox"]):not([type="radio"])) {
+        box-sizing: border-box;
+        min-height: 44px;
+    }
+    :is(#settings-tab-general, #settings-tab-users, #settings-tab-permissions, #settings-tab-keys, #settings-tab-external-domains) button {
+        min-width: 44px;
+    }
+    :is(#settings-tab-general, #settings-tab-keys) .settings-checkbox-row { min-height: 44px; }
+    #settings-tab-general .settings-checkbox-row label {
+        display: flex;
+        flex: 1;
+        align-items: center;
+        align-self: stretch;
+    }
+
+    /* ── 키 설정 ── */
+    /* 긴 키 목록(ArrowRight, Space, PageDown, VolumeDown)은 잘리지 않고 다음 줄로 넘어간다. */
+    #settings-tab-keys .shortcut-controls-wrap .shortcut-key-display {
+        flex: 1 1 100% !important;
+        line-height: 1.6;
+        field-sizing: content;
+    }
+    /* 고정 단축키: 키 옆에 설명이 들어갈 폭이 없으면 설명을 다음 줄로 내린다(글자가 세로로 쌓이지 않게).
+       설명은 각 줄의 마지막 span이다. */
+    #settings-tab-keys .fixed-key-row { flex-wrap: wrap; }
+    #settings-tab-keys .fixed-key-row > span:last-child { flex: 1 1 9rem; min-width: 0; }
+
+    /* ── 사용자 관리: 표를 사용자별 카드로 쌓는다. 머리글은 화면에서만 숨기고 칸마다 이름표를 붙인다. ── */
+    #settings-tab-users .settings-table { display: block; min-width: 0 !important; }
+    #settings-tab-users .settings-table thead,
+    #settings-tab-permissions .permission-user-table thead,
+    #settings-tab-permissions .permission-matrix-corner {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+    #settings-tab-users .settings-table tbody { display: block; }
+    #settings-tab-users .settings-table tbody tr {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: .65rem .75rem;
+        padding: .9rem .8rem;
+    }
+    #settings-tab-users .settings-table tbody tr + tr { border-top: 1px solid var(--app-border); }
+    #settings-tab-users .settings-table tbody td {
+        display: block;
+        min-width: 0;
+        padding: 0 !important;
+        border: 0;
+        text-align: left !important;
+        white-space: normal;
+    }
+    #settings-tab-users .settings-table tbody td[colspan] { flex: 1 1 100%; padding: 1.2rem 0 !important; text-align: center !important; }
+    #settings-tab-users .user-cell-id { color: var(--app-text-secondary); }
+    #settings-tab-users .user-cell-id::before { content: "#"; }
+    #settings-tab-users .user-cell-name { flex: 1 1 calc(100% - 4rem); font-size: .95rem; }
+    /* 역할 선택 상자가 '역할 저장' 버튼 바로 위에 오도록 상태 칸을 이름 아래로 올린다(초점 순서는 그대로다). */
+    #settings-tab-users :is(.user-cell-default, .user-last-access) { flex: 1 1 8rem; order: 1; }
+    #settings-tab-users .user-cell-role { flex: 1 1 100%; order: 2; }
+    #settings-tab-users .user-cell-actions { flex: 1 1 100%; order: 3; }
+    #settings-tab-users td[data-label]::before {
+        content: attr(data-label);
+        display: block;
+        margin-bottom: .2rem;
+        color: var(--app-text-secondary);
+        font-size: .74rem;
+        font-weight: 600;
+    }
+    #settings-tab-users .user-cell-role select { width: 100%; max-width: 24rem; }
+    #settings-tab-users .user-row-actions { display: flex !important; flex-wrap: wrap; justify-content: flex-start !important; }
+    #settings-tab-users .user-row-actions > * { flex: 1 1 auto; max-width: 15rem; justify-content: center !important; }
+    #settings-tab-users .user-row-actions > button { white-space: normal !important; }
+
+    /* ── 권한 관리: 표를 카드로 쌓는다. ── */
+    #settings-tab-permissions .settings-table { display: block; min-width: 0 !important; }
+    #settings-tab-permissions .settings-table :is(thead, tbody, tr) { display: block; }
+    #settings-tab-permissions .settings-table :is(th, td) {
+        display: block;
+        width: auto !important;
+        min-width: 0 !important;
+        padding: 0 !important;
+        border: 0;
+        text-align: left !important;
+        white-space: normal;
+    }
+    #settings-tab-permissions .settings-table tbody tr { padding: .75rem .8rem; }
+    #settings-tab-permissions .settings-table tbody tr + tr,
+    #settings-tab-permissions .permission-matrix-table tbody tr { border-top: 1px solid var(--app-border); }
+
+    /* 카테고리 × 사용자 표: 카테고리마다 카드 하나, 그 안에 사용자 이름과 체크박스를 한 줄씩 둔다. */
+    #settings-tab-permissions .permission-matrix-table thead tr { padding: .6rem .8rem; }
+    #settings-tab-permissions .permission-matrix-table th[data-username] {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: .2rem .5rem;
+        padding: .25rem 0 !important;
+    }
+    #settings-tab-permissions .permission-matrix-table th[data-username] > div { margin: 0 !important; }
+    #settings-tab-permissions .permission-user-tools { flex: 1 1 auto; justify-content: flex-end !important; }
+    #settings-tab-permissions .permission-matrix-table :is(th, td) button { font-size: .78rem !important; padding: .3rem .6rem !important; }
+    #settings-tab-permissions .settings-table .permission-category-cell {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: .2rem .4rem;
+        font-weight: 700;
+    }
+    #settings-tab-permissions .permission-category-name { flex: 1 1 auto; min-width: 0; }
+    #settings-tab-permissions .permission-row-toggle-all { margin-left: auto !important; }
+    #settings-tab-permissions .permission-check-hit {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: .75rem;
+        min-height: 44px;
+        cursor: pointer;
+    }
+    #settings-tab-permissions .permission-check-user { display: block; min-width: 0; color: var(--app-text-secondary); }
+    #settings-tab-permissions .permission-check-hit input { flex: none; }
+
+    /* 사용자 × 설정 한 개짜리 표: 사용자 이름과 역할을 위에, 스위치나 선택 상자를 아래에 둔다. */
+    #settings-tab-permissions .permission-user-table tbody tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .6rem; }
+    #settings-tab-permissions .permission-user-table td:nth-child(1) { flex: 0 1 auto; }
+    #settings-tab-permissions .permission-user-table td:nth-child(2)::before { content: "("; }
+    #settings-tab-permissions .permission-user-table td:nth-child(2)::after { content: ")"; }
+    #settings-tab-permissions .permission-user-table td:nth-child(3) { flex: 1 1 100%; }
+    #settings-tab-permissions .permission-user-table td label { display: flex !important; min-height: 44px; cursor: pointer; }
+    #settings-tab-permissions .permission-user-table td select { max-width: 100%; }
+
+    /* 권한 복사 패널은 body에 붙으므로 화면 폭 안에 들어오게 좌우를 고정한다. */
+    .permission-copy-panel { left: 12px !important; right: 12px !important; min-width: 0 !important; }
+    .permission-copy-panel label { min-height: 44px; }
+    .permission-copy-panel .permission-copy-apply { min-height: 44px; }
+}
+
+/* 휴대폰: 겹겹이 쌓인 카드의 안쪽 여백을 줄여 글자가 쓸 폭을 넓힌다. */
+@media (max-width: 480px) {
+    :is(#settings-tab-general, #settings-tab-users, #settings-tab-permissions, #settings-tab-external-domains) > .dashboard-section {
+        padding: .75rem .6rem;
+    }
+    .settings-narrow-card { padding: .75rem; }
+    #settings-tab-general .settings-narrow-card { padding: 0; }
+    #settings-tab-general .general-settings-section { padding: 0 .7rem; }
+    #settings-tab-keys .settings-narrow-card { padding: .9rem .8rem; }
+    /* 키 조합(Q Q 또는 Alt + Q)이 한 줄에 들어가도록 간격을 줄인다. */
+    #settings-tab-keys .fixed-key-row { gap: .35rem .4rem !important; }
+    /* field-sizing을 모르는 브라우저에서는 긴 키 목록이 보이도록 두 줄 높이를 준다. */
+    @supports not (field-sizing: content) {
+        #settings-tab-keys .shortcut-key-display { height: calc(3.2em + 1.2rem + 2px); }
+    }
+}

@@ -481,7 +481,7 @@
 }
 
 .btn-fit.active {
-    background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, black) 100%);
+    background: linear-gradient(135deg, var(--app-accent) 0%, var(--app-accent-deep, color-mix(in srgb, var(--app-accent) 70%, black)) 100%);
     color: var(--app-accent-contrast);
     box-shadow: 0 2px 6px color-mix(in srgb, var(--app-accent) 40%, transparent);
 }
@@ -853,12 +853,12 @@
 
 .overlay-tab-btn:hover {
     background: color-mix(in srgb, var(--app-accent) 15%, transparent);
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     border-color: color-mix(in srgb, var(--app-accent) 40%, transparent);
 }
 
 .overlay-tab-btn.active {
-    background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, black) 100%);
+    background: linear-gradient(135deg, var(--app-accent) 0%, var(--app-accent-deep, color-mix(in srgb, var(--app-accent) 70%, black)) 100%);
     color: var(--app-accent-contrast);
     border-color: var(--app-accent);
     box-shadow: 0 0 10px color-mix(in srgb, var(--app-accent) 40%, transparent);
@@ -951,7 +951,7 @@
 
 /* 너비 현재값 배지 */
 .overlay-width-value {
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     font-size: 0.75rem;
     font-weight: 700;
     min-width: 38px;
@@ -1048,7 +1048,7 @@
 }
 
 .btn-overlay-fit.active {
-    background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, black) 100%);
+    background: linear-gradient(135deg, var(--app-accent) 0%, var(--app-accent-deep, color-mix(in srgb, var(--app-accent) 70%, black)) 100%);
     color: var(--app-accent-contrast);
     box-shadow: 0 0 8px color-mix(in srgb, var(--app-accent) 40%, transparent);
 }
@@ -1209,7 +1209,7 @@
 .seekbar-btn:hover {
     background: color-mix(in srgb, var(--app-accent) 20%, transparent);
     border-color: var(--app-accent);
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
 }
 
 /* 현재 페이지 배지 */
@@ -1665,8 +1665,10 @@
     }
 }
 
+/* 이 오버레이는 테마와 무관하게 늘 어둡다. 앱 테마의 label·p 글자색에 덮이지 않게 자기 색을 --viewer-own-ink로 둔다. */
 .comic-loading-text {
-    color: #f1f5f9;
+    --viewer-own-ink: #f1f5f9;
+    color: var(--viewer-own-ink);
     font-size: 1.1rem;
     font-weight: 600;
     margin: 0;
@@ -1674,7 +1676,8 @@
 }
 
 .comic-loading-sub {
-    color: #94a3b8;
+    --viewer-own-ink: #94a3b8;
+    color: var(--viewer-own-ink);
     font-size: 0.85rem;
     text-align: center;
     line-height: 1.6;
@@ -1789,7 +1792,7 @@
     font-size: 0.75rem;
     background: var(--app-accent-soft);
     border: 1px solid var(--app-accent);
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     padding: 0.2rem 0.5rem;
     border-radius: 12px;
     cursor: pointer;
@@ -1871,7 +1874,7 @@
 }
 
 .filter-tab.active {
-    color: var(--app-accent-hover);
+    color: var(--app-accent-text);
     border-bottom-color: var(--app-accent);
 }
 
@@ -2112,7 +2115,8 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
-    color: var(--app-text-muted);
+    --viewer-own-ink: var(--app-text-muted);
+    color: var(--viewer-own-ink);
     font-size: 0.72rem;
     font-weight: 700;
 }
@@ -2436,7 +2440,8 @@ input:checked + .toggle-switch-slider::before {
     flex-direction: column;
     gap: 4px;
     min-width: 92px;
-    color: var(--viewer-theme-text, #f5f5f5);
+    --viewer-own-ink: var(--viewer-theme-text, #f5f5f5);
+    color: var(--viewer-own-ink);
     font-size: 11px;
     font-weight: 600;
 }
@@ -2617,7 +2622,8 @@ input:checked + .toggle-switch-slider::before {
 }
 .ridi-viewer-tools button i { font-size: 17px; }
 .ridi-viewer-tools button:hover { color: var(--viewer-theme-text, #111); background: var(--viewer-panel-soft, rgba(0, 0, 0, .055)); }
-.ridi-viewer-tools button.is-active { color: #1594dc; }
+/* 켜진 도구는 파란 밑줄과 옅은 배경으로 보인다. 하늘색 글자는 넓은 화면의 이름표가 2.3:1까지 떨어져 테마 글자색을 쓴다. */
+.ridi-viewer-tools button.is-active { color: var(--viewer-theme-text, #111); background: color-mix(in srgb, #28aeea 14%, transparent); box-shadow: inset 0 -2px 0 #28aeea; }
 .ridi-viewer-tools button.is-active i { font-weight: 900; }
 
 .hotspot-zone { position: relative; display: flex; align-items: center; }
@@ -2650,7 +2656,8 @@ input:checked + .toggle-switch-slider::before {
     top: 18px;
     left: 0;
     min-width: 68px;
-    color: #595959;
+    /* 고정 회색은 어두운 뷰어 테마에서 1.6:1까지 떨어진다. 테마 글자색에서 만든 보조색을 쓴다. */
+    color: var(--viewer-panel-muted, #595959);
     font-size: 12px;
     text-align: left;
 }
@@ -2788,7 +2795,8 @@ input:checked + .toggle-switch-slider::before {
 .ridi-setting-row { display: flex; align-items: center; justify-content: space-between; min-height: 54px; padding: 7px 16px; border-bottom: 1px solid var(--viewer-panel-border, rgba(255,255,255,.08)); }
 .ridi-setting-row > span { display: flex; align-items: center; gap: 10px; }
 .ridi-setting-row > .ridi-step-control { display: grid; grid-template-columns: 42px 68px 42px; overflow: hidden; border: 1px solid #36aeea; border-radius: 22px; }
-.ridi-setting-row button { height: 34px; border: 0; background: transparent; color: #54c1f4; font-size: 21px; cursor: pointer; }
+/* −/＋ 글자는 밝은 뷰어 테마에서 하늘색으로 1.4:1까지 떨어졌다. 테두리만 파랗게 두고 글자는 테마 글자색을 쓴다. */
+.ridi-setting-row button { height: 34px; border: 0; background: transparent; color: var(--viewer-theme-text, #f5f5f5); font-size: 21px; cursor: pointer; }
 .ridi-setting-row output { display: grid; place-items: center; border-inline: 1px solid #36aeea; color: var(--viewer-theme-text, #f5f5f5); font-size: 12px; font-weight: 700; }
 .ridi-image-settings[hidden], .ridi-page-direction-settings[hidden], .ridi-text-setting[hidden] { display: none !important; }
 .ridi-image-setting-row { padding: 13px 16px; border-bottom: 1px solid var(--viewer-panel-border, rgba(255,255,255,.08)); }
@@ -2796,12 +2804,24 @@ input:checked + .toggle-switch-slider::before {
 .ridi-choice-grid { display: grid; gap: 7px; }
 .ridi-fit-choices, .ridi-direction-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .ridi-choice-grid button { min-height: 38px; border: 1px solid var(--viewer-panel-border, #555); border-radius: 6px; background: var(--viewer-panel-soft, #292929); color: var(--viewer-theme-text, #f5f5f5); cursor: pointer; }
-.ridi-choice-grid button.is-active { border-color: #28aeea; background: color-mix(in srgb, #28aeea 16%, var(--viewer-panel-soft, #292929)); color: #1594dc; font-weight: 700; }
+/* 선택 상태는 파란 테두리·배경으로 보이고, 글자는 테마 글자색을 써서 모든 뷰어 테마에서 읽히게 한다. */
+.ridi-choice-grid button.is-active { border-color: #28aeea; box-shadow: inset 0 0 0 1px #28aeea; background: color-mix(in srgb, #28aeea 16%, var(--viewer-panel-soft, #292929)); color: var(--viewer-theme-text, #f5f5f5); font-weight: 700; }
 .ridi-font-row select { width: min(210px, 56vw); padding: 8px 32px 8px 10px; border: 1px solid var(--viewer-panel-border, #555); border-radius: 6px; background: var(--viewer-panel-soft, #292929); color: var(--viewer-theme-text, #f5f5f5); }
 .ridi-spread-settings { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px 16px; }
 .ridi-spread-settings[hidden] { display: none !important; }
 .ridi-spread-settings button { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; border: 1px solid var(--viewer-panel-border, #555); border-radius: 7px; background: var(--viewer-panel-soft, #292929); color: var(--viewer-theme-text, #f5f5f5); cursor: pointer; }
-.ridi-spread-settings button.is-active { border-color: #28aeea; color: #1594dc; }
+.ridi-spread-settings button.is-active { border-color: #28aeea; box-shadow: inset 0 0 0 1px #28aeea; color: var(--viewer-theme-text, #f5f5f5); font-weight: 700; }
+/* 뷰어를 열 때와 보기 설정을 열 때 초점을 받는 컨테이너다. 화면 전체에 테두리를 그리지 않는다. */
+#media-viewer-modal:focus, #media-viewer-modal .ridi-view-settings:focus { outline: none; }
+/* 라이트·세피아·E-Paper 앱 테마는 label·p·h1~h5 글자색을 !important로 정해 뷰어 안까지 덮는다.
+   그러면 어두운 뷰어 테마에서 책 본문·제목과 보기 설정 라벨이 배경과 거의 같은 색이 된다.
+   뷰어와 뷰어 옆 패널 안에서는 뷰어 테마 글자색을 물려받게 되돌린다(color: currentColor는 물려받은 색이다).
+   자기 글자색을 가진 요소(늘 어두운 불러오기·다음 편 안내, 흰 검색 칸, 그리기 도구 등)까지 물려받게 하면
+   라이트 테마에서 '불러오는 중'이 어두운 배경 위 어두운 글자(1.09:1)가 되었다. 그런 요소는 자기 색을
+   --viewer-own-ink에 적어 두고, 여기서는 그 값을 쓴다. */
+:is([data-app-theme="light"], [data-app-theme="sepia"], [data-app-theme="epaper"]) :is(#media-viewer-modal, #epub-toc-container, .viewer-side-panel) :is(label, p, h1, h2, h3, h4, h5) {
+    color: var(--viewer-own-ink, currentColor) !important;
+}
 
 @media (max-width: 980px) {
     #media-viewer-modal .viewer-title { display: none; }
@@ -2879,11 +2899,18 @@ input:checked + .toggle-switch-slider::before {
 }
 .viewer-side-panel > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 .viewer-side-panel > header button { width: 32px; height: 32px; border: 0; background: transparent; color: var(--viewer-panel-muted, #555); cursor: pointer; }
-.viewer-search-field { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid #ccc; border-radius: 6px; background: #fff; }
+/* 검색 칸은 뷰어 테마와 상관없이 흰 바탕이다. 돋보기 아이콘이 패널 글자색(어두운 테마에서는 밝은 색)을 물려받으면
+   흰 바탕에서 1.23:1로 사라졌다. 칸 안 글자색을 자기 색으로 둔다. */
+.viewer-search-field { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid #ccc; border-radius: 6px; background: #fff; --viewer-own-ink: #555; color: var(--viewer-own-ink); }
 .viewer-search-field input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: #222; }
 .viewer-search-results { display: flex; flex-direction: column; gap: 7px; max-height: calc(100% - 92px); margin-top: 14px; overflow-y: auto; }
 .viewer-search-result { display: flex; flex-direction: column; gap: 5px; padding: 11px; border: 1px solid #e0e0e0; border-radius: 6px; background: #fff; color: #333; text-align: left; cursor: pointer; }
-.viewer-search-result small, .viewer-panel-empty { color: #888; }
+/* 흰 결과 단추 안의 위치 글자와, 패널 바탕 위의 안내 글자. #888은 흰 바탕 3.5:1, 어두운 패널 3.1:1이었다. */
+.viewer-search-result small { color: #666; }
+.viewer-panel-empty { --viewer-own-ink: var(--viewer-panel-muted, #666); color: var(--viewer-own-ink); }
+/* 책갈피·독서노트 목록을 불러오지 못했을 때의 문의 번호 줄. 앱 테마의 보조 글자색이 아니라 패널 글자색을 따른다. */
+.viewer-panel-empty .app-state__ref,
+.epub-bookmark-empty .app-state__ref { margin-top: 0.35em; color: inherit; }
 
 @media (max-width: 760px) {
     #epub-toc-container,
@@ -3098,5 +3125,23 @@ input:checked + .toggle-switch-slider::before {
         width: auto;
         max-width: 100%;
         justify-content: flex-end !important;
+    }
+}
+
+/* 동작 줄이기(prefers-reduced-motion: reduce): 뷰어의 머리·꼬리 막대는 미끄러지지 않고 바로 나타나고,
+   조절 패널·필터 창은 펼쳐지거나 떠오르지 않고 제자리에서 흐려졌다 나타난다. 불러오는 중 스피너는 그대로 둔다.
+   전환 시간과 스크롤은 style.css 끝의 같은 절이 맡는다. */
+@keyframes viewerReducedMotionFade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .overlay-header,
+    .overlay-footer {
+        animation: none;
+    }
+    .overlay-controls-panel,
+    .floating-filter-modal {
+        animation-name: viewerReducedMotionFade;
     }
 }

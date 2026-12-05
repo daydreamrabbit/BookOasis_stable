@@ -521,16 +521,52 @@ body {
         top: 0;
         z-index: 100;
         display: grid;
-        grid-template-columns: 40px minmax(0, 1fr) 40px;
+        /* 셋째 칸은 셋째 줄의 필터·스캔·정렬 버튼 폭만큼 잡고, 남는 폭을 미디어 종류 버튼이 쓴다(이름이 길면 줄을 바꾼다).
+           첫 줄의 검색칸과 둘째 줄은 둘째·셋째 칸을 함께 쓰므로 폭이 그대로다. */
+        grid-template-columns: 40px minmax(0, 1fr) auto 40px;
         grid-template-areas:
-            "menu search persistent"
-            "group group group"
-            "type controls controls";
+            "menu search search persistent"
+            "group group group group"
+            "type type controls controls";
         gap: 0.45rem;
         align-items: center;
         padding: 0.5rem;
         border-radius: 10px;
         overflow: visible;
+    }
+
+    /* 첫 줄 검색칸에 가장 짧은 안내('작가: 그림작가:')도 안 들어가는 폭(320px 등)이면
+       search_shortcut_manager.js가 붙인다. 검색칸을 한 줄 전체로 내려 안내와 입력할 자리를 넓힌다.
+       줄 순서(메뉴 → 검색 → 보기 → 종류·필터)가 초점 순서와 같다. */
+    .library-header.library-header--search-row {
+        grid-template-areas:
+            "menu . . persistent"
+            "search search search search"
+            "group group group group"
+            "type type controls controls";
+    }
+
+    /* 손가락으로 누르는 화면에서는 메뉴·계정·검색칸을 44px로 키운다. 칸 사이는 4px로 줄여
+       390px에서도 검색칸 폭이 지금과 거의 같다(2px 차이). */
+    @media (pointer: coarse) {
+        .library-header {
+            grid-template-columns: 44px minmax(0, 1fr) auto 44px;
+            column-gap: 4px;
+        }
+
+        .library-header .btn-mobile-sidebar-toggle,
+        .library-header #btn-account-menu {
+            width: 44px;
+            height: 44px;
+        }
+
+        .library-header .library-controls-persistent {
+            width: 44px;
+        }
+
+        .library-header .library-search-center .form-control {
+            min-height: 44px;
+        }
     }
 
     .library-header.library-header--hidden {
@@ -626,26 +662,39 @@ body {
         min-height: 36px;
     }
 
+    /* 미디어 종류 이름을 자르지 않는다. 칸보다 길면 두 줄로 바꾸고 버튼 높이가 따라 늘어난다. */
     #btn-toggle-library-types {
         grid-area: type;
+        justify-self: start;
         width: auto;
-        min-width: 116px;
-        max-width: 150px;
-        height: 36px;
+        min-width: min(116px, 100%);
+        max-width: 100%;
+        height: auto;
+        min-height: 36px;
         display: inline-flex;
         align-items: center;
         justify-content: space-between;
         gap: 0.45rem;
-        padding: 0 0.7rem !important;
-        white-space: nowrap;
+        padding: 0.3rem 0.7rem !important;
+        white-space: normal;
+        text-align: start;
     }
 
     .mobile-library-type-label {
-        display: inline-flex;
-        align-items: center;
-        line-height: 1;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        display: block;
+        min-width: 0;
+        line-height: 1.2;
+        overflow-wrap: anywhere;
+    }
+
+    #btn-toggle-library-types i {
+        flex-shrink: 0;
+    }
+
+    @media (pointer: coarse) {
+        #btn-toggle-library-types {
+            min-height: 44px;
+        }
     }
 
     #library-type-toggle-group {
@@ -678,6 +727,12 @@ body {
         line-height: 1.2;
     }
 
+    @media (pointer: coarse) {
+        #library-type-toggle-group .btn-toggle {
+            min-height: 44px;
+        }
+    }
+
     .library-header-actions {
         display: contents;
     }
@@ -701,9 +756,8 @@ body {
         grid-template-columns: minmax(0, 1fr);
     }
 
-    /* 위젯은 모바일에서 한 열로 배치하므로 데스크톱의 2·3열 크기 지정도
-       한 열 전체를 차지하게 되돌린다. span을 남기면 암시적 열이 생겨
-       위젯 폭이 튀거나 화면 밖으로 밀릴 수 있다. */
+    /* 위젯을 한 열로 놓으므로 플러그인 위젯의 2·3칸 크기(span 2·3)도 그 한 열 전체로 되돌린다.
+       span을 남기면 보이지 않는 열이 더 생겨 위젯이 약 27px로 줄어든다(원본 fb4ab47과 같은 규칙). */
     #home-widget-stack > .home-widget-slot--span-2,
     #home-widget-stack > .home-widget-slot--span-3 {
         grid-column: 1 / -1;
@@ -716,6 +770,53 @@ body {
         min-width: 0;
         max-width: 100%;
         box-sizing: border-box;
+    }
+}
+
+/* 휴대폰을 200%로 확대한 것처럼 아주 좁은 화면(320px 화면이면 160px). 바깥 여백(양쪽 약 33px)을 4px로 줄여
+   헤더와 본문 폭을 확보하고, 헤더 항목은 한 줄에 한 묶음씩 쌓는다. 쌓인 헤더가 화면 대부분을 덮지 않도록
+   상단에 고정하지 않고 본문과 함께 스크롤한다(스크롤하면 숨기는 동작도 끈다). */
+@media screen and (max-width: 240px) {
+    body {
+        padding: 0;
+    }
+
+    .main-wrapper {
+        margin: 0 !important;
+    }
+
+    .media-library-container {
+        padding-left: 4px;
+        padding-right: 4px;
+    }
+
+    .library-main-content:not(.detail-plugin-view) {
+        width: calc(100% + 4px);
+        margin-right: -4px;
+        padding-right: 4px;
+    }
+
+    .library-header,
+    .library-header.library-header--search-row {
+        position: relative;
+        grid-template-areas:
+            "menu . . persistent"
+            "search search search search"
+            "group group group group"
+            "type type type type"
+            "controls controls controls controls";
+        gap: 4px;
+        padding: 4px;
+    }
+
+    .library-header.library-header--hidden {
+        transform: none;
+        opacity: 1;
+        pointer-events: auto;
+    }
+
+    #library-type-toggle-group {
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 
@@ -906,6 +1007,9 @@ body {
 
 /* 8. 볼륨(단행본) 리스트 카드 반응형 튜닝 */
 .volume-card {
+    /* 세로 배치에서는 화면 밖 카드 건너뛰기(style.css의 content-visibility)를 끈다. 상세가 제자리에서
+       다시 그려질 때 자리 높이와 실제 높이가 달라 보던 위치가 최대 107px 밀리는 것이 측정됐다. */
+    content-visibility: visible;
     flex-direction: column;
     align-items: stretch;
     padding: 1.2rem;

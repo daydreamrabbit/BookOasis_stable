@@ -1,7 +1,10 @@
 import { state } from '../state.js';
 import { viewerStorage } from './storage.js';
-import { getTxtPageMaxScroll, getTxtPageScrollLeft, setTxtPageScrollLeft, snapTxtPageScrollLeft } from './txt_page_utils.js?rev=20260922-reader-session-v45';
+import { getTxtPageMaxScroll, getTxtPageScrollLeft, setTxtPageScrollLeft, snapTxtPageScrollLeft } from './txt_page_utils.js';
 import { deleteReadingNoteAnnotation } from './annotation_reading_notes.js';
+import { createReaderNoteListFailure, readReaderNoteResponse, showReaderNoteFailure } from './reader_note_feedback.js';
+import { vt, displayStoredLabel, pageLabel, emptyContentHtml } from './viewer_i18n.js';
+import { scrollBehavior } from '../utils/motion.js';
 
 let overlayVisibilityListenerBound = false;
 let tocEntryRefs = [];
@@ -183,7 +186,7 @@ export function highlightEpubTocChapter(chapterIdx, options = {}) {
   activeTocIdx = resolvedIdx;
 
   if (shouldScroll && next.li && typeof next.li.scrollIntoView === 'function') {
-    next.li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    next.li.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
   }
 }
 
@@ -214,7 +217,7 @@ function syncEpubTocVisibility() {
 export function openEpubTocPanel(tab = 'toc') {
   const format = (state.currentViewerFormat || '').toLowerCase();
   if (format !== 'epub' && format !== 'txt') {
-    window.showToast?.('이 형식에는 목차나 독서노트가 없습니다.', 'info');
+    window.showToast?.(vt('viewer.panels.no_toc', '이 형식에는 목차나 독서노트가 없습니다.'), 'info');
     return;
   }
   const container = document.getElementById('epub-toc-container');
@@ -341,7 +344,8 @@ export function renderEpubTocPanel({ tocList, txtChunks, onJumpToChapter, resolv
   if (!btn) {
     btn = document.createElement('button');
     btn.id = 'epub-toc-btn';
-    btn.innerHTML = '<i class="fas fa-list"></i><span>목차</span>';
+    btn.innerHTML = '<i aria-hidden="true" class="fas fa-list"></i><span></span>';
+    btn.querySelector('span').textContent = vt('viewer.chrome.toc', '목차');
     btn.style.cssText = `
       position: fixed;
       top: calc(100px + env(safe-area-inset-top, 0px));
@@ -404,9 +408,9 @@ export function renderEpubTocPanel({ tocList, txtChunks, onJumpToChapter, resolv
   const backBtn = document.createElement('button');
   backBtn.type = 'button';
   backBtn.className = 'epub-toc-back-btn';
-  backBtn.setAttribute('aria-label', '목차 닫기');
-  backBtn.title = '뒤로';
-  backBtn.innerHTML = '<i class="fas fa-arrow-left"></i>';
+  backBtn.setAttribute('aria-label', vt('viewer.panels.close_toc', '목차 닫기'));
+  backBtn.title = vt('common.back', '뒤로');
+  backBtn.innerHTML = '<i aria-hidden="true" class="fas fa-arrow-left"></i>';
   backBtn.style.cssText = `
     flex:0 0 36px; display:flex; align-items:center; justify-content:center;
     min-width:36px; border:1px solid rgba(255,255,255,0.16); border-radius:7px;
@@ -429,16 +433,17 @@ export function renderEpubTocPanel({ tocList, txtChunks, onJumpToChapter, resolv
       color: inherit; opacity: 0.65; cursor: pointer; font-size: 0.85rem; font-weight: 600;
       transition: background 0.2s, opacity 0.2s;
     `;
-    b.innerHTML = `<i class="${iconClass}"></i><span>${label}</span>`;
+    b.innerHTML = `<i aria-hidden="true" class="${iconClass}"></i><span></span>`;
+    b.querySelector('span').textContent = label;
     b.addEventListener('click', (e) => {
       e.stopPropagation();
       setActiveTocTab(key);
     });
     return b;
   };
-  const tocTabBtn = makeTabBtn('toc', 'fas fa-list', '목차');
-  const bookmarkTabBtn = makeTabBtn('bookmarks', 'fas fa-bookmark', '북마크');
-  const notesTabBtn = makeTabBtn('notes', 'far fa-note-sticky', '독서노트');
+  const tocTabBtn = makeTabBtn('toc', 'fas fa-list', vt('viewer.chrome.toc', '목차'));
+  const bookmarkTabBtn = makeTabBtn('bookmarks', 'fas fa-bookmark', vt('viewer.panels.bookmarks_tab', '북마크'));
+  const notesTabBtn = makeTabBtn('notes', 'far fa-note-sticky', vt('viewer.chrome.reading_notes', '독서노트'));
   // TXT는 실제 목차가 없다 — chunkText()로 임의 분할한 구간을 "N장"으로 나열하면
   // 사용자에게 진짜 챕터처럼 오인되어 혼란만 준다. TXT에서는 목차 탭 자체를 숨기고
   // 북마크 탭만 노출한다(내부적으로는 여전히 같은 구간 단위를 위치 추적에 사용).
@@ -623,8 +628,15 @@ function _buildBookmarkEmptyState() {
   const empty = document.createElement('p');
   empty.className = 'epub-bookmark-empty';
   empty.style.cssText = 'opacity:0.6; font-size:0.85rem; text-align:center; margin-top:24px;';
-  empty.textContent = '저장된 북마크가 없습니다.';
+  empty.textContent = vt('viewer.panels.no_saved_bookmarks', '저장된 북마크가 없습니다.');
   return empty;
+}
+
+// 목록을 불러오지 못했을 때: 빈 목록 안내와 같은 자리에 실패 문구·서버 안내·문의 번호.
+function _buildPanelFailure(failure, key, fallback) {
+  const box = createReaderNoteListFailure(failure, key, fallback, 'epub-bookmark-empty');
+  box.style.cssText = 'font-size:0.85rem; text-align:center; margin-top:24px;';
+  return box;
 }
 
 async function fetchAndRenderReadingNotes(panel) {
@@ -632,7 +644,10 @@ async function fetchAndRenderReadingNotes(panel) {
   const requestSeq = ++readingNotesRequestSeq;
   const selectedFilter = panel.dataset.noteFilter || 'all';
   if (!panel.querySelector('.viewer-note-list')) {
-    panel.innerHTML = '<p class="epub-bookmark-empty">독서노트를 불러오는 중...</p>';
+    const loading = document.createElement('p');
+    loading.className = 'epub-bookmark-empty';
+    loading.textContent = vt('viewer.panels.notes_loading', '독서노트를 불러오는 중...');
+    panel.replaceChildren(loading);
   }
   panel.setAttribute('aria-busy', 'true');
   const bookId = state.activeBookId;
@@ -642,11 +657,18 @@ async function fetchAndRenderReadingNotes(panel) {
       fetch(`/api/v1/books/${bookId}/annotations?db_type=${dbType}`),
       fetch(`/api/v1/books/${bookId}/bookmarks?db_type=${dbType}`),
     ]);
-    const annotationData = await annotationResponse.json();
-    const bookmarkData = await bookmarkResponse.json();
+    const [annotationResult, bookmarkResult] = await Promise.all([
+      readReaderNoteResponse(annotationResponse),
+      readReaderNoteResponse(bookmarkResponse),
+    ]);
+    // 하나라도 실패하면 빈 독서노트로 그리지 않고 실패 안내를 둔다(형광펜만 보이고 책갈피가 빠지는 일도 없게).
+    const failed = [annotationResult, bookmarkResult].find((result) => !result.ok);
+    if (failed) throw Object.assign(new Error('reading notes request failed'), { failure: failed.failure });
+    const annotationData = annotationResult.data;
+    const bookmarkData = bookmarkResult.data;
     if (requestSeq !== readingNotesRequestSeq || !panel.isConnected || Number(state.activeBookId) !== Number(bookId)) return;
-    const annotations = annotationData.success && Array.isArray(annotationData.annotations) ? annotationData.annotations : [];
-    const bookmarkItems = bookmarkData.success && Array.isArray(bookmarkData.bookmarks) ? bookmarkData.bookmarks : [];
+    const annotations = Array.isArray(annotationData.annotations) ? annotationData.annotations : [];
+    const bookmarkItems = Array.isArray(bookmarkData.bookmarks) ? bookmarkData.bookmarks : [];
     const entries = [
       ...annotations.map((item) => ({ ...item, kind: item.note ? 'memo' : 'highlight' })),
       ...bookmarkItems.map((item) => ({ ...item, kind: 'bookmark' })),
@@ -654,7 +676,12 @@ async function fetchAndRenderReadingNotes(panel) {
 
     const filters = document.createElement('div');
     filters.className = 'viewer-note-filters';
-    [['all', '전체'], ['highlight', '형광펜'], ['memo', '메모'], ['bookmark', '책갈피']].forEach(([key, label]) => {
+    [
+      ['all', vt('viewer.panels.filter_all', '전체')],
+      ['highlight', vt('viewer.panels.filter_highlight', '형광펜')],
+      ['memo', vt('viewer.panels.filter_memo', '메모')],
+      ['bookmark', vt('viewer.panels.filter_bookmark', '책갈피')],
+    ].forEach(([key, label]) => {
       const button = document.createElement('button');
       button.type = 'button';
       button.dataset.noteFilter = key;
@@ -680,16 +707,17 @@ async function fetchAndRenderReadingNotes(panel) {
         card.className = `viewer-note-card viewer-note-card--${item.kind}`;
         const icon = document.createElement('i');
         icon.className = item.kind === 'bookmark' ? 'fa-solid fa-bookmark' : (item.kind === 'memo' ? 'fa-regular fa-note-sticky' : 'fa-solid fa-highlighter');
+        icon.setAttribute('aria-hidden', 'true');
         if (item.kind !== 'bookmark') {
           const savedColor = String(item.color || '').trim();
           icon.style.color = /^#[0-9a-f]{3,8}$/i.test(savedColor) ? savedColor : '#e5b800';
         }
         const body = document.createElement('span');
         const title = document.createElement('strong');
-        title.textContent = item.note || item.quote || item.label || `${Number(item.chapter_idx || 0) + 1}페이지`;
+        title.textContent = item.note || item.quote || displayStoredLabel(item.label) || pageLabel(Number(item.chapter_idx || 0) + 1);
         const location = document.createElement('small');
         const resolved = currentResolveLocation ? currentResolveLocation(item) : null;
-        location.textContent = resolved?.label || `${Number(item.chapter_idx || 0) + 1}페이지`;
+        location.textContent = displayStoredLabel(resolved?.label) || pageLabel(Number(item.chapter_idx || 0) + 1);
         body.append(title, location);
         card.append(icon, body);
         card.addEventListener('click', () => {
@@ -709,8 +737,8 @@ async function fetchAndRenderReadingNotes(panel) {
           const deleteButton = document.createElement('button');
           deleteButton.type = 'button';
           deleteButton.className = 'viewer-note-delete';
-          deleteButton.title = '형광펜/메모 삭제';
-          deleteButton.setAttribute('aria-label', '형광펜/메모 삭제');
+          deleteButton.title = vt('viewer.panels.delete_note', '형광펜/메모 삭제');
+          deleteButton.setAttribute('aria-label', deleteButton.title);
           deleteButton.innerHTML = '<i class="fa-solid fa-trash-can" aria-hidden="true"></i>';
           deleteButton.addEventListener('click', async (event) => {
             event.preventDefault();
@@ -742,18 +770,15 @@ async function fetchAndRenderReadingNotes(panel) {
     render(selectedFilter);
     panel.removeAttribute('aria-busy');
   } catch (error) {
-    if (requestSeq !== readingNotesRequestSeq) return;
-    panel.innerHTML = '';
-    const failed = _buildBookmarkEmptyState();
-    failed.textContent = '독서노트를 불러오지 못했습니다.';
-    panel.appendChild(failed);
+    if (requestSeq !== readingNotesRequestSeq || !panel.isConnected || Number(state.activeBookId) !== Number(bookId)) return;
+    panel.replaceChildren(_buildPanelFailure(error?.failure || {}, 'viewer.panels.notes_failed', '독서노트를 불러오지 못했습니다.'));
     panel.removeAttribute('aria-busy');
   }
 }
 
 function _formatBookmarkLabel(bookmark) {
   const label = (bookmark && bookmark.label) ? String(bookmark.label).trim() : '';
-  if (label) return label;
+  if (label) return displayStoredLabel(label);
   const idx = Number(bookmark && bookmark.chapter_idx);
   const isTxt = bookmark && bookmark.format === 'txt';
   const key = isTxt ? 'viewer.txt_position_fallback' : 'viewer.chapter_fallback';
@@ -770,14 +795,27 @@ async function fetchAndRenderBookmarks() {
   if (!bookId) return;
 
   if (bookmarksLoadedForBookId !== bookId) {
+    // 조회 실패를 빈 목록으로 그리면 저장한 책갈피가 사라진 것처럼 보인다. 실패 안내를 두고,
+    // 불러온 것으로 표시하지 않아 탭을 다시 열면 다시 조회한다.
+    let failure = null;
     try {
       const res = await fetch(`/api/v1/books/${bookId}/bookmarks?db_type=${dbType}`);
-      const data = await res.json();
-      bookmarksCache = (data && data.success && Array.isArray(data.bookmarks)) ? data.bookmarks : [];
-      bookmarksLoadedForBookId = bookId;
+      const result = await readReaderNoteResponse(res);
+      if (result.ok && Array.isArray(result.data.bookmarks)) {
+        bookmarksCache = result.data.bookmarks;
+        bookmarksLoadedForBookId = bookId;
+      } else {
+        failure = result.failure || {};
+      }
     } catch (e) {
       console.error('[Bookmark] 목록 조회 실패:', e);
+      failure = {};
+    }
+    if (failure) {
+      if (!bookmarkPanelEl.isConnected || Number(state.activeBookId) !== Number(bookId)) return;
       bookmarksCache = [];
+      bookmarkPanelEl.replaceChildren(_buildPanelFailure(failure, 'viewer.panels.bookmarks_failed', '책갈피를 불러오지 못했습니다.'));
+      return;
     }
   }
 
@@ -820,24 +858,26 @@ function _renderBookmarkListInto(bookmarkPanelEl, bookId, dbType) {
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
-    delBtn.title = '북마크 삭제';
-    delBtn.innerHTML = '<i class="fas fa-trash-can"></i>';
+    delBtn.title = vt('viewer.panels.delete_bookmark', '북마크 삭제');
+    delBtn.setAttribute('aria-label', delBtn.title);
+    delBtn.innerHTML = '<i aria-hidden="true" class="fas fa-trash-can"></i>';
     delBtn.style.cssText = 'background:transparent; border:none; color:inherit; opacity:0.55; cursor:pointer; padding:4px; font-size:0.85rem;';
     delBtn.addEventListener('click', async (e) => {
       e.preventDefault();
       e.stopPropagation();
       try {
         const res = await fetch(`/api/v1/bookmarks/${bookmark.id}?db_type=${dbType}`, { method: 'DELETE' });
-        const data = await res.json();
-        if (data && data.success) {
+        const result = await readReaderNoteResponse(res);
+        if (result.ok) {
           bookmarksCache = bookmarksCache.filter((b) => Number(b.id) !== Number(bookmark.id));
           _renderBookmarkListInto(bookmarkPanelEl, bookId, dbType);
-          if (typeof window.showToast === 'function') window.showToast('북마크가 삭제되었습니다.', 'success');
-        } else if (typeof window.showToast === 'function') {
-          window.showToast((data && data.error) || '북마크 삭제에 실패했습니다.', 'error');
+          if (typeof window.showToast === 'function') window.showToast(vt('viewer.panels.bookmark_deleted', '북마크가 삭제되었습니다.'), 'success');
+        } else {
+          showReaderNoteFailure(result.failure, 'viewer.panels.bookmark_delete_failed', '북마크 삭제에 실패했습니다.');
         }
       } catch (err) {
         console.error('[Bookmark] 삭제 실패:', err);
+        showReaderNoteFailure({}, 'viewer.panels.bookmark_delete_failed', '북마크 삭제에 실패했습니다.');
       }
     });
 
@@ -914,11 +954,11 @@ function _waitForChapterImagesSettled(chapterIdx) {
 export async function addBookmarkAtCurrentPosition() {
   const format = (state.currentViewerFormat || '').toLowerCase();
   if (format !== 'epub' && format !== 'txt') {
-    if (typeof window.showToast === 'function') window.showToast('이 뷰어에서는 북마크를 지원하지 않습니다.', 'error');
+    if (typeof window.showToast === 'function') window.showToast(vt('viewer.panels.bookmark_unsupported', '이 뷰어에서는 북마크를 지원하지 않습니다.'), 'error');
     return;
   }
   if (activeTocIdx < 0 || activeTocIdx >= tocEntryRefs.length) {
-    if (typeof window.showToast === 'function') window.showToast('현재 위치를 확인할 수 없습니다.', 'error');
+    if (typeof window.showToast === 'function') window.showToast(vt('viewer.panels.position_unknown', '현재 위치를 확인할 수 없습니다.'), 'error');
     return;
   }
 
@@ -941,21 +981,22 @@ export async function addBookmarkAtCurrentPosition() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ format, chapter_idx: chapterIdx, percent, label }),
     });
-    const data = await res.json();
-    if (data && data.success) {
+    const result = await readReaderNoteResponse(res);
+    const data = result.data;
+    if (result.ok) {
       bookmarksCache.push({ id: data.bookmark_id, book_id: bookId, format, chapter_idx: chapterIdx, percent, label });
       bookmarksLoadedForBookId = bookId;
       if (activeTocTab === 'bookmarks') {
         const bookmarkPanelEl = document.getElementById('epub-toc-tab-bookmarks');
         if (bookmarkPanelEl) _renderBookmarkListInto(bookmarkPanelEl, bookId, dbType);
       }
-      if (typeof window.showToast === 'function') window.showToast('북마크가 추가되었습니다.', 'success');
-    } else if (typeof window.showToast === 'function') {
-      window.showToast((data && data.error) || '북마크 추가에 실패했습니다.', 'error');
+      if (typeof window.showToast === 'function') window.showToast(vt('viewer.panels.bookmark_added', '북마크가 추가되었습니다.'), 'success');
+    } else {
+      showReaderNoteFailure(result.failure, 'viewer.panels.bookmark_add_failed', '북마크 추가에 실패했습니다.');
     }
   } catch (e) {
     console.error('[Bookmark] 추가 실패:', e);
-    if (typeof window.showToast === 'function') window.showToast('북마크 추가에 실패했습니다.', 'error');
+    showReaderNoteFailure({}, 'viewer.panels.bookmark_add_failed', '북마크 추가에 실패했습니다.');
   }
 }
 
@@ -1015,7 +1056,7 @@ export function jumpToTxtTocChapter({
     fetch(`/api/media/epub/chapter?db_type=${state.currentLibraryType}&book_id=${activeBookId}&chapter_idx=${chapterIdx}`)
       .then(res => res.json())
       .then(data => {
-        const content = data.content || '<p>내용이 없습니다.</p>';
+        const content = data.content || emptyContentHtml();
         txtChunks[chapterIdx] = content;
 
         const contentArea = document.getElementById('txt-content-area');

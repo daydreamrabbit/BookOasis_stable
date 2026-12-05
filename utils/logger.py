@@ -4,6 +4,10 @@ import os
 import datetime
 import zipfile
 import re
+from contextlib import contextmanager
+from tempfile import NamedTemporaryFile
+
+from utils import file_lock
 
 TIMESTAMP_REGEX = re.compile(r'^(?:\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]|\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})')
 
@@ -29,7 +33,7 @@ class ZipRotatingLogger:
     def __init__(self, filepath, max_bytes, archive_max_files=None, archive_max_bytes=None):
         self.filepath = filepath
         self.max_bytes = max_bytes
-        self.log_dir = os.path.dirname(filepath)
+        self.log_dir = os.path.dirname(filepath) or "."
         self.filename = os.path.basename(filepath)
         self.archive_max_files = (
             _read_nonnegative_int_env('LOG_ARCHIVE_MAX_FILES', DEFAULT_ARCHIVE_MAX_FILES)
@@ -43,11 +47,18 @@ class ZipRotatingLogger:
             rf'^{re.escape(self.filename)}_\d{{8}}_\d{{6}}(?:_\d{{6}})?\.zip$'
         )
         os.makedirs(self.log_dir, exist_ok=True)
-        self._current_size = 0
-        if os.path.exists(filepath):
-            self._current_size = os.path.getsize(filepath)
         self._at_line_start = True
-        self._cleanup_archives()
+        try:
+            with self._locked_log():
+                self._cleanup_archives()
+        except OSError:
+            pass
+
+    @contextmanager
+    def _locked_log(self):
+        with open(self.filepath + '.lock', 'a+b') as lock:
+            file_lock.flock(lock, file_lock.LOCK_EX)
+            yield
 
     def _list_archives(self):
         archives = []
@@ -83,61 +94,71 @@ class ZipRotatingLogger:
                 continue
 
     def _rotate(self):
-        if not os.path.exists(self.filepath):
-            return
-        
-        now_str = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-        archive_name = f"{self.filename}_{now_str}.zip"
-        archive_path = os.path.join(self.log_dir, archive_name)
-        
-        temp_log = self.filepath + ".tmp"
+        now = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        serial = 0
+        while True:
+            archive_name = f'{self.filename}_{now}_{serial:06d}.zip'
+            archive = os.path.join(self.log_dir, archive_name)
+            if not os.path.exists(archive):
+                break
+            serial += 1
+
+        temporary = None
         try:
-            os.rename(self.filepath, temp_log)
-            with zipfile.ZipFile(archive_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-                zf.write(temp_log, self.filename)
-            os.remove(temp_log)
+            with NamedTemporaryFile(prefix=self.filename + '.', suffix='.tmp',
+                                    dir=self.log_dir, delete=False) as draft:
+                temporary = draft.name
+            with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as compressed:
+                compressed.write(self.filepath, self.filename)
+            os.replace(temporary, archive)
+            # Leave the source intact until a complete archive is visible.
+            with open(self.filepath, 'wb'):
+                pass
             self._cleanup_archives()
-        except Exception:
+        except OSError:
             pass
-        self._current_size = 0
+        finally:
+            if temporary is not None:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+
+    def _format(self, message):
+        now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        chunks = []
+        lines = message.split('\n')
+        for index, line in enumerate(lines):
+            if self._at_line_start and line.strip() and not TIMESTAMP_REGEX.match(line.strip()):
+                line = f'[{now}] {line}'
+            chunks.append(line)
+            if index < len(lines) - 1:
+                chunks.append('\n')
+                self._at_line_start = True
+            elif line:
+                self._at_line_start = False
+        return ''.join(chunks).encode('utf-8', errors='replace')
 
     def write(self, msg):
         if not msg:
             return
-        
         try:
-            msg_str = str(msg)
+            message = str(msg)
         except Exception:
-            msg_str = repr(msg)
+            message = repr(msg)
 
-        now_str = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-
-        formatted_parts = []
-        lines = msg_str.split('\n')
-        for i, line in enumerate(lines):
-            is_last = (i == len(lines) - 1)
-            if self._at_line_start and line.strip():
-                if not TIMESTAMP_REGEX.match(line.strip()):
-                    line = f"[{now_str}] {line}"
-            formatted_parts.append(line)
-            if not is_last:
-                formatted_parts.append('\n')
-                self._at_line_start = True
-            else:
-                if line:
-                    self._at_line_start = False
-
-        final_msg = "".join(formatted_parts)
-        msg_bytes = final_msg.encode('utf-8', errors='replace')
-            
-        if self._current_size + len(msg_bytes) > self.max_bytes:
-            self._rotate()
-            
         try:
-            with open(self.filepath, 'ab') as f:
-                f.write(msg_bytes)
-            self._current_size += len(msg_bytes)
-        except Exception:
+            with self._locked_log():
+                data = self._format(message)
+                try:
+                    size = os.path.getsize(self.filepath)
+                except FileNotFoundError:
+                    size = 0
+                if size and size + len(data) > self.max_bytes:
+                    self._rotate()
+                with open(self.filepath, 'ab') as current:
+                    current.write(data)
+        except OSError:
             pass
 
     def flush(self):

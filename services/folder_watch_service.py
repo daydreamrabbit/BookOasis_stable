@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import PurePosixPath
 from services import folder_watch_store as store
 
@@ -48,7 +49,9 @@ def validate_config(data, lib):
     if config['mode'] == 'rclone':
         import re
         remotes = config['rclone_remote'].splitlines()
-        if len(roots) != len(remotes) or not roots or any(not os.path.isabs(p) for p in roots) or any(not re.match(r'^[\w .-]+:', p.strip()) or p.strip().startswith('-') for p in remotes):
+        absolute_roots = all(path.startswith('/') or os.path.isabs(path) for path in roots)
+        valid_remotes = all(re.match(r'^[\w .-]+:', path.strip()) and not path.strip().startswith('-') for path in remotes)
+        if not roots or len(roots) != len(remotes) or not absolute_roots or not valid_remotes:
             raise ValueError('라이브러리 경로 순서대로 각 remote:folder를 한 줄씩 입력하세요.')
     # Bind settings to the current library, preventing ID reuse/path edits from
     # automatically enabling monitoring on an unrelated replacement library.
@@ -56,9 +59,25 @@ def validate_config(data, lib):
     return config
 
 
+_WATCH_STATUS_CODES = {
+    '꺼짐': 'disabled',
+    '첫 확인 대기': 'waiting_for_first_check',
+    '기준 목록 저장 완료': 'baseline_saved',
+    '감시 중': 'watching',
+    '파일 변경 안정화 대기': 'settling',
+    '작업 재시도 대기': 'waiting_to_retry',
+    '변경 스캔 예약': 'scan_scheduled',
+    '변경 스캔 대기/진행 중': 'scan_pending_or_running',
+    '삭제 감지 (자동 반영 OFF)': 'deletions_ignored',
+    '설정 확인 필요': 'needs_configuration',
+    '감시 오류/보호 중': 'watch_error',
+}
+
+
 def status(key):
     config, summary = store.public_status(key)
-    return {'config': config, 'status': (summary.get('status') or '첫 확인 대기') if config['enabled'] else '꺼짐',
+    label = (summary.get('status') or '첫 확인 대기') if config['enabled'] else '꺼짐'
+    return {'config': config, 'status': label, 'status_code': _WATCH_STATUS_CODES.get(label, 'unknown'),
             'last_check': summary.get('last_check'), 'error': summary.get('error') or summary.get('event_warning') or '',
             'pending': summary.get('pending', 0)}
 
@@ -316,52 +335,79 @@ def execute_task(task_id, watch_key, token, root, config_hash, **kwargs):
             conn.commit()
 
 
-def start_watch_thread():
-    def run():
-        # OS releases this lock even after kill/crash. Web workers never own it.
-        import fcntl
-        import database
-        lock = open(os.path.join(database.DB_DIR, 'folder_watch.lock'), 'a')
-        # A duplicate worker waits here and can take over if the owner exits.
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        observers, events = {}, {}
-        from watchdog.events import FileSystemEventHandler
-        from watchdog.observers import Observer
-        class Handler(FileSystemEventHandler):
-            def __init__(self, event):
-                self.event = event
-            def on_any_event(self, event):
-                if event.event_type in ('created', 'modified', 'deleted', 'moved', 'closed'):
-                    self.event.set()
-        while True:
+def _run_watch_thread(stopped):
+    from utils import file_lock
+    import database
+
+    # Web workers never own this lock. A duplicate scanner can take over when
+    # the owner exits, and can also stop while waiting for the owner.
+    with open(os.path.join(database.DB_DIR, 'folder_watch.lock'), 'a') as lock:
+        while not stopped.is_set():
             try:
-                watches = store.all_watches()
-                desired = {k: digest(c) for k, c, _ in watches if c.get('enabled')}
-                for key in list(observers):
-                    if observers[key][0] != desired.get(key):
-                        observers.pop(key)[1].stop()
-                for key, config, state in watches:
-                    if not config.get('enabled'):
-                        continue
-                    event = events.setdefault(key, threading.Event())
-                    if key not in observers and config['mode'] in ('auto', 'local'):
-                        from utils.drive_helper import is_remote_path
-                        observer = Observer()
-                        try:
-                            for root in config['paths'].splitlines():
-                                if os.path.isdir(root) and not is_remote_path(root):
-                                    observer.schedule(Handler(event), root, recursive=True)
-                            observer.start()
-                            observers[key] = (digest(config), observer)
-                        except Exception:
-                            # Periodic reconciliation remains available when inotify
-                            # limits are reached or a mount doesn't deliver events.
-                            state['event_warning'] = '이벤트 감시 불가: 주기 비교로 동작합니다.'
-                    dirty = event.is_set()
-                    tick(key, config, state, dirty)
-                    if dirty and time.time() - (state.get('last_check') or 0) < 5:
-                        event.clear()
-            except Exception as error:
-                print(f'[Folder-Watch] {type(error).__name__}: {error}', flush=True)
-            time.sleep(5)
-    threading.Thread(target=run, daemon=True, name='folder-watch').start()
+                file_lock.flock(lock, file_lock.LOCK_EX | file_lock.LOCK_NB)
+            except BlockingIOError:
+                stopped.wait(0.25)
+            else:
+                break
+        if stopped.is_set():
+            return
+
+        observers, events = {}, {}
+        try:
+            from watchdog.events import FileSystemEventHandler
+            from watchdog.observers import Observer
+            class Handler(FileSystemEventHandler):
+                def __init__(self, event):
+                    self.event = event
+                def on_any_event(self, event):
+                    if event.event_type in ('created', 'modified', 'deleted', 'moved', 'closed'):
+                        self.event.set()
+            while not stopped.is_set():
+                try:
+                    watches = store.all_watches()
+                    desired = {k: digest(c) for k, c, _ in watches if c.get('enabled')}
+                    for key in list(observers):
+                        if observers[key][0] != desired.get(key):
+                            observers.pop(key)[1].stop()
+                    for key, config, state in watches:
+                        if stopped.is_set():
+                            break
+                        if not config.get('enabled'):
+                            continue
+                        event = events.setdefault(key, threading.Event())
+                        if key not in observers and config['mode'] in ('auto', 'local'):
+                            from utils.drive_helper import is_remote_path
+                            observer = Observer()
+                            try:
+                                for root in config['paths'].splitlines():
+                                    if os.path.isdir(root) and not is_remote_path(root):
+                                        observer.schedule(Handler(event), root, recursive=True)
+                                observer.start()
+                                observers[key] = (digest(config), observer)
+                            except Exception:
+                                # Periodic reconciliation remains available when inotify
+                                # limits are reached or a mount doesn't deliver events.
+                                state['event_warning'] = '이벤트 감시 불가: 주기 비교로 동작합니다.'
+                        dirty = event.is_set()
+                        tick(key, config, state, dirty)
+                        if dirty and time.time() - (state.get('last_check') or 0) < 5:
+                            event.clear()
+                except Exception as error:
+                    print(f'[Folder-Watch] {type(error).__name__}: {error}', flush=True)
+                stopped.wait(5)
+        finally:
+            for _, observer in observers.values():
+                observer.stop()
+
+
+@contextmanager
+def running_watch_thread():
+    stopped = threading.Event()
+    thread = threading.Thread(target=_run_watch_thread, args=(stopped,), daemon=True, name='folder-watch')
+    thread.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        # A slow directory probe must not hold up scanner shutdown.
+        thread.join(timeout=0.5)

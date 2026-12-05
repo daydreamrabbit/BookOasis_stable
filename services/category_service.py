@@ -2,15 +2,22 @@
 import re
 import database
 from repositories.category_repository import CategoryRepository
+from utils.library_errors import LibraryFormError
+from utils.media_types import DEFAULT_LIBRARY_KINDS, UNSPECIFIED_LIBRARY_KIND
 
 
 def _refresh_series_summaries(*db_types):
-    from services.system_health_service import SystemHealthService
-    for db_type in dict.fromkeys(db_types):
-        if db_type != 'audiobook':
-            SystemHealthService.rebuild_series_summary(db_type)
     from services.series_service import SeriesService
-    SeriesService.invalidate_all_books_cache()
+    from services.system_health_service import SystemHealthService
+
+    affected = tuple(dict.fromkeys(db_types))
+    try:
+        for db_type in affected:
+            if db_type != 'audiobook':
+                SystemHealthService.rebuild_series_summary(db_type)
+    finally:
+        for db_type in affected:
+            SeriesService.invalidate_all_books_cache(db_type)
 
 
 def apply_running_scan_status(libraries, db_type, queue_status):
@@ -40,7 +47,6 @@ def apply_running_scan_status(libraries, db_type, queue_status):
     return libraries
 
 
-UNSPECIFIED_LIBRARY_KIND = 'unspecified'
 LIBRARY_KIND_CODE_PATTERN = re.compile(r'^[a-z][a-z0-9_-]{0,23}$')
 MAX_LIBRARY_KIND_NAME_LENGTH = 25
 MUSIC_LIBRARY_KIND = 'music'
@@ -50,7 +56,7 @@ COVER_ASPECT_RATIOS = ('4:3', '16:9', '1:1')
 class CategoryService:
     # 설치 직후 항상 제공되는 기본 작품 유형. 사용자 정의 유형과 기존 설치의
     # 레거시 유형은 아래 목록에 없더라도 library_kinds에 등록돼 있으면 허용한다.
-    LIBRARY_CONTENT_KINDS = {'manga', 'novel', 'webnovel', 'book', 'manhwa'}
+    LIBRARY_CONTENT_KINDS = DEFAULT_LIBRARY_KINDS
 
     @staticmethod
     def get_library_kinds(db_type):
@@ -71,22 +77,23 @@ class CategoryService:
     def _clean_library_kind_name(name):
         clean_name = str(name or '').strip()
         if not clean_name:
-            raise ValueError('속성 이름은 비워둘 수 없습니다.')
+            raise LibraryFormError('library_kind_name_required', 'api.library_kind.name_required')
         if len(clean_name) > MAX_LIBRARY_KIND_NAME_LENGTH:
-            raise ValueError(f'속성 이름은 {MAX_LIBRARY_KIND_NAME_LENGTH}자를 초과할 수 없습니다.')
+            raise LibraryFormError('library_kind_name_too_long', 'api.library_kind.name_too_long',
+                                   max_length=MAX_LIBRARY_KIND_NAME_LENGTH)
         return clean_name
 
     @staticmethod
     def add_library_kind(db_type, code, name):
         clean_code = str(code or '').strip().lower()
         if not LIBRARY_KIND_CODE_PATTERN.match(clean_code) or clean_code == UNSPECIFIED_LIBRARY_KIND:
-            raise ValueError('속성 코드는 영문 소문자로 시작하는 소문자·숫자·-·_ 조합 24자 이내여야 합니다(예: manhwa).')
+            raise LibraryFormError('library_kind_code_invalid', 'api.library_kind.invalid_code')
         clean_name = CategoryService._clean_library_kind_name(name)
         existing = CategoryRepository.get_library_kinds(db_type)
         if any(kind['code'] == clean_code for kind in existing):
-            raise ValueError('같은 코드의 속성이 이미 있습니다.')
+            raise LibraryFormError('library_kind_duplicate', 'api.library_kind.duplicate')
         if any(kind['name'] == clean_name for kind in existing):
-            raise ValueError('같은 이름의 속성이 이미 있습니다.')
+            raise LibraryFormError('library_kind_duplicate', 'api.library_kind.duplicate')
         CategoryRepository.add_library_kind(db_type, clean_code, clean_name)
         return clean_code
 
@@ -96,7 +103,7 @@ class CategoryService:
         clean_name = CategoryService._clean_library_kind_name(name)
         existing = CategoryRepository.get_library_kinds(db_type)
         if any(kind['name'] == clean_name and kind['code'] != clean_code for kind in existing):
-            raise ValueError('같은 이름의 속성이 이미 있습니다.')
+            raise LibraryFormError('library_kind_duplicate', 'api.library_kind.duplicate')
         CategoryRepository.edit_library_kind(db_type, clean_code, clean_name)
 
     @staticmethod
@@ -135,7 +142,7 @@ class CategoryService:
         if value in CategoryService.LIBRARY_CONTENT_KINDS:
             return value
         if not any(kind['code'] == value for kind in CategoryRepository.get_library_kinds(db_type)):
-            raise ValueError(f"알 수 없는 속성입니다: {value}")
+            raise LibraryFormError('invalid_content_kind', 'api.library_mutation.invalid_content_kind')
         return value
 
     @staticmethod
@@ -194,16 +201,18 @@ class CategoryService:
     @staticmethod
     def assign_plugin_groups(db_type, items):
         if not isinstance(items, list) or not items:
-            raise ValueError('이동할 플러그인 정보가 없습니다.')
+            raise LibraryFormError('plugin_group_items_invalid', 'api.library_kind.plugin_group_items_invalid')
 
         valid_group_ids = {int(group['id']) for group in CategoryRepository.get_library_groups(db_type)}
         normalized = []
         seen_ids = set()
         group_positions = {}
         for item in items:
+            if not isinstance(item, dict):
+                raise LibraryFormError('plugin_group_item_invalid', 'api.library_kind.plugin_group_item_invalid')
             plugin_id = str(item.get('plugin_id') or '').strip()
             if not plugin_id or plugin_id in seen_ids:
-                raise ValueError('올바르지 않은 플러그인입니다.')
+                raise LibraryFormError('plugin_group_item_invalid', 'api.library_kind.plugin_group_item_invalid')
             group_id = item.get('group_id')
             if group_id in (None, '', 'null'):
                 group_id = None
@@ -211,9 +220,9 @@ class CategoryService:
                 try:
                     group_id = int(group_id)
                 except (TypeError, ValueError):
-                    raise ValueError('올바르지 않은 그룹입니다.')
+                    raise LibraryFormError('plugin_group_target_invalid', 'api.library_kind.plugin_group_target_invalid')
                 if group_id not in valid_group_ids:
-                    raise ValueError('선택한 그룹을 찾을 수 없습니다.')
+                    raise LibraryFormError('plugin_group_target_missing', 'api.library_kind.plugin_group_target_missing')
 
             position_key = group_id if group_id is not None else 'ungrouped'
             sort_order = group_positions.get(position_key, 1)
@@ -224,24 +233,26 @@ class CategoryService:
         CategoryRepository.assign_plugin_groups(db_type, normalized)
 
     @staticmethod
-    def get_libraries(db_type, user_id=None, role=None, content_rating_max=None, include_counts=True):
+    def get_libraries(db_type, user_id=None, role=None, *, kinds=None, content_rating_max=None, include_counts=True):
         if user_id:
             rows = CategoryRepository.get_libraries_by_user_permissions(db_type, user_id)
+            rows = [row for row in rows if not int(row.get('pending_delete') or 0)]
         else:
             rows = CategoryRepository.get_all_libraries(db_type)
 
         totals_by_library = {}
-        if include_counts:
-            from services.series_service import SeriesService
-            totals_by_library = SeriesService.get_library_totals_bulk(
-                db_type,
-                user_id=user_id,
-                content_rating_max=content_rating_max,
-                library_ids=[row['id'] for row in rows],
-            )
-        kind_names = {kind['code']: kind['name'] for kind in CategoryRepository.get_library_kinds(db_type)}
+        if include_counts and rows:
+            if user_id and db_type in ('general', 'adult') and content_rating_max is not None:
+                from repositories.rated_series_page import library_counts_for_reader
+                totals_by_library = library_counts_for_reader(db_type, user_id, content_rating_max)
+            else:
+                from services.series_service import SeriesService
+                totals_by_library = SeriesService.get_library_totals_bulk(db_type)
+        if kinds is None:
+            kinds = CategoryService.get_library_kinds(db_type)
+        kind_names = {kind['code']: kind['name'] for kind in kinds}
         trash_counts = None
-        if role == 'admin' and include_counts:
+        if include_counts and role == 'admin':
             try:
                 from services.trash_service import TrashService
                 trash_counts = TrashService.get_counts_by_library(db_type)
@@ -319,10 +330,10 @@ class CategoryService:
         try:
             normalized = int(group_id)
         except (TypeError, ValueError):
-            raise ValueError('올바르지 않은 그룹입니다.')
+            raise LibraryFormError('invalid_group_id', 'api.library_group.invalid_id') from None
         valid_ids = {int(group['id']) for group in CategoryRepository.get_library_groups(db_type)}
         if normalized not in valid_ids:
-            raise ValueError('선택한 그룹을 찾을 수 없습니다.')
+            raise LibraryFormError('library_group_not_found', 'api.library_group.not_found')
         return normalized
 
     @staticmethod
@@ -350,9 +361,9 @@ class CategoryService:
         if not has_gdrive_share_line(physical_path):
             return
         if not gdrive_copy_remote:
-            raise ValueError('구글 드라이브 공유 링크가 포함된 카테고리는 연결할 리모트를 반드시 선택해야 합니다. 개인 rclone Drive 리모트 없이는 사용할 수 없습니다.')
+            raise LibraryFormError('gdrive_remote_required', 'api.library_mutation.gdrive_remote_required')
         if not gdrive_view_local_mirror_path:
-            raise ValueError('리모트의 로컬 마운트 루트를 확보하지 못했습니다. 리모트가 실제로 마운트돼 있는지 확인하거나 직접 입력해 주세요.')
+            raise LibraryFormError('gdrive_mount_required', 'api.library_mutation.gdrive_mount_required')
 
     @staticmethod
     def add_library(db_type, name, physical_path, is_remote=0, rclone_rc_url=None, icon='fa-book', color='#94a3b8', hide_cover=0, group_id=None, gdrive_copy_remote=None, gdrive_view_local_mirror_path=None, cover_aspect_ratio='4:3', hide_title=0, content_kind=None, use_folder_cover=0, grant_existing_users=False):

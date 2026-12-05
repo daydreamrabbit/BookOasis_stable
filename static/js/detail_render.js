@@ -1,10 +1,11 @@
 // detail_render.js – 도서 상세 화면의 HTML 템플릿 생성기
 import { state } from './state.js';
 import { stripLeadingBracketTags } from './series_display.js';
+import { escapeHtml } from './app_state.js';
 import { renderAudiobookVolumes } from './detail/volume_audiobook_view.js';
 import { renderVideoVolumes } from './detail/volume_video_view.js';
 import { renderVolumeGrid } from './detail/volume_grid_view.js';
-import { renderVolumeList } from './detail/volume_list_view.js?rev=20260927-tts-listen-v1';
+import { renderVolumeList } from './detail/volume_list_view.js';
 import { compareVolumeOrder } from './detail/volume_sort.js';
 export { renderDetailHeader } from './detail/header_view.js';
 
@@ -43,13 +44,13 @@ export function renderRecommendList(recommends, seriesName) {
     recHtml += `
       <div class="recommend-card" style="display: flex; flex-direction: column; gap: 0.3rem; padding: 0.6rem; background: rgba(var(--app-panel-rgb), 0.4); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 6px;">
         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
-          <strong style="font-size: 0.85rem; color: var(--app-text-primary);">${recDisplaySeries}</strong>
-          <button class="btn-apply-meta" data-source-id="${rec.id}" style="padding: 0.2rem 0.6rem; font-size: 0.72rem; font-weight: 700; color: var(--app-accent-contrast); background: color-mix(in srgb, var(--app-accent) 70%, black); border: none; border-radius: 4px; cursor: pointer; transition: background 0.2s;">${i18n.t('detail.btn_apply_meta')}</button>
+          <strong style="font-size: 0.85rem; color: var(--app-text-primary);">${escapeHtml(recDisplaySeries)}</strong>
+          <button class="btn-apply-meta" data-source-id="${escapeHtml(rec.id)}" style="padding: 0.2rem 0.6rem; font-size: 0.72rem; font-weight: 700; color: var(--app-accent-contrast); background: var(--app-accent-deep); border: none; border-radius: 4px; cursor: pointer; transition: background 0.2s;">${i18n.t('detail.btn_apply_meta')}</button>
         </div>
         <div style="font-size: 0.72rem; color: var(--app-text-muted);">
-          <span>${i18n.t('detail.text_author', { author: rec.author })}</span> | <span>${i18n.t('detail.text_publisher', { publisher: rec.publisher })}</span>
+          <span>${i18n.t('detail.text_author', { author: escapeHtml(rec.author) })}</span> | <span>${i18n.t('detail.text_publisher', { publisher: escapeHtml(rec.publisher) })}</span>
         </div>
-        <p style="margin: 0.2rem 0 0 0; font-size: 0.72rem; color: var(--app-text-muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-overflow: ellipsis; line-height: 1.4;">${rec.summary}</p>
+        <p style="margin: 0.2rem 0 0 0; font-size: 0.72rem; color: var(--app-text-muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-overflow: ellipsis; line-height: 1.4;">${escapeHtml(rec.summary)}</p>
       </div>
     `;
   });

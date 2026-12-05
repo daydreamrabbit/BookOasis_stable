@@ -1,20 +1,41 @@
 /* library_type_toggle.js – 일반도서/성인도서/오디오북 미디어 타입 토글 및 권한 관리 모듈 */
 import { state } from './state.js';
-import { loadLibraries } from './category.js?rev=20260922-library-kinds-v5';
+import { loadLibraries } from './category.js';
 
 let libraryTypeCollapseInitialized = false;
 let libraryTypeCollapseMediaQuery = null;
 
+// 번역 키와, 언어팩을 아직 읽지 못했을 때 쓰는 기본 문구.
 const LIBRARY_TYPE_LABELS = {
-  general: '일반 도서',
-  adult: '성인 도서',
-  audiobook: '오디오북',
-  video: '영상 강좌',
+  general: ['header.general_books', '일반 도서'],
+  adult: ['header.adult_books', '성인 도서'],
+  audiobook: ['header.audiobooks', '오디오북'],
+  video: ['header.videos', '영상 강좌'],
+};
+
+// 언어 팩 문구. 사전을 아직 못 읽었으면(키가 그대로 오면) 한국어 기본 문구를 쓴다.
+function feedbackText(key, fallback, vars = {}) {
+  const text = window.i18n?.t?.(key, vars);
+  if (text && text !== key) return text;
+  return String(fallback).replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
+}
+
+// 열 권한이 없는 보관함 종류를 고르면 보이는 안내.
+const ACCESS_DENIED = {
+  adult: ['header.library_access_denied_adult', '성인 도서를 볼 권한이 없습니다.'],
+  audiobook: ['header.library_access_denied_audiobook', '오디오북을 볼 권한이 없습니다.'],
+  video: ['header.library_access_denied_video', '영상 강좌를 볼 권한이 없습니다.'],
 };
 
 function updateMobileLibraryTypeLabel(type = state.currentLibraryType || 'general') {
   const label = document.getElementById('mobile-library-type-label');
-  if (label) label.textContent = LIBRARY_TYPE_LABELS[type] || LIBRARY_TYPE_LABELS.general;
+  if (!label) return;
+  const [key, fallback] = LIBRARY_TYPE_LABELS[type] || LIBRARY_TYPE_LABELS.general;
+  // 키를 남겨 두면 언어를 바꿀 때 i18n.translateDOM()이 다시 번역한다.
+  label.dataset.i18n = key;
+  const translated = window.i18n?.t?.(key, {}, fallback);
+  // 번역이 없으면 i18n은 키를 그대로 돌려준다. 그때는 기본 문구를 쓴다.
+  label.textContent = translated && translated !== key ? translated : fallback;
 }
 
 export function canAccessAdultLibrary() {
@@ -76,7 +97,8 @@ export function applyLibraryTypeCollapseState(collapsed = true) {
   const fallbackLabel = shouldCollapse ? '미디어 종류 펼치기' : '미디어 종류 접기';
   const translatedLabel = window.i18n?.t?.(translationKey) || fallbackLabel;
   collapseButton.title = translatedLabel;
-  const label = collapseButton.querySelector('[data-i18n]');
+  // 버튼 안의 보관함 이름(#mobile-library-type-label)도 번역 키를 가지므로 펼침/접힘 문구만 고른다.
+  const label = collapseButton.querySelector('.sr-only[data-i18n]');
   if (label) {
     label.dataset.i18n = translationKey;
     label.textContent = translatedLabel;
@@ -179,13 +201,8 @@ export function applyLibraryTypeButtonState(type) {
 
 export async function switchLibraryType(type) {
   if (!canAccessLibraryType(type)) {
-    if (type === 'adult') {
-      alert('성인 도서관 접근 권한이 없습니다.');
-    } else if (type === 'audiobook') {
-      alert('오디오북 도서관 접근 권한이 없습니다.');
-    } else if (type === 'video') {
-      alert('영상 강좌 접근 권한이 없습니다.');
-    }
+    const denied = ACCESS_DENIED[type];
+    if (denied) alert(feedbackText(...denied));
     return;
   }
 
@@ -193,6 +210,17 @@ export async function switchLibraryType(type) {
   localStorage.setItem('last_selected_library_type', type);
   if (isMobileLibraryLayout()) {
     applyLibraryTypeCollapseState(true);
+  }
+
+  // Keep the collection-scoped settings panel open while reloading its new collection.
+  const settingsTab = state.currentLibraryId === 'settings'
+    && document.querySelector('#library-settings-view [data-settings-tab][aria-selected="true"]')?.dataset.settingsTab;
+  // 메타데이터 설정 탭도 보관함별 값을 다루므로 같은 탭에서 새 보관함 값을 다시 읽는다.
+  const collectionScopedTabs = ['libraries', 'schedule', 'metadata-collection', 'metadata-covers', 'metadata-works', 'metadata-maintenance'];
+  if (collectionScopedTabs.includes(settingsTab) && window.selectCategory) {
+    window.selectCategory('settings', false, { settingsTab });
+    await (window.loadLibraries || loadLibraries)();
+    return;
   }
 
   // 영상 강좌는 일반 도서 그리드/대시보드 파이프라인을 타지 않고 전용 화면을 로드한다

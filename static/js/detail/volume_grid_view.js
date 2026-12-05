@@ -1,6 +1,7 @@
 import { buildFallbackCoverUrl, getBookCoverSrc, coverAlignToObjectPosition } from '../cover_fallback.js';
 import { stripLeadingBracketTags } from '../series_display.js';
 import { canDownloadFiles } from '../library_type_toggle.js';
+import { escapeHtml } from '../app_state.js';
 
 export function renderVolumeGrid(orderedBooks, safeSeriesName, dbType = 'general', options = {}) {
   const books = Array.isArray(orderedBooks) ? orderedBooks : [];
@@ -40,38 +41,41 @@ export function renderVolumeGrid(orderedBooks, safeSeriesName, dbType = 'general
     const isNotCompleted = !isCompletedValue;
     const isDownloadable = format !== 'imgdir' && canDownloadFiles();
     const completedLabel = i18n.t('detail.badge_completed') || '완독';
+    const safeTitle = escapeHtml(rawDisplayTitle);
 
     volumesHtml += `
          <div class="vol-grid-card${!isCompletedValue && pagesRead === 0 ? ' unread-card' : ''}"
+           tabindex="0" role="link" aria-label="${safeTitle}"
            data-role="detail-volume-open-reader"
            data-book-id="${book.id}"
-           data-cover-align="${book.cover_align || 'center'}"
-           data-title="${(rawDisplayTitle || '').replace(/"/g, '&quot;')}"
-           data-book-title="${(rawDisplayTitle || '').replace(/"/g, '&quot;')}"
-           data-document-volume-index="${documentVolumeIndex.replace(/"/g, '&quot;')}"
-           data-document-number="${documentNumber.replace(/"/g, '&quot;')}"
-           data-file-format="${(book.file_format || '').replace(/"/g, '&quot;')}"
+           data-cover-align="${escapeHtml(book.cover_align || 'center')}"
+           data-title="${escapeHtml(rawDisplayTitle || '')}"
+           data-book-title="${escapeHtml(rawDisplayTitle || '')}"
+           data-document-volume-index="${escapeHtml(documentVolumeIndex)}"
+           data-document-number="${escapeHtml(documentNumber)}"
+           data-file-format="${escapeHtml(book.file_format || '')}"
            data-pages-read="${pagesRead}"
            data-total-pages="${book.total_pages}"
            data-is-completed="${isCompletedValue ? 1 : 0}"
            style="${unreadOnly && !isNotCompleted ? 'display: none;' : ''}">
         <div class="vol-grid-thumb-container" style="position: relative; width: 100%; aspect-ratio: 1 / 1.45; overflow: hidden; border-radius: 8px;">
-          <img class="vol-grid-thumb" src="${coverSrc}" alt="cover" data-title="${(imageDisplayTitle || '').replace(/"/g, '&quot;')}" data-format="${book.file_format || 'text'}"
+          <img class="vol-grid-thumb" src="${escapeHtml(coverSrc)}" alt="cover" loading="lazy" decoding="async" data-title="${escapeHtml(imageDisplayTitle || '')}" data-format="${escapeHtml(book.file_format || 'text')}"
                onerror="window.handleCoverError(this)" style="width: 100%; height: 100%; object-fit: cover; object-position: ${coverObjectPosition} center;">
           ${isCompletedValue ? `<span class="vol-grid-completed-dot" title="${completedLabel}" aria-label="${completedLabel}"></span>` : ''}
           ${isDownloadable ? `<a class="vol-grid-download-btn"
              href="/api/media/books/${book.id}/download?type=${dbType}"
              download
              title="${i18n.t('detail.btn_download') || '다운로드'}"
+             aria-label="${i18n.t('detail.btn_download') || '다운로드'}"
              data-role="detail-download-link">
-            <i class="fa-solid fa-download"></i>
+            <i class="fa-solid fa-download" aria-hidden="true"></i>
           </a>` : ''}
         </div>
         ${pagesRead > 0 && !isCompletedValue ? `
         <div class="vol-grid-progress">
           <div class="vol-grid-progress-bar" style="width: ${progressPercent}%"></div>
         </div>` : ''}
-        <span class="vol-grid-title" title="${(rawDisplayTitle || '').replace(/"/g, '&quot;')}">${rawDisplayTitle}</span>
+        <span class="vol-grid-title" title="${escapeHtml(rawDisplayTitle || '')}">${escapeHtml(rawDisplayTitle)}</span>
       </div>
     `;
   });
@@ -80,8 +84,8 @@ export function renderVolumeGrid(orderedBooks, safeSeriesName, dbType = 'general
   <div class="volumes-section">
     <div class="volumes-section-toolbar">
       <h4 class="volumes-section-title">
-        <i class="fa-solid fa-layer-group"></i> ${i18n.t('dashboard.single_book_list')}
-        <span class="vol-count-badge">${i18n.t('dashboard.book_unit', { count: books.length })}</span>
+        <i class="fa-solid fa-layer-group"></i> ${i18n.t('detail.volume_list')}
+        <span class="vol-count-badge">${i18n.t(books.length === 1 ? 'detail.volume_list_count_one' : 'detail.volume_list_count', { count: books.length })}</span>
       </h4>
       <div class="volume-list-controls" aria-label="${i18n.t('detail.list_controls')}">
         <button type="button" class="volume-filter-btn${unreadOnly ? ' active' : ''}" data-role="detail-volume-filter" data-detail-unread-filter aria-pressed="${unreadOnly}">

@@ -1,5 +1,17 @@
 # -*- coding: utf-8 -*-
 import database
+from utils.collection_errors import CollectionError
+
+
+def _lock_collection(cursor, collection_id, user_id):
+    cursor.execute('BEGIN IMMEDIATE')
+    cursor.execute(
+        'SELECT id FROM collections WHERE id = ? AND user_id = ?',
+        (collection_id, user_id),
+    )
+    if not cursor.fetchone():
+        raise CollectionError('not_found')
+
 
 class CollectionRepository:
     @staticmethod
@@ -29,14 +41,7 @@ class CollectionRepository:
         cursor = conn.cursor()
         try:
             cursor.execute(
-                """
-                SELECT c.*, COUNT(ci.id) AS item_count
-                FROM collections c
-                LEFT JOIN collection_items ci ON ci.collection_id = c.id
-                WHERE c.user_id = ?
-                GROUP BY c.id
-                ORDER BY c.created_at DESC
-                """,
+                "SELECT c.* FROM collections c WHERE c.user_id = ? ORDER BY c.created_at DESC",
                 (user_id,)
             )
             rows = cursor.fetchall()
@@ -49,10 +54,7 @@ class CollectionRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
-            if user_id:
-                cursor.execute("SELECT * FROM collections WHERE id = ? AND user_id = ?", (collection_id, user_id))
-            else:
-                cursor.execute("SELECT * FROM collections WHERE id = ?", (collection_id,))
+            cursor.execute("SELECT * FROM collections WHERE id = ? AND user_id = ?", (collection_id, user_id))
             row = cursor.fetchone()
             return dict(row) if row else None
         finally:
@@ -84,7 +86,12 @@ class CollectionRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
-            cursor.execute("DELETE FROM collection_items WHERE collection_id = ?", (collection_id,))
+            _lock_collection(cursor, collection_id, user_id)
+            cursor.execute(
+                "DELETE FROM collection_items WHERE collection_id = ? AND EXISTS "
+                "(SELECT 1 FROM collections WHERE id = ? AND user_id = ?)",
+                (collection_id, collection_id, user_id),
+            )
             cursor.execute("DELETE FROM collections WHERE id = ? AND user_id = ?", (collection_id, user_id))
             conn.commit()
             return cursor.rowcount > 0
@@ -95,38 +102,38 @@ class CollectionRepository:
             conn.close()
 
     @staticmethod
-    def add_item_to_collection(db_type, collection_id, book_id=None, series_name=None, audiobook_id=None, video_id=None):
+    def add_item_to_collection(db_type, collection_id, book_id=None, series_name=None, audiobook_id=None, video_id=None, *, user_id):
+        refs = (('book_id', book_id), ('series_name', series_name), ('audiobook_id', audiobook_id), ('video_id', video_id))
+        match = next(((key, value) for key, value in refs if value is not None), None)
+        if match is None:
+            return None
+        key, value = match
+
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
-            # Check existing to prevent duplicate constraint exception
-            if book_id is not None:
-                cursor.execute("SELECT id FROM collection_items WHERE collection_id = ? AND book_id = ?", (collection_id, book_id))
-            elif series_name is not None:
-                cursor.execute("SELECT id FROM collection_items WHERE collection_id = ? AND series_name = ?", (collection_id, series_name))
-            elif audiobook_id is not None:
-                cursor.execute("SELECT id FROM collection_items WHERE collection_id = ? AND audiobook_id = ?", (collection_id, audiobook_id))
-            elif video_id is not None:
-                cursor.execute("SELECT id FROM collection_items WHERE collection_id = ? AND video_id = ?", (collection_id, video_id))
-            else:
-                return None
-
+            _lock_collection(cursor, collection_id, user_id)
+            cursor.execute(
+                f"SELECT id FROM collection_items WHERE collection_id = ? AND {key} = ?",
+                (collection_id, value),
+            )
             if cursor.fetchone():
-                return None  # Already exists
+                conn.commit()
+                return None
 
             cursor.execute(
                 """
                 INSERT INTO collection_items (collection_id, book_id, series_name, audiobook_id, video_id)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (collection_id, book_id, series_name, audiobook_id, video_id)
+                (collection_id, book_id, series_name, audiobook_id, video_id),
             )
             item_id = cursor.lastrowid
             conn.commit()
             return item_id
-        except Exception as e:
+        except Exception:
             conn.rollback()
-            raise e
+            raise
         finally:
             conn.close()
 
@@ -141,30 +148,5 @@ class CollectionRepository:
         except Exception as e:
             conn.rollback()
             raise e
-        finally:
-            conn.close()
-
-    @staticmethod
-    def get_collection_items(db_type, collection_id):
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                """
-                SELECT ci.*,
-                       b.title AS book_title, b.cover_image AS book_cover, b.series_name AS book_series, b.file_format AS book_format,
-                       ab.title AS audiobook_title, ab.folder_name AS audiobook_folder,
-                       v.title AS video_title, v.folder_name AS video_folder
-                FROM collection_items ci
-                LEFT JOIN books b ON b.id = ci.book_id
-                LEFT JOIN audiobooks ab ON ab.id = ci.audiobook_id
-                LEFT JOIN videos v ON v.id = ci.video_id
-                WHERE ci.collection_id = ?
-                ORDER BY ci.sort_order ASC, ci.created_at ASC
-                """,
-                (collection_id,)
-            )
-            rows = cursor.fetchall()
-            return [dict(r) for r in rows] if rows else []
         finally:
             conn.close()

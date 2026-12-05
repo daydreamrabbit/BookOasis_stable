@@ -22,6 +22,12 @@ function escapeHtmlText(value) {
     .replace(/>/g, '&gt;');
 }
 
+// 화면 글자는 번역 사전(settings.external_domains_*)에서 가져오고, 사전이 없으면 한국어 기본값을 쓴다.
+function domainText(key, fallback, variables = {}) {
+  const i18n = window.i18n;
+  return i18n && typeof i18n.t === 'function' ? i18n.t(`settings.${key}`, variables, fallback) : fallback;
+}
+
 function invalidateCache() {
   if (typeof window.invalidateWebviewWhitelistCache === 'function') {
     window.invalidateWebviewWhitelistCache();
@@ -33,7 +39,7 @@ export async function loadExternalDomainsSettings() {
   const listEl = document.getElementById('external-domains-list');
   if (!listEl) return;
 
-  listEl.innerHTML = '<div style="text-align:center; padding:1rem; color: var(--app-text-muted);">불러오는 중...</div>';
+  listEl.innerHTML = '<div style="text-align:center; padding:1rem; color: var(--app-text-muted);">' + escapeHtmlText(window.i18n ? window.i18n.t('common.loading', {}, '불러오는 중...') : '불러오는 중...') + '</div>';
 
   try {
     const res = await fetch('/api/webview/whitelist');
@@ -45,7 +51,7 @@ export async function loadExternalDomainsSettings() {
     }
   } catch (e) {
     console.error('[ExternalDomains] 목록 로드 실패:', e);
-    listEl.innerHTML = '<div style="text-align:center; padding:1rem; color:#f43f5e;">목록을 불러오지 못했습니다.</div>';
+    listEl.innerHTML = '<div style="text-align:center; padding:1rem; color:#f43f5e;">' + escapeHtmlText(domainText('external_domains_load_failed', '목록을 불러오지 못했습니다.')) + '</div>';
   }
 }
 
@@ -54,19 +60,20 @@ function renderDomainList(domains) {
   if (!listEl) return;
 
   if (!domains.length) {
-    listEl.innerHTML = '<div style="text-align:center; padding:1.2rem; color: var(--app-text-muted); font-size:0.85rem;">등록된 허용 도메인이 없습니다. 아래에서 추가해주세요.</div>';
+    listEl.innerHTML = '<div style="text-align:center; padding:1.2rem; color: var(--app-text-muted); font-size:0.85rem;">' + escapeHtmlText(domainText('external_domains_empty', '등록된 허용 도메인이 없습니다. 위에서 추가해주세요.')) + '</div>';
     return;
   }
 
   const canEdit = isAdminUser();
+  const deleteText = escapeHtmlText(domainText('external_domains_delete', '삭제'));
   listEl.innerHTML = domains.map(d => `
-    <div style="display:flex; align-items:center; justify-content:space-between; padding:0.6rem 0.9rem;
+    <div class="external-domain-row" style="display:flex; align-items:center; justify-content:space-between; padding:0.6rem 0.9rem;
                 background: rgba(var(--app-panel-rgb), 0.4); border:1px solid rgba(var(--app-panel-border-rgb), 0.06); border-radius:6px; margin-bottom:0.5rem;">
-      <span style="color: var(--app-text-primary); font-size:0.88rem; font-family:monospace;">${escapeHtmlText(d.pattern)}</span>
+      <span class="external-domain-pattern" style="color: var(--app-text-primary); font-size:0.88rem; font-family:monospace;">${escapeHtmlText(d.pattern)}</span>
       ${canEdit ? `
       <button type="button" class="btn-remove-external-domain" data-domain="${escapeHtmlText(d.pattern)}"
               style="background:none; border:1px solid rgba(244,63,94,0.4); color:#f43f5e; border-radius:5px;
-                     padding:0.25rem 0.6rem; font-size:0.78rem; cursor:pointer;">삭제</button>
+                     padding:0.25rem 0.6rem; font-size:0.78rem; cursor:pointer;">${deleteText}</button>
       ` : ''}
     </div>
   `).join('');
@@ -82,21 +89,21 @@ export async function addWhitelistDomain(pattern) {
     });
     const data = await res.json();
     if (!data.success) {
-      if (typeof window.showToast === 'function') window.showToast(data.error || '도메인 추가에 실패했습니다.', 'error');
+      if (typeof window.showToast === 'function') window.showToast(data.error || domainText('external_domains_add_failed', '도메인 추가에 실패했습니다.'), 'error');
       return;
     }
     invalidateCache();
     renderDomainList(data.domains || []);
-    if (typeof window.showToast === 'function') window.showToast('도메인이 추가되었습니다.', 'success');
+    if (typeof window.showToast === 'function') window.showToast(domainText('external_domains_added', '도메인이 추가되었습니다.'), 'success');
   } catch (e) {
     console.error('[ExternalDomains] 추가 실패:', e);
-    if (typeof window.showToast === 'function') window.showToast('도메인 추가 중 오류가 발생했습니다.', 'error');
+    if (typeof window.showToast === 'function') window.showToast(domainText('external_domains_add_error', '도메인 추가 중 오류가 발생했습니다.'), 'error');
   }
 }
 
 export async function removeWhitelistDomain(pattern) {
   if (!pattern) return;
-  if (!window.confirm(`"${pattern}" 도메인을 허용 목록에서 삭제할까요?`)) return;
+  if (!window.confirm(domainText('external_domains_delete_confirm', `"${pattern}" 도메인을 허용 목록에서 삭제할까요?`, { domain: pattern }))) return;
 
   try {
     const res = await fetch('/api/webview/whitelist', {
@@ -106,14 +113,14 @@ export async function removeWhitelistDomain(pattern) {
     });
     const data = await res.json();
     if (!data.success) {
-      if (typeof window.showToast === 'function') window.showToast('도메인 삭제에 실패했습니다.', 'error');
+      if (typeof window.showToast === 'function') window.showToast(domainText('external_domains_delete_failed', '도메인 삭제에 실패했습니다.'), 'error');
       return;
     }
     invalidateCache();
     renderDomainList(data.domains || []);
   } catch (e) {
     console.error('[ExternalDomains] 삭제 실패:', e);
-    if (typeof window.showToast === 'function') window.showToast('도메인 삭제 중 오류가 발생했습니다.', 'error');
+    if (typeof window.showToast === 'function') window.showToast(domainText('external_domains_delete_error', '도메인 삭제 중 오류가 발생했습니다.'), 'error');
   }
 }
 

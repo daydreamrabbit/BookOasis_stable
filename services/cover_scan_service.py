@@ -2,7 +2,7 @@
 from repositories.category_repository import CategoryRepository
 from tools.scanner import scan_library_covers_only
 from datetime import datetime
-from utils.time_helper import scan_elapsed
+from utils.time_helper import scan_completion_times, scan_elapsed
 from utils.scan_log_helper import write_scan_log
 
 class CoverScanService:
@@ -25,9 +25,9 @@ class CoverScanService:
             scan_library_covers_only(db_path, library_id, physical_path)
 
             # 2. 성공 시 'ready' 및 last_scanned_at 기록
-            duration, end_str = scan_elapsed(start_time)
-
-            CategoryRepository.update_library_scan_success(db_type, library_id, end_str)
+            duration, _ = scan_elapsed(start_time)
+            end_str, end_iso = scan_completion_times()
+            CategoryRepository.update_library_scan_success(db_type, library_id, end_str, end_iso=end_iso)
 
             msg = f"표지 전용 스캔 성공 완료 - DB={db_type}, LibraryID={library_id}, 소요시간={duration:.2f}초"
             print(f"[CoverScanner-Trigger] ✅ {msg}")

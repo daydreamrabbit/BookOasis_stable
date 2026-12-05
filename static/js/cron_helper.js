@@ -1,7 +1,38 @@
 // cron_helper.js – 스케줄 설정 모달의 Cron 표현식 ↔ 친화적 UI 헬퍼 (scheduler.js에서 분리)
+// 요약 문구는 화면 언어(scheduler.cron_summary_*)로 적고, 요일 이름은 브라우저의 Intl로 화면 언어에 맞춰 만든다.
 
 function pad2(value) {
   return String(value).padStart(2, '0');
+}
+
+// 번역이 없으면(키를 그대로 돌려주는 경우 포함) 기본 문구를 쓴다.
+function cronText(key, fallback, values = {}) {
+  const text = window.i18n?.t(key, values, fallback);
+  return text && text !== key ? text : fallback;
+}
+
+function currentLang() {
+  return window.i18n?.currentLang || 'ko';
+}
+
+// 0=일요일 … 6=토요일(Cron의 요일 번호). 2023-01-01은 일요일이다.
+export function weekdayName(day, lang = currentLang()) {
+  const date = new Date(Date.UTC(2023, 0, 1 + Number(day)));
+  try {
+    return new Intl.DateTimeFormat(lang, { weekday: 'long', timeZone: 'UTC' }).format(date);
+  } catch (_) {
+    return ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'][Number(day)] || String(day);
+  }
+}
+
+// 요일 선택 목록의 이름을 화면 언어로 바꾼다. 고른 값은 그대로 둔다.
+export function localizeCronHelper() {
+  const select = document.getElementById('scan-settings-helper-weekday');
+  if (!select) return;
+  Array.from(select.options).forEach((option) => {
+    const name = weekdayName(option.value);
+    if (option.textContent !== name) option.textContent = name;
+  });
 }
 
 function getHelperElements() {
@@ -30,27 +61,28 @@ function buildCronFromHelper(mode, timeVal, weekdayVal, monthdayVal) {
   const mm = String(minute);
   const hh = String(hour);
 
+  const time = `${pad2(hour)}:${pad2(minute)}`;
+
   if (mode === 'daily') {
-    return { cron: `${mm} ${hh} * * *`, summary: `매일 ${pad2(hour)}:${pad2(minute)} 실행` };
+    return { cron: `${mm} ${hh} * * *`, summary: cronText('scheduler.cron_summary_daily', `매일 ${time} 실행`, { time }) };
   }
   if (mode === 'weekdays') {
-    return { cron: `${mm} ${hh} * * 1-5`, summary: `평일(월~금) ${pad2(hour)}:${pad2(minute)} 실행` };
+    return { cron: `${mm} ${hh} * * 1-5`, summary: cronText('scheduler.cron_summary_weekdays', `평일(월~금) ${time} 실행`, { time }) };
   }
   if (mode === 'weekend') {
-    return { cron: `${mm} ${hh} * * 0,6`, summary: `주말(일/토) ${pad2(hour)}:${pad2(minute)} 실행` };
+    return { cron: `${mm} ${hh} * * 0,6`, summary: cronText('scheduler.cron_summary_weekend', `주말(토·일) ${time} 실행`, { time }) };
   }
   if (mode === 'weekly_once') {
     const day = Math.min(6, Math.max(0, parseInt(weekdayVal, 10) || 0));
-    const dayLabel = ['일', '월', '화', '수', '목', '금', '토'][day] || '일';
-    return { cron: `${mm} ${hh} * * ${day}`, summary: `매주 ${dayLabel}요일 ${pad2(hour)}:${pad2(minute)} 실행` };
+    return { cron: `${mm} ${hh} * * ${day}`, summary: cronText('scheduler.cron_summary_weekly', `매주 ${weekdayName(day)} ${time} 실행`, { day: weekdayName(day), time }) };
   }
   if (mode === 'monthly') {
     const day = Math.min(31, Math.max(1, parseInt(monthdayVal, 10) || 1));
-    return { cron: `${mm} ${hh} ${day} * *`, summary: `매월 ${day}일 ${pad2(hour)}:${pad2(minute)} 실행` };
+    return { cron: `${mm} ${hh} ${day} * *`, summary: cronText('scheduler.cron_summary_monthly', `매월 ${day}일 ${time} 실행`, { day, time }) };
   }
   return {
     cron: '',
-    summary: '직접 입력 모드입니다. 아래 Cron 입력칸을 수정하세요.'
+    summary: cronText('scheduler.cron_summary_custom', '직접 입력 모드입니다. 아래 예약식을 고치세요.')
   };
 }
 
@@ -120,12 +152,13 @@ function refreshCronHelperSummary() {
   if (mode === 'custom') {
     const currentCron = els.cronInput ? String(els.cronInput.value || '').trim() : '';
     els.summary.textContent = currentCron
-      ? `직접 입력 Cron: ${currentCron}`
-      : '직접 입력 모드입니다. 아래 Cron 입력칸을 수정하세요.';
+      ? cronText('scheduler.cron_summary_custom_value', `직접 입력한 예약식: ${currentCron}`, { cron: currentCron })
+      : result.summary;
     return;
   }
 
-  els.summary.textContent = `${result.summary} | Cron: ${result.cron}`;
+  els.summary.textContent = cronText('scheduler.cron_summary_with_expression', `${result.summary} · 예약식 ${result.cron}`,
+    { summary: result.summary, cron: result.cron });
 }
 
 export function hydrateCronHelperFromCron(cronVal) {

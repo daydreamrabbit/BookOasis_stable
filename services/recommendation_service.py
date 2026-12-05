@@ -1,41 +1,19 @@
 # -*- coding: utf-8 -*-
-"""
-recommendation_service.py – 읽은 시리즈의 장르/태그 겹침 기반 "스마트 추천" 계산
-"""
-import json
-import time
-from repositories.book_repository import BookRepository
-from services.reading_history_service import ReadingHistoryService
+"""Suggest unread series using the current reader's visible editions."""
+from heapq import nlargest
+
+from repositories.metadata_recommendations import find_reading_recommendation_series
 from utils.cover_helper import get_cover_image_with_t
-from utils.redis_helper import redis_get, redis_set
+
 
 RECOMMEND_LIMIT = 20
-INDEX_CACHE_TTL = 1800
-
-# 시리즈별 장르/태그 인덱스는 수만 건 규모라 Redis에 직렬화해 왕복시키면 오히려 DB 재조회보다 느려진다.
-# DB 조회 자체는 가볍기 때문에(28만 행 기준 0.5초 내외) 프로세스 메모리에만 TTL로 캐싱한다.
-_series_index_cache = {}
+MATCH_FIELDS = ('genre', 'tags', 'author')
 
 
 def _tokenize(raw):
     if not raw:
         return set()
     return {token.strip() for token in str(raw).split(',') if token.strip()}
-
-
-def _get_series_index(db_type):
-    cached = _series_index_cache.get(db_type)
-    if cached and cached['expires_at'] > time.time():
-        return cached['rows']
-
-    index_rows = BookRepository.get_series_genre_tags_index(db_type)
-    for row in index_rows:
-        row['_genre_tokens'] = _tokenize(row.get('genre'))
-        row['_tags_tokens'] = _tokenize(row.get('tags'))
-        row['_author_tokens'] = _tokenize(row.get('author'))
-
-    _series_index_cache[db_type] = {'rows': index_rows, 'expires_at': time.time() + INDEX_CACHE_TTL}
-    return index_rows
 
 
 def _to_card_item(row):
@@ -49,116 +27,51 @@ def _to_card_item(row):
     }
 
 
-def _rank_candidates(target_tokens, candidates, token_field, exclude_series_names, limit):
-    scored = []
-    if not target_tokens:
-        return []
-    for row in candidates:
-        if row['series_name'] in exclude_series_names:
-            continue
-        overlap = len(target_tokens & row[token_field])
-        if overlap <= 0:
-            continue
-        scored.append((overlap, row.get('score') or 0, row))
-    scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
-    return [_to_card_item(row) for _, _, row in scored[:limit]]
+def _rank_candidates(target_tokens, candidates, field, limit):
+    scored = (
+        (len(target_tokens & _tokenize(row[field])), row)
+        for row in candidates
+    )
+    ranked = nlargest(
+        limit, ((overlap, row) for overlap, row in scored if overlap),
+        key=lambda match: (match[0], match[1]['score'] or 0, -match[1]['id']),
+    )
+    return [_to_card_item(row) for _, row in ranked]
 
 
-def _fallback_latest(db_type, library_id, exclude_series_names, limit):
-    """장르/태그 정보가 없는 시리즈를 위한 폴백: 동일 카테고리(library)의 최신 등록 시리즈"""
-    if library_id is None:
-        return []
-    try:
-        rows = BookRepository.get_latest_series_by_library(db_type, library_id, limit=limit + len(exclude_series_names) + 10)
-    except Exception:
-        return []
-    result = []
-    for row in rows:
-        if row['series_name'] in exclude_series_names:
-            continue
-        result.append(_to_card_item(row))
-        if len(result) >= limit:
-            break
-    return result
+def _latest_on_shelf(candidates, library_id, limit):
+    latest = nlargest(
+        limit, (row for row in candidates if row['library_id'] == library_id),
+        key=lambda row: (str(row['created_at'] or ''), -row['id']),
+    )
+    return [_to_card_item(row) for row in latest]
 
 
 class RecommendationService:
     @staticmethod
-    def get_similar_series(db_type, series_name, library_id=None, user_id=1, limit=RECOMMEND_LIMIT, content_rating_max=None):
-        rating_key = content_rating_max if db_type in ('general', 'adult') and content_rating_max is not None else 'unrestricted'
-        cache_key = f"cache:smart_rec:v5:{db_type}:{library_id}:{series_name}:{limit}:{rating_key}"
-
-        def filter_result(result):
-            if db_type not in ('general', 'adult') or content_rating_max is None:
-                return result
-            from services.content_rating_service import ContentRatingService
-            filtered = dict(result or {})
-            for key in ('genre', 'tags', 'author'):
-                filtered[key] = [
-                    item for item in (filtered.get(key) or [])
-                    if ContentRatingService.can_view_book(db_type, item.get('id'), content_rating_max)
-                ]
-            return filtered
-
-        cached = redis_get(cache_key)
-        if cached:
-            try:
-                return filter_result(json.loads(cached))
-            except Exception:
-                pass
-
-        index_rows = _get_series_index(db_type)
-
-        target_row = next(
-            (r for r in index_rows if r['series_name'] == series_name and (library_id is None or str(r['library_id']) == str(library_id))),
-            None
+    def get_similar_series(db_type, series_name, library_id, *, account, limit=RECOMMEND_LIMIT):
+        visible = find_reading_recommendation_series(db_type, account)
+        target = min(
+            (row for row in visible
+             if row['series_name'] == series_name and (library_id is None or row['library_id'] == library_id)),
+            key=lambda row: row['id'],
+            default=None,
         )
-        if target_row is None:
-            target_row = next((r for r in index_rows if r['series_name'] == series_name), None)
+        result = {'genre': [], 'tags': [], 'author': [],
+                  'genre_is_fallback': False, 'tags_is_fallback': False}
+        if target is None:
+            return result
 
-        history = ReadingHistoryService.get_history(
-            db_type,
-            user_id=user_id,
-            content_rating_max=content_rating_max,
-        )
-        exclude_series_names = {item['series_name'] for item in history}
-        exclude_series_names.add(series_name)
-
-        if target_row is None:
-            # 시리즈 자체가 인덱스에 없음 = 장르/태그/작가 정보가 전혀 없는 시리즈 -> 카테고리 최신 도서로 폴백
-            fallback = _fallback_latest(db_type, library_id, exclude_series_names, limit)
-            result = {
-                'genre': fallback, 'tags': fallback, 'author': [],
-                'genre_is_fallback': True, 'tags_is_fallback': True,
-            }
-        else:
-            series_library_id = target_row['library_id']
-            if target_row['_genre_tokens']:
-                genre_matches = _rank_candidates(target_row['_genre_tokens'], index_rows, '_genre_tokens', exclude_series_names, limit)
-                genre_is_fallback = False
-            else:
-                genre_matches = _fallback_latest(db_type, series_library_id, exclude_series_names, limit)
-                genre_is_fallback = True
-
-            if target_row['_tags_tokens']:
-                tag_matches = _rank_candidates(target_row['_tags_tokens'], index_rows, '_tags_tokens', exclude_series_names, limit)
-                tags_is_fallback = False
-            else:
-                tag_matches = _fallback_latest(db_type, series_library_id, exclude_series_names, limit)
-                tags_is_fallback = True
-
-            # 작가 추천은 라이브러리(카테고리) 제한 없이 전체 기준으로 겹치는 시리즈를 찾는다.
-            # 폴백 대상이 없는 정보이므로 매칭이 없으면 그냥 빈 목록으로 둔다(섹션은 UI에서 비어있음으로 표시).
-            author_matches = _rank_candidates(target_row['_author_tokens'], index_rows, '_author_tokens', exclude_series_names, limit)
-
-            result = {
-                'genre': genre_matches, 'tags': tag_matches, 'author': author_matches,
-                'genre_is_fallback': genre_is_fallback, 'tags_is_fallback': tags_is_fallback,
-            }
-
-        try:
-            redis_set(cache_key, json.dumps(result), ex=3600)
-        except Exception:
-            pass
-
-        return filter_result(result)
+        excluded = {row['series_name'] for row in visible if row['has_read']}
+        excluded.add(series_name)
+        candidates = [row for row in visible if row['series_name'] not in excluded]
+        tokens = {field: _tokenize(target[field]) for field in MATCH_FIELDS}
+        fallback = _latest_on_shelf(candidates, target['library_id'], limit) if not (
+            tokens['genre'] and tokens['tags']
+        ) else []
+        for field in ('genre', 'tags'):
+            result[field + '_is_fallback'] = not tokens[field]
+            result[field] = _rank_candidates(tokens[field], candidates, field, limit) if tokens[field] else fallback
+        if tokens['author']:
+            result['author'] = _rank_candidates(tokens['author'], candidates, 'author', limit)
+        return result

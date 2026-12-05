@@ -3,9 +3,14 @@
 .gitignore
 .vscode/
 .idea/
+.agents/
+.github/
+tests/
 
 # Python Cache
-__pycache__/
+**/__pycache__/
+**/*.py[co]
+**/.pytest_cache/
 *.py[cod]
 *.pyc
 
@@ -15,7 +20,8 @@ docker-compose.override.yml
 rclone/
 books/
 comics/
-example/ttsvoice/
+# Repository examples; the installed sample catalog lives in sample_plugins/.
+example/
 .venv/
 venv/
 
@@ -33,6 +39,14 @@ plugin_data_relay/
 docs/archive
 docs/bug
 docs/history
+# Repository-only implementation notes. Keep the runtime schema revision manifest.
+docs/improvement/
+# Repository-only work plans, plus the maintainer tool that edits source code.
+docs/roadmap_worker_role_separation_*.md
+docs/plan_gdrive_audiobook_video_support.md
+docs/plan_plugin_data_relay_admin_developer_mgmt.md
+docs/plan_tts_audiobook.md
+tools/audit_mariadb_sql.py
 
 # 설치된 플러그인은 런타임 볼륨으로 유지한다. 이미지에는 코어 플러그인 계약 파일만 포함한다.
 plugins/*

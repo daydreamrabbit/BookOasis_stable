@@ -3,7 +3,6 @@
 reading_progress_repository.py – MariaDB 전용 독서 진행률(user_progress) 및 활동 로그(user_reading_log) 데이터 액세스 레이어
 """
 import database
-from repositories import recent_added_shared
 
 class ReadingProgressRepository:
     @staticmethod
@@ -52,9 +51,10 @@ class ReadingProgressRepository:
             cursor.execute(
                 """
                 SELECT
-                    b.file_format,
+                    b.file_format, b.title, b.author, b.publisher, b.series_name, b.created_at,
                     b.total_pages,
-                    p.pages_read,
+                    p.pages_read, p.is_completed,
+                    sync.reserved_token, sync.applied_version, sync.applied_token,
                     p.last_read_at,
                     p.last_epub_cfi,
                     p.last_epub_href,
@@ -64,9 +64,10 @@ class ReadingProgressRepository:
                     p.last_epub_updated_at
                 FROM books b
                 LEFT JOIN user_progress p ON b.id = p.book_id AND p.user_id = %s
+                LEFT JOIN reading_progress_sync_state sync ON b.id=sync.book_id AND sync.user_id=%s
                 WHERE b.id = %s
                 """,
-                (user_id, book_id),
+                (user_id, user_id, book_id),
             )
             row = cursor.fetchone()
         return dict(row) if row else None
@@ -204,15 +205,18 @@ class ReadingProgressRepository:
                            a.updated_at AS cover_updated_at, 'audiobook' AS file_format,
                            COALESCE(p.current_time, 0) AS pages_read, a.total_tracks AS total_pages, a.total_tracks AS total_tracks,
                            COALESCE(a.is_favorite, 0) AS is_favorite, COALESCE(p.is_completed, 0) AS is_completed,
+                           COALESCE(p.total_progress_pct, 0) AS total_progress_pct,
                            0 AS has_unfinished_siblings, p.last_listened_at AS last_read_at, 0 AS metadata_locked
                     FROM audiobooks a
                     JOIN audiobook_progress p ON a.id = p.audiobook_id
-                    WHERE p.user_id = %s AND COALESCE(a.is_deleted, 0) = 0 AND (COALESCE(p.current_time, 0) > 0 OR COALESCE(p.is_completed, 0) = 1)
-                    ORDER BY p.last_listened_at DESC
+                    WHERE p.user_id = %s AND COALESCE(a.is_deleted, 0) = 0
+                      AND (COALESCE(p.current_time, 0) > 0 OR COALESCE(p.total_progress_pct, 0) > 0
+                           OR COALESCE(p.is_completed, 0) = 1)
+                      AND (%s = 0 OR COALESCE(p.is_completed, 0) = 0)
+                    ORDER BY p.last_listened_at DESC, a.id DESC
                     LIMIT %s
-                """, (user_id, int(limit)))
+                """, (user_id, hide_completed, int(limit)))
                 rows = cursor.fetchall()
-                conn.close()
                 return [dict(row) for row in rows]
 
             if db_type == 'video':
@@ -222,19 +226,22 @@ class ReadingProgressRepository:
                            v.updated_at AS cover_updated_at, 'video' AS file_format,
                            COALESCE(p.current_time, 0) AS pages_read, v.total_episodes AS total_pages, v.total_episodes AS total_tracks,
                            COALESCE(v.is_favorite, 0) AS is_favorite, COALESCE(p.is_completed, 0) AS is_completed,
+                           COALESCE(p.total_progress_pct, 0) AS total_progress_pct,
                            0 AS has_unfinished_siblings, p.last_watched_at AS last_read_at, 0 AS metadata_locked
                     FROM videos v
                     JOIN video_progress p ON v.id = p.video_id
-                    WHERE p.user_id = %s AND COALESCE(v.is_deleted, 0) = 0 AND (COALESCE(p.current_time, 0) > 0 OR COALESCE(p.is_completed, 0) = 1)
-                    ORDER BY p.last_watched_at DESC
+                    WHERE p.user_id = %s AND COALESCE(v.is_deleted, 0) = 0
+                      AND (COALESCE(p.current_time, 0) > 0 OR COALESCE(p.total_progress_pct, 0) > 0
+                           OR COALESCE(p.is_completed, 0) = 1)
+                      AND (%s = 0 OR COALESCE(p.is_completed, 0) = 0)
+                    ORDER BY p.last_watched_at DESC, v.id DESC
                     LIMIT %s
-                """, (user_id, int(limit)))
+                """, (user_id, hide_completed, int(limit)))
                 rows = cursor.fetchall()
-                conn.close()
                 return [dict(row) for row in rows]
 
             optimized_query = """
-                    SELECT limited_history.*,
+                    SELECT limited_history.*, sync.reserved_token, sync.applied_version, sync.applied_token,
                            CASE
                                WHEN limited_history.series_name IS NULL OR limited_history.series_name = '' THEN
                                    CASE WHEN COALESCE(limited_history.is_completed, 0) = 0
@@ -292,6 +299,7 @@ class ReadingProgressRepository:
                         LIMIT %s
                         OFFSET %s
                     ) limited_history
+                    LEFT JOIN reading_progress_sync_state sync ON sync.book_id=limited_history.id AND sync.user_id=limited_history.user_id
                     ORDER BY limited_history.last_read_at DESC
             """
 
@@ -359,12 +367,7 @@ class ReadingProgressRepository:
         safe_user_id = int(user_id) if user_id is not None else -1
         with database.connection(db_type) as conn:
             cursor = conn.cursor()
-            library_ids = recent_added_shared.allowed_library_ids(cursor, '%s', safe_user_id)
-            if not library_ids:
-                return []
-            newest_sql, newest_params = recent_added_shared.newest_books_sql(
-                '%s', library_ids, recent_added_shared.HOME_RECENT_COLUMNS, 1000)
-            cursor.execute(f"""
+            cursor.execute("""
                 SELECT b.id, b.library_id, b.title, b.title_alias, b.series_name, b.series_alias, b.genre, b.cover_image, b.cover_updated_at, b.file_format, b.total_pages, b.created_at,
                        CASE WHEN uf.book_id IS NULL THEN 0 ELSE 1 END AS is_favorite, b.metadata_locked
                 FROM (
@@ -375,13 +378,22 @@ class ReadingProgressRepository:
                                    CASE WHEN recent_books.series_name IS NULL OR recent_books.series_name = '' THEN NULL ELSE recent_books.series_name END
                                ORDER BY recent_books.created_at DESC, recent_books.id DESC
                            ) AS series_rank
-                    FROM ({newest_sql}) recent_books
+                    FROM (
+                        SELECT b.id, b.library_id, b.title, b.title_alias, b.series_name, b.series_alias, b.genre,
+                               b.cover_image, b.cover_updated_at, b.file_format, b.total_pages, b.created_at,
+                               COALESCE(b.metadata_locked, 0) AS metadata_locked
+                        FROM books b
+                        JOIN user_category_permissions p ON b.library_id = p.library_id
+                        WHERE COALESCE(b.is_deleted, 0) = 0 AND p.user_id = %s AND p.has_access = 1
+                        ORDER BY b.created_at DESC, b.id DESC
+                        LIMIT 1000
+                    ) recent_books
                 ) b
                 LEFT JOIN user_favorites uf ON uf.book_id = b.id AND uf.user_id = %s
                 WHERE b.series_rank = 1
                 ORDER BY b.created_at DESC, b.id DESC
                 LIMIT 20
-            """, tuple(newest_params) + (safe_user_id,))
+            """, (safe_user_id, safe_user_id))
             rows = cursor.fetchall()
         return [dict(row) for row in rows]
 
@@ -462,6 +474,8 @@ class ReadingProgressRepository:
                 cursor.execute("DELETE FROM video_progress WHERE video_id = %s AND user_id = %s", (book_id, user_id))
                 cursor.execute("DELETE FROM video_episode_progress WHERE video_id = %s AND user_id = %s", (book_id, user_id))
             else:
+                from repositories.progress_write_order import mark_unread
+                mark_unread(cursor, user_id, [book_id], True)
                 cursor.execute("DELETE FROM user_progress WHERE book_id = %s AND user_id = %s", (book_id, user_id))
                 cursor.execute("DELETE FROM user_reading_log WHERE book_id = %s AND user_id = %s", (book_id, user_id))
             conn.commit()
@@ -524,6 +538,8 @@ class ReadingProgressRepository:
                 if book_ids:
                     placeholders = ','.join('%s' for _ in book_ids)
                     params = (user_id, *book_ids)
+                    from repositories.progress_write_order import mark_unread
+                    mark_unread(cursor, user_id, book_ids, True)
                     cursor.execute(
                         f"DELETE FROM user_progress WHERE user_id = %s AND book_id IN ({placeholders})",
                         params
@@ -781,12 +797,16 @@ class ReadingProgressRepository:
     @staticmethod
     def batch_flush_progress_items(db_type, items):
         from datetime import datetime
+        from repositories.progress_write_order import prepare
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         synced_count = 0
         try:
             today_str = datetime.now().strftime('%Y-%m-%d')
-            for data in items:
+            for item in sorted(items, key=lambda value: (int(value['user_id']), int(value['book_id']))):
+                data = prepare(cursor, item, True)
+                if data is None:
+                    continue
                 book_id = data.get('book_id')
                 user_id = data.get('user_id')
                 pages_read = data.get('pages_read')
@@ -801,10 +821,16 @@ class ReadingProgressRepository:
                 delta = data.get('delta', 0)
 
                 cursor.execute(
-                    "SELECT pages_read, is_completed FROM user_progress WHERE book_id = %s AND user_id = %s",
+                    "SELECT pages_read, is_completed FROM user_progress WHERE book_id = %s AND user_id = %s FOR UPDATE",
                     (book_id, user_id),
                 )
                 row = cursor.fetchone()
+                if data.get('_reader_direct'):
+                    previous = (row['pages_read'] or 0) if row else 0
+                    previous = data.get('_previous_page', previous)
+                    delta = data.get('_carry_activity', 0) + max(0, pages_read - previous)
+                    if row and row['is_completed']:
+                        is_completed = 1
                 if not row:
                     cursor.execute(
                         """

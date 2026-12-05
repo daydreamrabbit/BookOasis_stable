@@ -79,9 +79,12 @@ export function bindDetailInteractions() {
       return window.quickFilterByTag?.(target.getAttribute('data-tag') || '');
     }
     if (role === 'detail-collapse-toggle') {
+      // 펼치기 단추는 펼치면 사라지므로, 단추에 있던 초점은 처음 드러난 배지로 옮긴다(키보드로 이어서 고를 수 있게).
+      const hadFocus = document.activeElement === target;
       target.style.display = 'none';
       const next = target.nextElementSibling;
       if (next) next.style.display = 'inline-flex';
+      if (hadFocus) next?.querySelector('[data-role]')?.focus();
       return;
     }
     if (role === 'detail-rescan-missing') {

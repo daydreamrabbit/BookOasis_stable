@@ -6,12 +6,13 @@ import database
 
 class UserRepository:
     @staticmethod
-    def find_by_username(db_type, username):
+    def find_by_username(db_type, username, *, include_password_hash=False):
         """사용자 이름 기반 계정 정보 조회"""
+        credential = ', password_hash' if include_password_hash else ''
         with database.connection(db_type) as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT id, username, password_hash, role, is_default_password, has_adult_access, has_audiobook_access, has_video_access, has_download_access, content_rating_max FROM users WHERE username = %s",
+                f"SELECT id, username, role, is_default_password, has_adult_access, has_audiobook_access, has_video_access, has_download_access, content_rating_max, created_at, session_version{credential} FROM users WHERE username = %s",
                 (username,)
             )
             row = cursor.fetchone()
@@ -34,12 +35,13 @@ class UserRepository:
             conn.close()
 
     @staticmethod
-    def find_by_id(db_type, user_id):
+    def find_by_id(db_type, user_id, *, include_password_hash=False):
         """사용자 ID 기반 계정 정보 조회"""
+        credential = ', password_hash' if include_password_hash else ''
         with database.connection(db_type) as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT id, username, password_hash, role, is_default_password, has_adult_access, has_audiobook_access, has_video_access, has_download_access, content_rating_max, created_at FROM users WHERE id = %s",
+                f"SELECT id, username, role, is_default_password, has_adult_access, has_audiobook_access, has_video_access, has_download_access, content_rating_max, created_at, session_version{credential} FROM users WHERE id = %s",
                 (user_id,)
             )
             row = cursor.fetchone()
@@ -122,13 +124,18 @@ class UserRepository:
             conn.close()
 
     @staticmethod
-    def delete_user(db_type, user_id):
+    def delete_user(db_type, user_id, *, expected_username=None):
         """사용자 정보 및 권한 연쇄 삭제"""
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
-            cursor.execute("DELETE FROM user_category_permissions WHERE user_id = %s", (user_id,))
-            cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
+            match = "id = %s"
+            params = (user_id,)
+            if expected_username is not None:
+                match += " AND username = %s"
+                params += (expected_username,)
+            cursor.execute(f"DELETE FROM user_category_permissions WHERE user_id IN (SELECT id FROM users WHERE {match})", params)
+            cursor.execute(f"DELETE FROM users WHERE {match}", params)
             conn.commit()
             return True
         except Exception as e:
@@ -139,39 +146,28 @@ class UserRepository:
 
     @staticmethod
     def update_password(db_type, user_id, new_password_hash):
-        """비밀번호 갱신 및 초기 비밀번호 상태 복구(0)"""
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                "UPDATE users SET password_hash = %s, is_default_password = 0 WHERE id = %s", 
-                (new_password_hash, user_id)
-            )
-            conn.commit()
-            return True
-        except Exception as e:
-            conn.rollback()
-            raise e
-        finally:
-            conn.close()
+        return UserRepository.admin_reset_password(db_type, user_id, new_password_hash, set_default=0)
 
     @staticmethod
-    def admin_reset_password(db_type, user_id, new_password_hash, set_default=1):
-        """관리자에 의한 비밀번호 강제 재설정"""
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                "UPDATE users SET password_hash = %s, is_default_password = %s WHERE id = %s", 
-                (new_password_hash, set_default, user_id)
-            )
+    def admin_reset_password(db_type, user_id, new_password_hash, set_default=1, *,
+                             expected_version=None, replacement_version=None):
+        """Update a credential and its session version in the same row transaction."""
+        version_sql = 'session_version + 1' if replacement_version is None else '%s'
+        params = [new_password_hash, set_default]
+        if replacement_version is not None:
+            params.append(replacement_version)
+        params.append(user_id)
+        where = 'id = %s'
+        if expected_version is not None:
+            where += ' AND session_version = %s'
+            params.append(expected_version)
+        with database.connection(db_type) as conn:
+            cursor = conn.cursor()
+            cursor.execute(f'UPDATE users SET password_hash = %s, is_default_password = %s, '
+                           f'session_version = {version_sql} WHERE {where}', params)
+            changed = cursor.rowcount
             conn.commit()
-            return True
-        except Exception as e:
-            conn.rollback()
-            raise e
-        finally:
-            conn.close()
+            return changed == 1
 
     @staticmethod
     def get_all_category_permissions(db_type):

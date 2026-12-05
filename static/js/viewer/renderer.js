@@ -1,12 +1,13 @@
 // renderer.js — 이미지 삽입 및 렌더링 로직
 import { state } from '../state.js';
 import { showViewerLoading, hideViewerLoading, showViewerError } from '../view_manager.js';
-import { saveProgress } from '../viewer_progress.js?rev=20260927-tts-session-v8';
+import { saveProgress } from '../viewer_progress.js';
 import * as Settings from './reader_settings.js';
 import * as FileLoader from './fileloader.js';
 import { getTxtViewportPageInfo } from './txt_page_utils.js';
 import { getSpreadPageSlots } from './spread_layout.js';
 import { seekbarVisualRatio } from './seekbar_direction.js';
+import { vt } from './viewer_i18n.js';
 
 export let comicCurrentPage = 0;
 export let comicTotalPages = 0;
@@ -306,7 +307,7 @@ export async function initRenderer(bookId, pagesRead, totalPages) {
   comicTotalPages = resolvedTotalPages;
   if (!(comicTotalPages > 0)) {
     isInitializingProgress = false;
-    showViewerError('페이지 정보를 불러오지 못했습니다.', '파일 연결 상태를 확인한 뒤 다시 열어 주세요.');
+    showViewerError(vt('viewer.chrome.page_info_failed', '페이지 정보를 불러오지 못했습니다.'), vt('viewer.chrome.check_file_and_reopen', '파일 연결 상태를 확인한 뒤 다시 열어 주세요.'));
     return;
   }
   comicCurrentPage = Math.max(0, Math.min(comicCurrentPage, comicTotalPages - 1));
@@ -370,7 +371,7 @@ export function updatePageInfo() {
       const mode = localStorage.getItem('viewer_scroll_mode') || 'page';
       if (mode === 'page') {
         const inner = getTxtViewportPageInfo(document.getElementById('txt-scroll-wrapper'));
-        overlayInfoEl.textContent = `${curVal} / ${maxVal} · 화면 ${inner.current} / ${inner.total}`;
+        overlayInfoEl.textContent = vt('viewer.chrome.screen_position', '{page} · 화면 {current} / {total}', { page: `${curVal} / ${maxVal}`, current: inner.current, total: inner.total });
       } else {
         overlayInfoEl.textContent = `${curVal} / ${maxVal}`;
       }
@@ -503,7 +504,7 @@ export function loadComicPage() {
           firstLoaded = true;
           hideViewerLoading();
         }
-        showViewerError('이미지를 불러오지 못했습니다.', '파일 연결 상태를 확인한 뒤 다시 열어 주세요.');
+        showViewerError(vt('viewer.chrome.image_failed', '이미지를 불러오지 못했습니다.'), vt('viewer.chrome.check_file_and_reopen', '파일 연결 상태를 확인한 뒤 다시 열어 주세요.'));
       };
 
       img.src = url;
@@ -857,7 +858,8 @@ export function loadComicPage() {
           clearTimeout(comicLoadingTimer);
           comicLoadingTimer = null;
         }
-        showViewerError('Error', 'Failed to load image');
+        // 세로 스크롤 보기와 같은 안내. 전에는 고정 영어('Error', 'Failed to load image')라 한국어 화면에도 영어가 보였다.
+        showViewerError(vt('viewer.chrome.image_failed', '이미지를 불러오지 못했습니다.'), vt('viewer.chrome.check_file_and_reopen', '파일 연결 상태를 확인한 뒤 다시 열어 주세요.'));
       };
 
       // 🌟 Blob 캐시 맵에서 Object URL을 즉시 히트하여 브라우저 대기 및 지연 제거 (BookId 바인딩)

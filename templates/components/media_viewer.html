@@ -4,37 +4,37 @@
 <div id="media-viewer-modal" class="viewer-modal">
     <!-- 전체화면 탈출용 플로팅 닫기 버튼 -->
     <button class="floating-close-btn" data-role="viewer-action" data-action="close" data-i18n-title="viewer.close_fullscreen" title="전체화면 닫기 (ESC)" style="display: none;">
-        <i class="fa-solid fa-xmark"></i>
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
     </button>
 
     <div class="viewer-header ridi-viewer-toolbar ridi-viewer-toolbar-top">
-        <button class="ridi-viewer-back" type="button" data-role="viewer-action" data-action="close" aria-label="뷰어 닫기" title="뒤로가기">
-            <i class="fa-solid fa-arrow-left"></i>
+        <button class="ridi-viewer-back" type="button" data-role="viewer-action" data-action="close" data-i18n-aria-label="viewer.chrome.close_viewer" aria-label="뷰어 닫기" data-i18n-title="viewer.chrome.back" title="뒤로가기">
+            <i aria-hidden="true" class="fa-solid fa-arrow-left"></i>
         </button>
         <span class="viewer-title" id="viewer-title-text" data-i18n="viewer.reading">독서 중...</span>
-        <div class="ridi-viewer-mode-group" role="group" aria-label="보기 방식">
-            <button type="button" data-role="viewer-action" data-action="viewer-display-mode" data-value="one" data-viewer-display-mode="one" aria-label="한쪽 보기" title="한쪽 보기"><span class="viewer-mode-icon viewer-mode-icon--one"><i>1</i></span></button>
-            <button type="button" data-role="viewer-action" data-action="viewer-display-mode" data-value="one-two" data-viewer-display-mode="one-two" aria-label="왼쪽에서 오른쪽 두 쪽 보기" title="1→2 두 쪽 보기"><span class="viewer-mode-icon viewer-mode-icon--spread"><i>1</i><i>2</i></span></button>
-            <button type="button" data-role="viewer-action" data-action="viewer-display-mode" data-value="two-one" data-viewer-display-mode="two-one" aria-label="오른쪽에서 왼쪽 두 쪽 보기" title="2←1 두 쪽 보기"><span class="viewer-mode-icon viewer-mode-icon--spread"><i>2</i><i>1</i></span></button>
-            <button type="button" data-role="viewer-action" data-action="viewer-display-mode" data-value="scroll" data-viewer-display-mode="scroll" aria-label="세로 스크롤 보기" title="세로 스크롤 보기"><span class="viewer-mode-icon viewer-mode-icon--scroll"><i>↕</i></span></button>
+        <div class="ridi-viewer-mode-group" role="group" data-i18n-aria-label="viewer.chrome.display_mode" aria-label="보기 방식">
+            <button type="button" data-role="viewer-action" data-action="viewer-display-mode" data-value="one" data-viewer-display-mode="one" data-i18n-aria-label="viewer.chrome.mode_one" aria-label="한쪽 보기" data-i18n-title="viewer.chrome.mode_one" title="한쪽 보기"><span class="viewer-mode-icon viewer-mode-icon--one"><i>1</i></span></button>
+            <button type="button" data-role="viewer-action" data-action="viewer-display-mode" data-value="one-two" data-viewer-display-mode="one-two" data-i18n-aria-label="viewer.chrome.mode_one_two" aria-label="왼쪽에서 오른쪽 두 쪽 보기" data-i18n-title="viewer.chrome.mode_one_two_title" title="1→2 두 쪽 보기"><span class="viewer-mode-icon viewer-mode-icon--spread"><i>1</i><i>2</i></span></button>
+            <button type="button" data-role="viewer-action" data-action="viewer-display-mode" data-value="two-one" data-viewer-display-mode="two-one" data-i18n-aria-label="viewer.chrome.mode_two_one" aria-label="오른쪽에서 왼쪽 두 쪽 보기" data-i18n-title="viewer.chrome.mode_two_one_title" title="2←1 두 쪽 보기"><span class="viewer-mode-icon viewer-mode-icon--spread"><i>2</i><i>1</i></span></button>
+            <button type="button" data-role="viewer-action" data-action="viewer-display-mode" data-value="scroll" data-viewer-display-mode="scroll" data-i18n-aria-label="viewer.chrome.mode_scroll" aria-label="세로 스크롤 보기" data-i18n-title="viewer.chrome.mode_scroll" title="세로 스크롤 보기"><span class="viewer-mode-icon viewer-mode-icon--scroll"><i>↕</i></span></button>
         </div>
-        <nav class="ridi-viewer-tools" aria-label="독서 도구">
-            <button type="button" id="btn-viewer-drawing" data-role="viewer-action" data-action="toggle-drawing-mode" aria-label="그리기 모드" title="그리기" style="display: none;"><i class="fa-solid fa-pen"></i><span>그리기</span></button>
-            <button type="button" id="btn-viewer-settings" data-role="viewer-action" data-action="toggle-overlay" aria-label="보기 설정" title="보기 설정"><i class="fa-solid fa-font"></i><span>보기 설정</span></button>
-            <button type="button" id="btn-viewer-more" data-role="viewer-action" data-action="toggle-viewer-tools" aria-label="독서 도구 더보기" title="더보기" aria-expanded="false" aria-controls="viewer-secondary-tools"><i class="fa-solid fa-ellipsis-vertical"></i><span>더보기</span></button>
-            <div id="viewer-secondary-tools" class="viewer-secondary-tools" role="group" aria-label="추가 독서 도구">
-            <button type="button" id="btn-viewer-listen" data-role="viewer-action" data-action="listen" data-i18n-title="tts.viewer_listen_title" title="읽던 위치부터 음성으로 듣기" style="display: none;"><i class="fa-solid fa-headphones"></i><span data-i18n="tts.viewer_listen">듣기</span></button>
-            <button type="button" id="btn-viewer-tts-settings" data-role="viewer-action" data-action="tts-settings" title="TTS 설정" aria-label="TTS 설정" style="display: none;"><i class="fa-solid fa-sliders"></i><span>TTS 설정</span></button>
-            <button type="button" data-role="viewer-action" data-action="open-toc"><i class="fa-solid fa-list"></i><span>목차</span></button>
-            <button type="button" data-role="viewer-action" data-action="open-reading-notes"><i class="fa-regular fa-note-sticky"></i><span>독서노트</span></button>
-            <button type="button" data-role="viewer-action" data-action="open-viewer-search"><i class="fa-solid fa-magnifying-glass"></i><span>검색</span></button>
-            <button type="button" id="btn-add-bookmark" data-role="viewer-action" data-action="toggle-page-bookmark" aria-pressed="false"><i class="fa-regular fa-bookmark"></i><span>책갈피</span></button>
+        <nav class="ridi-viewer-tools" data-i18n-aria-label="viewer.chrome.reading_tools" aria-label="독서 도구">
+            <button type="button" id="btn-viewer-drawing" data-role="viewer-action" data-action="toggle-drawing-mode" aria-label="그리기 모드" title="그리기" style="display: none;"><i aria-hidden="true" class="fa-solid fa-pen"></i><span>그리기</span></button>
+            <button type="button" id="btn-viewer-settings" data-role="viewer-action" data-action="toggle-overlay" aria-controls="comic-overlay-menu" data-i18n-aria-label="viewer.chrome.view_settings" aria-label="보기 설정" data-i18n-title="viewer.chrome.view_settings" title="보기 설정"><i aria-hidden="true" class="fa-solid fa-font"></i><span data-i18n="viewer.chrome.view_settings">보기 설정</span></button>
+            <button type="button" id="btn-viewer-more" data-role="viewer-action" data-action="toggle-viewer-tools" data-i18n-aria-label="viewer.chrome.more_tools" aria-label="독서 도구 더보기" data-i18n-title="viewer.chrome.more" title="더보기" aria-expanded="false" aria-controls="viewer-secondary-tools"><i aria-hidden="true" class="fa-solid fa-ellipsis-vertical"></i><span data-i18n="viewer.chrome.more">더보기</span></button>
+            <div id="viewer-secondary-tools" class="viewer-secondary-tools" role="group" data-i18n-aria-label="viewer.chrome.extra_tools" aria-label="추가 독서 도구">
+            <button type="button" id="btn-viewer-listen" data-role="viewer-action" data-action="listen" data-i18n-title="tts.viewer_listen_title" title="읽던 위치부터 음성으로 듣기" style="display: none;"><i aria-hidden="true" class="fa-solid fa-headphones"></i><span data-i18n="tts.viewer_listen">듣기</span></button>
+            <button type="button" id="btn-viewer-tts-settings" data-role="viewer-action" data-action="tts-settings" data-i18n-title="viewer.chrome.tts_settings" title="TTS 설정" data-i18n-aria-label="viewer.chrome.tts_settings" aria-label="TTS 설정" style="display: none;"><i aria-hidden="true" class="fa-solid fa-sliders"></i><span data-i18n="viewer.chrome.tts_settings">TTS 설정</span></button>
+            <button type="button" data-role="viewer-action" data-action="open-toc"><i aria-hidden="true" class="fa-solid fa-list"></i><span data-i18n="viewer.chrome.toc">목차</span></button>
+            <button type="button" data-role="viewer-action" data-action="open-reading-notes"><i aria-hidden="true" class="fa-regular fa-note-sticky"></i><span data-i18n="viewer.chrome.reading_notes">독서노트</span></button>
+            <button type="button" data-role="viewer-action" data-action="open-viewer-search"><i aria-hidden="true" class="fa-solid fa-magnifying-glass"></i><span data-i18n="viewer.chrome.search">검색</span></button>
+            <button type="button" id="btn-add-bookmark" data-role="viewer-action" data-action="toggle-page-bookmark" aria-pressed="false"><i aria-hidden="true" class="fa-regular fa-bookmark"></i><span data-i18n="viewer.chrome.bookmark">책갈피</span></button>
             </div>
         </nav>
         <div class="viewer-controls">
             <div id="txt-controls" class="txt-controls-panel" style="display:none;"></div>
             <div id="comic-fit-controls" class="comic-fit-panel" style="display:none;"></div>
-            <button id="btn-fullscreen-toggle" class="btn-fullscreen" data-role="viewer-action" data-action="toggle-fullscreen" data-i18n-title="viewer.fullscreen" title="전체화면 (F)"><i class="fa-solid fa-expand" id="fullscreen-icon"></i></button>
+            <button id="btn-fullscreen-toggle" class="btn-fullscreen" data-role="viewer-action" data-action="toggle-fullscreen" data-i18n-title="viewer.fullscreen" title="전체화면 (F)" data-i18n-aria-label="viewer.fullscreen" aria-label="전체화면"><i aria-hidden="true" class="fa-solid fa-expand" id="fullscreen-icon"></i></button>
         </div>
 
     </div>
@@ -42,101 +42,101 @@
     <div class="viewer-body" id="viewer-body-container" style="position: relative;">
         <!-- 공통 3분할 투명 핫스팟 터치 레이어 (뷰어 최상단 배치) -->
         <div class="comic-hotspot-layer" id="common-viewer-hotspot" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10002; display: flex; pointer-events: auto;">
-            <div class="hotspot-zone left-zone" data-role="viewer-action" data-action="prev-page" data-i18n-title="viewer.prev_page" title="이전 페이지"><i class="fa-solid fa-chevron-left"></i></div>
-            <div class="hotspot-zone center-zone" data-role="viewer-action" data-action="toggle-viewer-controls" title="도구 모음 표시/숨기기"></div>
-            <div class="hotspot-zone right-zone" data-role="viewer-action" data-action="next-page" data-i18n-title="viewer.next_page" title="다음 페이지"><i class="fa-solid fa-chevron-right"></i></div>
+            <div class="hotspot-zone left-zone" data-role="viewer-action" data-action="prev-page" data-i18n-title="viewer.prev_page" title="이전 페이지"><i aria-hidden="true" class="fa-solid fa-chevron-left"></i></div>
+            <div class="hotspot-zone center-zone" data-role="viewer-action" data-action="toggle-viewer-controls" data-i18n-title="viewer.chrome.toggle_toolbar" title="도구 모음 표시/숨기기"></div>
+            <div class="hotspot-zone right-zone" data-role="viewer-action" data-action="next-page" data-i18n-title="viewer.next_page" title="다음 페이지"><i aria-hidden="true" class="fa-solid fa-chevron-right"></i></div>
         </div>
 
         <!-- 이미지 뷰어 전용 개인별 그리기 도구 -->
-        <div id="drawing-toolbar" class="drawing-toolbar" hidden aria-label="그리기 도구">
+        <div id="drawing-toolbar" class="drawing-toolbar" hidden data-i18n-aria-label="viewer.drawing.tools" aria-label="그리기 도구">
             <div class="drawing-toolbar-panel">
-                <label class="drawing-control"><span>펜 종류</span><select id="drawing-pen-type"><option value="pen">펜</option><option value="highlighter">형광펜</option><option value="pencil">연필</option></select></label>
-                <div class="drawing-control drawing-color-control"><span>색상</span><div class="drawing-color-swatches" role="group" aria-label="그리기 색상">
-                    <button type="button" class="drawing-color-swatch" data-drawing-color="#ffffff" title="흰색" aria-label="흰색"></button>
-                    <button type="button" class="drawing-color-swatch is-active" data-drawing-color="#000000" title="검정" aria-label="검정"></button>
-                    <button type="button" class="drawing-color-swatch" data-drawing-color="#ef4444" title="빨강" aria-label="빨강"></button>
-                    <button type="button" class="drawing-color-swatch" data-drawing-color="#3b82f6" title="파랑" aria-label="파랑"></button>
-                    <button type="button" class="drawing-color-swatch" data-drawing-color="#facc15" title="노랑" aria-label="노랑"></button>
-                    <button type="button" class="drawing-color-swatch" data-drawing-color="#22c55e" title="초록" aria-label="초록"></button>
-                    <button type="button" id="drawing-custom-color-button" class="drawing-custom-color-button" title="사용자 지정 색상">사용자 지정</button>
-                    <input id="drawing-custom-color" type="color" value="#000000" aria-label="사용자 지정 색상" tabindex="-1">
+                <label class="drawing-control"><span data-i18n="viewer.drawing.pen_type">펜 종류</span><select id="drawing-pen-type"><option value="pen" data-i18n="viewer.drawing.pen">펜</option><option value="highlighter" data-i18n="viewer.drawing.highlighter">형광펜</option><option value="pencil" data-i18n="viewer.drawing.pencil">연필</option></select></label>
+                <div class="drawing-control drawing-color-control"><span data-i18n="viewer.drawing.color">색상</span><div class="drawing-color-swatches" role="group" data-i18n-aria-label="viewer.drawing.colors" aria-label="그리기 색상">
+                    <button type="button" class="drawing-color-swatch" data-drawing-color="#ffffff" data-i18n-title="viewer.drawing.white" title="흰색" data-i18n-aria-label="viewer.drawing.white" aria-label="흰색"></button>
+                    <button type="button" class="drawing-color-swatch is-active" data-drawing-color="#000000" data-i18n-title="viewer.drawing.black" title="검정" data-i18n-aria-label="viewer.drawing.black" aria-label="검정"></button>
+                    <button type="button" class="drawing-color-swatch" data-drawing-color="#ef4444" data-i18n-title="viewer.drawing.red" title="빨강" data-i18n-aria-label="viewer.drawing.red" aria-label="빨강"></button>
+                    <button type="button" class="drawing-color-swatch" data-drawing-color="#3b82f6" data-i18n-title="viewer.drawing.blue" title="파랑" data-i18n-aria-label="viewer.drawing.blue" aria-label="파랑"></button>
+                    <button type="button" class="drawing-color-swatch" data-drawing-color="#facc15" data-i18n-title="viewer.drawing.yellow" title="노랑" data-i18n-aria-label="viewer.drawing.yellow" aria-label="노랑"></button>
+                    <button type="button" class="drawing-color-swatch" data-drawing-color="#22c55e" data-i18n-title="viewer.drawing.green" title="초록" data-i18n-aria-label="viewer.drawing.green" aria-label="초록"></button>
+                    <button type="button" id="drawing-custom-color-button" class="drawing-custom-color-button" data-i18n-title="viewer.drawing.custom_color" title="사용자 지정 색상" data-i18n="viewer.drawing.custom">사용자 지정</button>
+                    <input id="drawing-custom-color" type="color" value="#000000" data-i18n-aria-label="viewer.drawing.custom_color" aria-label="사용자 지정 색상" tabindex="-1">
                 </div></div>
-                <label class="drawing-control"><span>브러시</span><select id="drawing-brush-type"><option value="round">기본</option><option value="soft">부드러운 선</option><option value="square">각진 선</option></select></label>
-                <button type="button" id="drawing-eraser" class="drawing-toolbar-button" data-drawing-action="eraser" aria-pressed="false" title="지우개 모드"><i class="fa-solid fa-eraser"></i><span>지우개</span></button>
-                <label class="drawing-control drawing-size-control"><span>크기 <output id="drawing-size-value">6</output></span><input id="drawing-size" type="range" min="1" max="64" step="1" value="6" aria-label="브러시 크기"></label>
-                <label class="drawing-control"><span>모양</span><select id="drawing-shape"><option value="freehand">자유선</option><option value="line">직선</option><option value="rect">사각형</option><option value="ellipse">원</option></select></label>
-                <button type="button" id="drawing-undo" class="drawing-toolbar-button" data-drawing-action="undo" title="현재 페이지에서 실행 취소" disabled><i class="fa-solid fa-rotate-left"></i><span>실행 취소</span></button>
+                <label class="drawing-control"><span data-i18n="viewer.drawing.brush">브러시</span><select id="drawing-brush-type"><option value="round" data-i18n="viewer.drawing.brush_round">기본</option><option value="soft" data-i18n="viewer.drawing.brush_soft">부드러운 선</option><option value="square" data-i18n="viewer.drawing.brush_square">각진 선</option></select></label>
+                <button type="button" id="drawing-eraser" class="drawing-toolbar-button" data-drawing-action="eraser" aria-pressed="false" title="지우개 모드"><i aria-hidden="true" class="fa-solid fa-eraser"></i><span data-i18n="viewer.drawing.eraser">지우개</span></button>
+                <label class="drawing-control drawing-size-control"><span><span data-i18n="viewer.drawing.size">크기</span> <output id="drawing-size-value">6</output></span><input id="drawing-size" type="range" min="1" max="64" step="1" value="6" data-i18n-aria-label="viewer.drawing.brush_size" aria-label="브러시 크기"></label>
+                <label class="drawing-control"><span data-i18n="viewer.drawing.shape">모양</span><select id="drawing-shape"><option value="freehand" data-i18n="viewer.drawing.freehand">자유선</option><option value="line" data-i18n="viewer.drawing.line">직선</option><option value="rect" data-i18n="viewer.drawing.rect">사각형</option><option value="ellipse" data-i18n="viewer.drawing.ellipse">원</option></select></label>
+                <button type="button" id="drawing-undo" class="drawing-toolbar-button" data-drawing-action="undo" data-i18n-title="viewer.drawing.undo_title" title="현재 페이지에서 실행 취소" disabled><i aria-hidden="true" class="fa-solid fa-rotate-left"></i><span data-i18n="viewer.drawing.undo">실행 취소</span></button>
             </div>
-            <button type="button" id="drawing-toolbar-handle" class="drawing-toolbar-handle" title="그리기 도구 표시"><i class="fa-solid fa-chevron-up"></i><span>그리기 도구</span></button>
+            <button type="button" id="drawing-toolbar-handle" class="drawing-toolbar-handle" title="그리기 도구 표시"><i aria-hidden="true" class="fa-solid fa-chevron-up"></i><span data-i18n="viewer.drawing.tools">그리기 도구</span></button>
         </div>
 
         <!-- Kavita 스타일 플로팅 조작 오버레이 메뉴 (탭 형식 개편 & 푸른색 테마) -->
         <div id="comic-overlay-menu" class="comic-overlay-menu" style="display: none; z-index: 10003;">
-            <section class="ridi-view-settings" aria-label="보기 설정">
+            <section class="ridi-view-settings" data-i18n-aria-label="viewer.chrome.view_settings" aria-label="보기 설정">
                 <header>
-                    <button type="button" id="btn-overlay-fullscreen" class="overlay-fullscreen-btn" data-role="viewer-action" data-action="toggle-fullscreen" data-i18n-title="viewer.fullscreen" title="전체화면" aria-label="전체화면" style="display:none"><i class="fa-solid fa-expand" id="overlay-fullscreen-icon"></i></button>
-                    <strong>보기 설정</strong><button type="button" data-role="viewer-action" data-action="toggle-overlay" aria-label="닫기"><i class="fa-solid fa-xmark"></i></button>
+                    <button type="button" id="btn-overlay-fullscreen" class="overlay-fullscreen-btn" data-role="viewer-action" data-action="toggle-fullscreen" data-i18n-title="viewer.fullscreen" title="전체화면" data-i18n-aria-label="viewer.fullscreen" aria-label="전체화면" style="display:none"><i aria-hidden="true" class="fa-solid fa-expand" id="overlay-fullscreen-icon"></i></button>
+                    <strong data-i18n="viewer.chrome.view_settings">보기 설정</strong><button type="button" data-role="viewer-action" data-action="toggle-overlay" data-i18n-aria-label="viewer.settings.close" aria-label="보기 설정 닫기"><i aria-hidden="true" class="fa-solid fa-xmark"></i></button>
                 </header>
                 <div class="viewer-auto-scroll-settings" hidden>
                     <div class="ridi-setting-row"><span id="viewer-auto-move-title">자동 스크롤</span><button type="button" id="viewer-auto-scroll-toggle" aria-pressed="false">시작</button></div>
                     <label for="viewer-auto-scroll-speed"><span id="viewer-auto-move-label">이동 속도</span><output id="viewer-auto-scroll-value">40 px/초</output></label>
-                    <input id="viewer-auto-scroll-speed" type="range" min="10" max="200" step="10" value="40" aria-label="자동 스크롤 속도">
+                    <input id="viewer-auto-scroll-speed" type="range" min="10" max="200" step="10" value="40" data-i18n-aria-label="viewer.auto.speed_label" aria-label="자동 스크롤 속도">
                     <small id="viewer-auto-scroll-status" role="status">스크롤 보기에서 사용할 수 있습니다.</small>
                 </div>
-                <div class="ridi-theme-options" role="group" aria-label="배경색">
-                    <strong class="ridi-setting-group-label">배경색</strong>
-                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="epaper" title="E-Paper"></button>
-                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="white" title="화이트"></button>
-                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="sepia" title="세피아"></button>
-                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="light" title="라이트"></button>
-                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="mint" title="민트"></button>
-                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="gray" title="그레이"></button>
-                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="blue" title="블루"></button>
-                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="navy" title="네이비"></button>
-                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="dark" title="다크"></button>
-                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="black" title="블랙"></button>
+                <div class="ridi-theme-options" role="group" data-i18n-aria-label="viewer.settings.background" aria-label="배경색">
+                    <strong class="ridi-setting-group-label" data-i18n="viewer.settings.background">배경색</strong>
+                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="epaper" data-i18n-title="viewer.settings.theme_epaper" title="E-Paper"></button>
+                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="white" data-i18n-title="viewer.settings.theme_white" title="화이트"></button>
+                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="sepia" data-i18n-title="viewer.settings.theme_sepia" title="세피아"></button>
+                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="light" data-i18n-title="viewer.settings.theme_light" title="라이트"></button>
+                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="mint" data-i18n-title="viewer.settings.theme_mint" title="민트"></button>
+                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="gray" data-i18n-title="viewer.settings.theme_gray" title="그레이"></button>
+                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="blue" data-i18n-title="viewer.settings.theme_blue" title="블루"></button>
+                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="navy" data-i18n-title="viewer.settings.theme_navy" title="네이비"></button>
+                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="dark" data-i18n-title="viewer.settings.theme_dark" title="다크"></button>
+                    <button type="button" data-role="viewer-action" data-action="viewer-theme" data-value="black" data-i18n-title="viewer.settings.theme_black" title="블랙"></button>
                 </div>
-                <label class="ridi-setting-row ridi-font-row ridi-text-setting"><span><i class="fa-solid fa-font"></i> 글꼴</span><select id="ridi-viewer-font-select" data-role="viewer-action-change" data-action="font-family" aria-label="뷰어 글꼴"><option value="pretendard">Pretendard</option><option value="gothic">나눔고딕</option><option value="batang">바탕체</option><option value="monospace">고정폭</option></select></label>
-                <div class="ridi-setting-row ridi-text-setting"><span><i class="fa-solid fa-text-width"></i> 글자 크기</span><div class="ridi-step-control"><button type="button" data-role="viewer-action" data-action="font-size" data-value="-1">−</button><output id="ridi-font-size-value">18px</output><button type="button" data-role="viewer-action" data-action="font-size" data-value="1">＋</button></div></div>
-                <div class="ridi-setting-row ridi-text-setting"><span><i class="fa-solid fa-text-height"></i> 줄 간격</span><div class="ridi-step-control"><button type="button" data-role="viewer-action" data-action="line-height-step" data-value="-1">−</button><output id="ridi-line-height-value">1.8</output><button type="button" data-role="viewer-action" data-action="line-height-step" data-value="1">＋</button></div></div>
-                <div class="ridi-setting-row ridi-text-setting"><span><i class="fa-solid fa-align-justify"></i> 문단 간격</span><div class="ridi-step-control"><button type="button" data-role="viewer-action" data-action="paragraph-spacing-step" data-value="-1">−</button><output id="ridi-paragraph-spacing-value">1.0em</output><button type="button" data-role="viewer-action" data-action="paragraph-spacing-step" data-value="1">＋</button></div></div>
+                <label class="ridi-setting-row ridi-font-row ridi-text-setting"><span><i aria-hidden="true" class="fa-solid fa-font"></i> <span data-i18n="viewer.settings.font">글꼴</span></span><select id="ridi-viewer-font-select" data-role="viewer-action-change" data-action="font-family" data-i18n-aria-label="viewer.settings.viewer_font" aria-label="뷰어 글꼴"><option value="pretendard">Pretendard</option><option value="gothic" data-i18n="viewer.settings.font_gothic">나눔고딕</option><option value="batang" data-i18n="viewer.settings.font_batang">바탕체</option><option value="monospace" data-i18n="viewer.settings.font_monospace">고정폭</option></select></label>
+                <div class="ridi-setting-row ridi-text-setting"><span><i aria-hidden="true" class="fa-solid fa-text-width"></i> <span data-i18n="viewer.settings.font_size">글자 크기</span></span><div class="ridi-step-control"><button type="button" data-role="viewer-action" data-action="font-size" data-value="-1" data-i18n-aria-label="viewer.font_smaller" aria-label="글자 작게">−</button><output id="ridi-font-size-value">18px</output><button type="button" data-role="viewer-action" data-action="font-size" data-value="1" data-i18n-aria-label="viewer.font_larger" aria-label="글자 크게">＋</button></div></div>
+                <div class="ridi-setting-row ridi-text-setting"><span><i aria-hidden="true" class="fa-solid fa-text-height"></i> <span data-i18n="viewer.settings.line_height">줄 간격</span></span><div class="ridi-step-control"><button type="button" data-role="viewer-action" data-action="line-height-step" data-value="-1" data-i18n-aria-label="viewer.settings.line_height_down" aria-label="줄 간격 줄이기">−</button><output id="ridi-line-height-value">1.8</output><button type="button" data-role="viewer-action" data-action="line-height-step" data-value="1" data-i18n-aria-label="viewer.settings.line_height_up" aria-label="줄 간격 늘리기">＋</button></div></div>
+                <div class="ridi-setting-row ridi-text-setting"><span><i aria-hidden="true" class="fa-solid fa-align-justify"></i> <span data-i18n="viewer.settings.paragraph_spacing">문단 간격</span></span><div class="ridi-step-control"><button type="button" data-role="viewer-action" data-action="paragraph-spacing-step" data-value="-1" data-i18n-aria-label="viewer.settings.paragraph_spacing_down" aria-label="문단 간격 줄이기">−</button><output id="ridi-paragraph-spacing-value">1.0em</output><button type="button" data-role="viewer-action" data-action="paragraph-spacing-step" data-value="1" data-i18n-aria-label="viewer.settings.paragraph_spacing_up" aria-label="문단 간격 늘리기">＋</button></div></div>
                 <div class="ridi-image-settings" id="ridi-image-settings" hidden>
                     <div class="ridi-image-setting-row">
-                        <span><i class="fa-regular fa-image"></i> 이미지 크기</span>
+                        <span><i aria-hidden="true" class="fa-regular fa-image"></i> <span data-i18n="viewer.settings.image_size">이미지 크기</span></span>
                         <div class="ridi-choice-grid ridi-fit-choices">
-                            <button type="button" data-role="viewer-action" data-action="comic-fit" data-value="width" data-comic-fit-mode="width">폭맞춤</button>
-                            <button type="button" data-role="viewer-action" data-action="comic-fit" data-value="height" data-comic-fit-mode="height">높이맞춤</button>
+                            <button type="button" data-role="viewer-action" data-action="comic-fit" data-value="width" data-comic-fit-mode="width" data-i18n="viewer.settings.fit_width">폭맞춤</button>
+                            <button type="button" data-role="viewer-action" data-action="comic-fit" data-value="height" data-comic-fit-mode="height" data-i18n="viewer.settings.fit_height">높이맞춤</button>
                         </div>
                     </div>
                 </div>
                 <div class="ridi-image-setting-row ridi-page-direction-settings" id="ridi-page-direction-settings" hidden>
-                    <span><i class="fa-solid fa-hand-pointer"></i> 페이지 이동</span>
+                    <span><i aria-hidden="true" class="fa-solid fa-hand-pointer"></i> <span data-i18n="viewer.settings.page_turn">페이지 이동</span></span>
                     <div class="ridi-choice-grid ridi-direction-choices">
-                        <button type="button" data-role="viewer-action" data-action="tap-zone-direction" data-value="horizontal" data-tap-zone-direction="horizontal">좌→우</button>
-                        <button type="button" data-role="viewer-action" data-action="tap-zone-direction" data-value="horizontal-reverse" data-tap-zone-direction="horizontal-reverse">우→좌</button>
-                        <button type="button" data-role="viewer-action" data-action="tap-zone-direction" data-value="vertical" data-tap-zone-direction="vertical">상→하</button>
-                        <button type="button" data-role="viewer-action" data-action="tap-zone-direction" data-value="vertical-reverse" data-tap-zone-direction="vertical-reverse">하→상</button>
+                        <button type="button" data-role="viewer-action" data-action="tap-zone-direction" data-value="horizontal" data-tap-zone-direction="horizontal" data-i18n="viewer.settings.tap_horizontal">좌→우</button>
+                        <button type="button" data-role="viewer-action" data-action="tap-zone-direction" data-value="horizontal-reverse" data-tap-zone-direction="horizontal-reverse" data-i18n="viewer.settings.tap_horizontal_reverse">우→좌</button>
+                        <button type="button" data-role="viewer-action" data-action="tap-zone-direction" data-value="vertical" data-tap-zone-direction="vertical" data-i18n="viewer.settings.tap_vertical">상→하</button>
+                        <button type="button" data-role="viewer-action" data-action="tap-zone-direction" data-value="vertical-reverse" data-tap-zone-direction="vertical-reverse" data-i18n="viewer.settings.tap_vertical_reverse">하→상</button>
                     </div>
                 </div>
                 <div class="ridi-spread-settings" id="ridi-spread-settings" hidden>
-                    <button type="button" id="ridi-center-gap-button" data-role="viewer-action" data-action="toggle-center-gap"><i class="fa-solid fa-grip-lines-vertical"></i><span>가운데 여백 제거</span></button>
-                    <button type="button" id="ridi-spread-shift-button" data-role="viewer-action" data-action="shift-spread"><i class="fa-solid fa-forward-step"></i><span>한 장 밀기</span></button>
+                    <button type="button" id="ridi-center-gap-button" data-role="viewer-action" data-action="toggle-center-gap"><i aria-hidden="true" class="fa-solid fa-grip-lines-vertical"></i><span>가운데 여백 제거</span></button>
+                    <button type="button" id="ridi-spread-shift-button" data-role="viewer-action" data-action="shift-spread"><i aria-hidden="true" class="fa-solid fa-forward-step"></i><span data-i18n="viewer.shift_spread">한 장 밀기</span></button>
                 </div>
             </section>
             <div class="overlay-header">
                 <!-- 탭 네비게이션: 항상 상단에 노출되는 메뉴 버튼들 (예전엔 화면 중앙 카드 안에 있었음) -->
                 <div class="overlay-tab-nav">
                     <button class="overlay-tab-btn active" id="tab-btn-nav" data-role="viewer-action" data-action="overlay-tab" data-value="nav">
-                        <i class="fa-solid fa-compass"></i> <span data-i18n="viewer.tab_nav">이동</span>
+                        <i aria-hidden="true" class="fa-solid fa-compass"></i> <span data-i18n="viewer.tab_nav">이동</span>
                     </button>
                     <button class="overlay-tab-btn" id="tab-btn-layout" data-role="viewer-action" data-action="overlay-tab" data-value="layout">
-                        <i class="fa-solid fa-book-open"></i> <span data-i18n="viewer.tab_layout">보기</span>
+                        <i aria-hidden="true" class="fa-solid fa-book-open"></i> <span data-i18n="viewer.tab_layout">보기</span>
                     </button>
                     <button class="overlay-tab-btn" id="tab-btn-style" data-role="viewer-action" data-action="overlay-tab" data-value="style">
-                        <i class="fa-solid fa-font"></i> <span>글꼴</span>
+                        <i aria-hidden="true" class="fa-solid fa-font"></i> <span data-i18n="viewer.settings.font">글꼴</span>
                     </button>
                     <button class="overlay-tab-btn" id="tab-btn-margin" data-role="viewer-action" data-action="overlay-tab" data-value="margin">
-                        <i class="fa-solid fa-arrows-up-down-left-right"></i> <span data-i18n="viewer.tab_margin">여백</span>
+                        <i aria-hidden="true" class="fa-solid fa-arrows-up-down-left-right"></i> <span data-i18n="viewer.tab_margin">여백</span>
                     </button>
                 </div>
                 <button class="overlay-close-btn" data-role="viewer-action" data-action="close" data-i18n-title="viewer.close_fullscreen" title="뷰어 닫기">&times;</button>
@@ -146,11 +146,11 @@
                 <!-- 탭 1: 탐색 / 이동 -->
                 <div class="overlay-tab-content active" id="overlay-tab-nav">
                     <div class="overlay-controls-row">
-                        <button class="btn-overlay-action" data-role="viewer-action" data-action="jump-first"><i class="fa-solid fa-backward-step"></i> <span data-i18n="viewer.from_beginning">처음부터</span></button>
-                        <button class="btn-overlay-action" data-role="viewer-action" data-action="mark-completed"><i class="fa-solid fa-circle-check"></i> <span data-i18n="viewer.mark_completed">읽음 완료</span></button>
-                        <button class="btn-overlay-action" data-role="viewer-action" data-action="jump-last"><i class="fa-solid fa-forward-step"></i> <span data-i18n="viewer.to_last_page">마지막으로</span></button>
-                        <button class="btn-overlay-action" id="annotation-mode-toggle" data-role="viewer-action" data-action="toggle-highlight-mode" title="본문을 드래그해 형광펜 표시">
-                            <i class="fa-solid fa-highlighter"></i> <span>형광펜</span>
+                        <button class="btn-overlay-action" data-role="viewer-action" data-action="jump-first"><i aria-hidden="true" class="fa-solid fa-backward-step"></i> <span data-i18n="viewer.from_beginning">처음부터</span></button>
+                        <button class="btn-overlay-action" data-role="viewer-action" data-action="mark-completed"><i aria-hidden="true" class="fa-solid fa-circle-check"></i> <span data-i18n="viewer.mark_completed">읽음 완료</span></button>
+                        <button class="btn-overlay-action" data-role="viewer-action" data-action="jump-last"><i aria-hidden="true" class="fa-solid fa-forward-step"></i> <span data-i18n="viewer.to_last_page">마지막으로</span></button>
+                        <button class="btn-overlay-action" id="annotation-mode-toggle" data-role="viewer-action" data-action="toggle-highlight-mode" data-i18n-title="viewer.layout.highlighter_title" title="본문을 드래그해 형광펜 표시">
+                            <i aria-hidden="true" class="fa-solid fa-highlighter"></i> <span data-i18n="viewer.layout.highlighter">형광펜</span>
                         </button>
                     </div>
                 </div>
@@ -158,42 +158,42 @@
                 <!-- 탭 2: 레이아웃 / 보기 방식 -->
                 <div class="overlay-tab-content" id="overlay-tab-layout">
                     <div class="overlay-controls-row">
-                        <span class="viewer-control-label">읽기 방식</span>
+                        <span class="viewer-control-label" data-i18n="viewer.layout.reading_mode">읽기 방식</span>
                         <!-- 하위 호환용 상태 컨트롤: 실제 모드 선택은 상단 4분할 버튼에서 한다. -->
                         <div class="overlay-scroll-group viewer-legacy-mode-controls" id="overlay-scroll-mode-group" hidden>
                             <button id="btn-scroll-page" class="btn-overlay-fit active" data-role="viewer-action" data-action="scroll-mode" data-value="page" data-i18n-title="viewer.scroll_page" title="책장처럼 넘기기">
-                                <i class="fa-solid fa-book-open"></i> <span data-i18n="viewer.page">페이지</span>
+                                <i aria-hidden="true" class="fa-solid fa-book-open"></i> <span data-i18n="viewer.page">페이지</span>
                             </button>
                             <button id="btn-scroll-continuous" class="btn-overlay-fit" data-role="viewer-action" data-action="scroll-mode" data-value="scroll" data-i18n-title="viewer.scroll_continuous" title="아래로 스크롤">
-                                <i class="fa-solid fa-arrows-up-down"></i> <span data-i18n="viewer.scroll">스크롤</span>
+                                <i aria-hidden="true" class="fa-solid fa-arrows-up-down"></i> <span data-i18n="viewer.scroll">스크롤</span>
                             </button>
                         </div>
 
                         <!-- 1장/2장 보기 -->
-                        <button id="btn-comic-page-step" class="btn-overlay-fit viewer-legacy-mode-controls" data-role="viewer-action" data-action="toggle-page-step" title="1장/2장 보기 전환" hidden>
-                            <i class="fa-solid fa-file-lines"></i> <span id="comic-page-step-label">1장</span>
+                        <button id="btn-comic-page-step" class="btn-overlay-fit viewer-legacy-mode-controls" data-role="viewer-action" data-action="toggle-page-step" data-i18n-title="viewer.layout.page_step_title" title="1장/2장 보기 전환" hidden>
+                            <i aria-hidden="true" class="fa-solid fa-file-lines"></i> <span id="comic-page-step-label">1장</span>
                         </button>
 
-                        <button id="btn-spread-shift" class="btn-overlay-fit viewer-legacy-mode-controls" data-role="viewer-action" data-action="shift-spread" title="첫 표지는 단독으로, 다음 페이지부터 두 장씩 보기" style="display: none;" hidden>
-                            <i class="fa-solid fa-book-open-reader"></i> <span>표지 단독</span>
+                        <button id="btn-spread-shift" class="btn-overlay-fit viewer-legacy-mode-controls" data-role="viewer-action" data-action="shift-spread" data-i18n-title="viewer.layout.cover_alone_title" title="첫 표지는 단독으로, 다음 페이지부터 두 장씩 보기" style="display: none;" hidden>
+                            <i aria-hidden="true" class="fa-solid fa-book-open-reader"></i> <span data-i18n="viewer.layout.cover_alone">표지 단독</span>
                         </button>
 
                         <!-- 다음 버튼부터 줄바꿈 (컨트롤이 많아 한 줄에 다 안 들어감) -->
                         <div class="overlay-row-break"></div>
 
                         <!-- 2장 보기 중앙 여백 토글 -->
-                        <button id="btn-comic-center-gap" class="btn-overlay-fit" data-role="viewer-action" data-action="toggle-center-gap" title="2장 보기 중앙 여백 토글">
-                            <i class="fa-solid fa-grip-lines-vertical"></i> <span id="comic-center-gap-label" data-i18n="viewer.center_gap_show">중앙 여백</span>
+                        <button id="btn-comic-center-gap" class="btn-overlay-fit" data-role="viewer-action" data-action="toggle-center-gap" data-i18n-title="viewer.layout.center_gap_title" title="2장 보기 중앙 여백 토글">
+                            <i aria-hidden="true" class="fa-solid fa-grip-lines-vertical"></i> <span id="comic-center-gap-label" data-i18n="viewer.center_gap_show">중앙 여백</span>
                         </button>
 
                         <!-- 읽기 방향 -->
-                        <button id="btn-comic-reading-direction" class="btn-overlay-fit" data-role="viewer-action" data-action="toggle-reading-direction" title="읽기 방향 전환">
-                            <i class="fa-solid fa-right-left"></i> <span id="comic-reading-direction-label">왼쪽→오른쪽</span>
+                        <button id="btn-comic-reading-direction" class="btn-overlay-fit" data-role="viewer-action" data-action="toggle-reading-direction" data-i18n-title="viewer.layout.reading_direction_title" title="읽기 방향 전환">
+                            <i aria-hidden="true" class="fa-solid fa-right-left"></i> <span id="comic-reading-direction-label">왼쪽→오른쪽</span>
                         </button>
 
                         <!-- 탭존 방향 (좌/우 ↔ 상/하, 한손 파지 대응) -->
                         <button id="btn-tap-zone-direction" class="btn-overlay-fit" data-role="viewer-action" data-action="toggle-tap-zone-direction" data-i18n-title="viewer.tap_zone_direction" title="탭존 방향 전환 (좌/우 ↔ 상/하)">
-                            <i class="fa-solid fa-arrows-left-right"></i> <span id="tap-zone-direction-label" data-i18n="viewer.tap_zone_horizontal">좌/우</span>
+                            <i aria-hidden="true" class="fa-solid fa-arrows-left-right"></i> <span id="tap-zone-direction-label" data-i18n="viewer.tap_zone_horizontal">좌/우</span>
                         </button>
 
                     </div>
@@ -219,14 +219,14 @@
                 <div class="overlay-tab-content" id="overlay-tab-style">
                     <div class="overlay-controls-row" id="overlay-txt-controls-row">
                         <div class="overlay-txt-group" id="overlay-txt-controls-group">
-                            <label class="viewer-field"><span>글꼴</span>
+                            <label class="viewer-field"><span data-i18n="viewer.settings.font">글꼴</span>
                             <select id="viewer-font-select" data-role="viewer-action-change" data-action="font-family" class="overlay-select">
-                                <option value="gothic">나눔고딕</option>
+                                <option value="gothic" data-i18n="viewer.settings.font_gothic">나눔고딕</option>
                                 <option value="pretendard">Pretendard</option>
                             </select>
                             </label>
-                            <label class="viewer-field"><span>배경</span>
-                            <select id="viewer-theme-select" data-role="viewer-action-change" data-action="theme" class="overlay-select" title="배경색 선택">
+                            <label class="viewer-field"><span data-i18n="viewer.settings.background_short">배경</span>
+                            <select id="viewer-theme-select" data-role="viewer-action-change" data-action="theme" class="overlay-select" data-i18n-title="viewer.settings.choose_background" title="배경색 선택">
                                 <option value="epaper">E-Paper (순백/순검정)</option>
                                 <option value="white">화이트 (순백)</option>
                                 <option value="sepia">세피아 (미색)</option>
@@ -235,8 +235,8 @@
                                 <option value="black">블랙 (OLED)</option>
                             </select>
                             </label>
-                            <label class="viewer-field"><span>행간</span>
-                            <select id="viewer-line-height-select" data-role="viewer-action-change" data-action="line-height" class="overlay-select" title="행간 조절">
+                            <label class="viewer-field"><span data-i18n="viewer.settings.line_spacing_short">행간</span>
+                            <select id="viewer-line-height-select" data-role="viewer-action-change" data-action="line-height" class="overlay-select" data-i18n-title="viewer.settings.adjust_line_spacing" title="행간 조절">
                                 <option value="1.2">행간 1.2</option>
                                 <option value="1.4">행간 1.4</option>
                                 <option value="1.6">행간 1.6</option>
@@ -245,8 +245,8 @@
                                 <option value="2.2">행간 2.2</option>
                             </select>
                             </label>
-                            <label class="viewer-field"><span>단락</span>
-                            <select id="viewer-paragraph-spacing-select" data-role="viewer-action-change" data-action="paragraph-spacing" class="overlay-select" title="단락 간격 조절">
+                            <label class="viewer-field"><span data-i18n="viewer.settings.paragraph_short">단락</span>
+                            <select id="viewer-paragraph-spacing-select" data-role="viewer-action-change" data-action="paragraph-spacing" class="overlay-select" data-i18n-title="viewer.settings.adjust_paragraph" title="단락 간격 조절">
                                 <option value="0.5">단락 0.5em</option>
                                 <option value="1.0">단락 1.0em (기본)</option>
                                 <option value="1.5">단락 1.5em</option>
@@ -256,7 +256,7 @@
                             </label>
                             <button data-role="viewer-action" data-action="font-size" data-value="-1" class="btn-overlay-fit" data-i18n-title="viewer.font_smaller" title="글자 작게">A-</button>
                             <button data-role="viewer-action" data-action="font-size" data-value="1" class="btn-overlay-fit" data-i18n-title="viewer.font_larger" title="글자 크게">A+</button>
-                            <button data-role="viewer-action" data-action="toggle-theme-cycle" class="btn-overlay-fit" data-i18n-title="viewer.toggle_theme" title="배경 테마 순환 전환"><i class="fa-solid fa-circle-half-stroke"></i> <span id="viewer-theme-label">다크</span></button>
+                            <button data-role="viewer-action" data-action="toggle-theme-cycle" class="btn-overlay-fit" data-i18n-title="viewer.toggle_theme" title="배경 테마 순환 전환"><i aria-hidden="true" class="fa-solid fa-circle-half-stroke"></i> <span id="viewer-theme-label">다크</span></button>
                         </div>
                     </div>
                 </div>
@@ -289,7 +289,7 @@
                 <!-- 시크바 네비게이션 행 -->
                 <div class="seekbar-nav-row">
                     <button class="seekbar-btn" id="seekbar-btn-first" data-role="viewer-action" data-action="jump-first" aria-label="처음부터">
-                        <i class="fa-solid fa-backward-step"></i>
+                        <i aria-hidden="true" class="fa-solid fa-backward-step"></i>
                     </button>
                     <div class="seekbar-track-wrap">
                         <span class="seekbar-page-num" id="seekbar-start-label">1 / 1</span>
@@ -302,11 +302,13 @@
                                 max="1"
                                 value="1"
                                 class="seekbar-input"
+                                data-i18n-aria-label="viewer.chrome.page_slider"
+                                aria-label="읽는 위치"
                             >
                         </div>
                     </div>
                     <button class="seekbar-btn" id="seekbar-btn-last" data-role="viewer-action" data-action="return-last-position" aria-label="이전 읽던 위치로 돌아가기">
-                        <i class="fa-solid fa-rotate-left"></i>
+                        <i aria-hidden="true" class="fa-solid fa-rotate-left"></i>
                     </button>
                 </div>
                 <span id="comic-overlay-page-info" class="viewer-page-info-source" aria-hidden="true">1 / 1</span>
@@ -334,7 +336,7 @@
         <div id="viewer-next-episode-modal" class="comic-loading-overlay" style="display:none; z-index: 10007;">
             <div class="comic-loading-content">
                 <p class="comic-loading-text" data-i18n="viewer.episode_finished">현재 편을 다 읽었습니다.</p>
-                <p id="viewer-next-episode-title" class="comic-loading-sub" style="color: var(--app-accent); font-weight: bold; font-size: 1.05rem;"><span data-i18n="viewer.next_episode">다음 편: </span><span id="viewer-next-episode-dynamic">...</span></p>
+                <p id="viewer-next-episode-title" class="comic-loading-sub" style="--viewer-own-ink: color-mix(in srgb, var(--app-accent) 35%, #f1f5f9); font-weight: bold; font-size: 1.05rem;"><span data-i18n="viewer.next_episode">다음 편: </span><span id="viewer-next-episode-dynamic">...</span></p>
                 <div style="display: flex; gap: 1rem; margin-top: 1rem;">
                     <button id="viewer-next-episode-confirm-btn" class="btn-overlay-fit" style="border: 1px solid var(--app-accent); padding: 0.5rem 1.2rem; background: var(--app-accent); color: var(--app-accent-contrast); cursor: pointer; border-radius: 4px; font-weight: bold;" data-i18n="viewer.continue_reading">이어서 보기</button>
                     <button id="viewer-next-episode-cancel-btn" class="btn-overlay-fit" style="border: 1px solid rgba(255,255,255,0.2); padding: 0.5rem 1.2rem; background: rgba(255,255,255,0.1); color: #f1f5f9; cursor: pointer; border-radius: 4px;" data-i18n="common.close">닫기</button>

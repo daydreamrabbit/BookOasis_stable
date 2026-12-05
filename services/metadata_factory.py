@@ -3,18 +3,28 @@ import sys
 import os
 import ast
 import importlib
-import subprocess
-import hashlib
 import threading
 import time
 import traceback
 from functools import lru_cache
 from datetime import datetime
 from flask import json
+from builtin_providers import RABBIT_PROVIDER_ID
+from utils.provider_paths import provider_path, validate_provider_id
+from utils.plugin_session_helper import resolve_plugin_sessions
 from plugin_framework.metadata_base import BaseMetadataProvider
+from services.plugin_dependencies import ensure_plugin_dependencies
 
 class SecurityError(PermissionError):
     pass
+
+
+class ProviderUnavailable(ValueError):
+    """An explicitly selected provider is disabled or unavailable."""
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
 
 # os.system/popen/exec*/spawn*도 subprocess 모듈 없이 프로세스를 띄우는 우회 경로라 함께 차단한다.
 _FORBIDDEN_OS_PROCESS_CALLS = {
@@ -87,6 +97,28 @@ def _cached_forbidden_calls(filename, source):
     return tuple(_find_forbidden_calls_in_source(source, filename))
 
 
+@lru_cache(maxsize=64)
+def _declares_builtin_provider(source):
+    # A renamed copy in an old plugin volume still declares the reserved ID.
+    if RABBIT_PROVIDER_ID not in source:
+        return False
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        return False
+    for node in module.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        for field in node.body:
+            if isinstance(field, (ast.Assign, ast.AnnAssign)) and isinstance(field.value, ast.Constant):
+                targets = field.targets if isinstance(field, ast.Assign) else (field.target,)
+                if field.value.value == RABBIT_PROVIDER_ID and any(
+                    isinstance(target, ast.Name) and target.id == 'id' for target in targets
+                ):
+                    return True
+    return False
+
+
 def _scan_plugin_for_forbidden_subprocess_usage(plugin_dir, single_file=None, provider_name=None):
     """plugin_dir(폴더형) 또는 single_file(단일 파일형) 플러그인 소스에서 subprocess 사용을 찾는다.
 
@@ -110,14 +142,18 @@ def _scan_plugin_for_forbidden_subprocess_usage(plugin_dir, single_file=None, pr
                         source = f.read()
                 except Exception:
                     continue
+                if _declares_builtin_provider(source):
+                    raise SecurityError(f'Provider ID {RABBIT_PROVIDER_ID} is reserved by the application')
                 forbidden_hits.extend(_cached_forbidden_calls(fpath, source))
     elif single_file and os.path.isfile(single_file):
         try:
             with open(single_file, 'r', encoding='utf-8', errors='replace') as f:
                 source = f.read()
-            forbidden_hits.extend(_cached_forbidden_calls(single_file, source))
-        except Exception:
-            pass
+        except OSError:
+            source = ''
+        if _declares_builtin_provider(source):
+            raise SecurityError(f'Provider ID {RABBIT_PROVIDER_ID} is reserved by the application')
+        forbidden_hits.extend(_cached_forbidden_calls(single_file, source))
 
     if not forbidden_hits:
         return
@@ -133,56 +169,70 @@ def _scan_plugin_for_forbidden_subprocess_usage(plugin_dir, single_file=None, pr
 def _get_core_requirements():
     return {'flask', 'pillow', 'pymupdf', 'psutil', 'redis', 'requests', 'rclone'}
 
-def ensure_plugin_dependencies(plugin_dir):
-    """
-    플러그인 폴더 내 requirements.txt 감지 시 libs/ 폴더로 pip install --target libs/ 수행
-    MD5 해시 Caching으로 변경 없을 시 fast-path (0.001초) 스킵
-    """
-    req_file = os.path.join(plugin_dir, 'requirements.txt')
-    if not os.path.isfile(req_file):
-        return
+_RENDERER_SETTING_KEYS = (
+    'DETAIL_VIEW_PROVIDER_GENERAL', 'DETAIL_VIEW_PROVIDER_ADULT',
+    'DETAIL_VIEW_PROVIDER_AUDIOBOOK', 'DETAIL_VIEW_PROVIDER_VIDEO',
+)
 
-    libs_dir = os.path.join(plugin_dir, 'libs')
-    os.makedirs(libs_dir, exist_ok=True)
 
-    if libs_dir not in sys.path:
-        sys.path.insert(0, libs_dir)
-
+def _general_plugin_settings(keys):
+    """Read catalog keys directly; per-series records can dominate the same table."""
+    keys = tuple(dict.fromkeys(keys))
+    if not keys:
+        return {}
+    result = {}
     try:
-        with open(req_file, 'rb') as f:
-            content = f.read()
-    except Exception as e:
-        print(f"[Plugin-Deps] Failed to read {req_file}: {e}")
-        return
+        from services.plugin_db_gateway import PluginDatabaseGateway
+        gateway = PluginDatabaseGateway('general')
+        for start in range(0, len(keys), 500):
+            batch = keys[start:start + 500]
+            placeholders = ','.join('?' for _ in batch)
+            # Only the presence of the old built-in config is used for discovery.
+            rows = gateway.fetch_all(
+                f"SELECT `key`, CASE WHEN `key`=? THEN '' ELSE `value` END AS `value` "
+                f"FROM settings WHERE `key` IN ({placeholders})",
+                (f'PLUGIN_CONFIG_{RABBIT_PROVIDER_ID}', *batch))
+            result.update((row['key'], row['value']) for row in rows)
+        return result
+    except Exception as error:
+        print(f"[MetadataFactory] Failed to load plugin settings ({type(error).__name__})")
+        return None
 
-    current_hash = hashlib.md5(content).hexdigest()
-    hash_file = os.path.join(plugin_dir, '.installed_req_hash')
 
-    if os.path.isfile(hash_file):
+def _catalog_settings(discovered, *, include_builtin=True, searchable_only=False):
+    keys = []
+    for name, provider in discovered:
         try:
-            with open(hash_file, 'r', encoding='utf-8') as hf:
-                if hf.read().strip() == current_hash:
-                    return
+            if searchable_only and not getattr(provider, 'is_searchable', True):
+                continue
+            provider_id = getattr(provider, 'id', name)
         except Exception:
-            pass
+            # The catalog's per-provider handler reports broken plugin classes.
+            continue
+        if provider_id == RABBIT_PROVIDER_ID:
+            if not include_builtin:
+                continue
+            keys.extend(_RENDERER_SETTING_KEYS)
+        keys.extend((f'PLUGIN_ENABLED_{provider_id}', f'PLUGIN_CONFIG_{provider_id}'))
+    return _general_plugin_settings(keys)
 
-    print(f"[Plugin-Deps] Installing dependencies from {req_file} to {libs_dir}...")
+
+def _provider_enabled(provider_id, settings):
+    if provider_id == RABBIT_PROVIDER_ID:
+        from services.plugin_service import PluginService
+        return settings is not None and PluginService.is_rabbit_enabled(settings)
+    return (settings or {}).get(f'PLUGIN_ENABLED_{provider_id}', '1') == '1'
+
+
+def _catalog_config(provider_id, settings):
+    # The native settings endpoint owns its secret-aware projection.
+    if provider_id == RABBIT_PROVIDER_ID:
+        return {}
     try:
-        cmd = [
-            sys.executable, '-m', 'pip', 'install',
-            '--target', libs_dir,
-            '-r', req_file,
-            '--quiet', '--no-warn-script-location'
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        if res.returncode == 0:
-            with open(hash_file, 'w', encoding='utf-8') as hf:
-                hf.write(current_hash)
-            print(f"[Plugin-Deps] Successfully installed dependencies for {os.path.basename(plugin_dir)}")
-        else:
-            print(f"[Plugin-Deps Error] pip install failed: {res.stderr}")
-    except Exception as e:
-        print(f"[Plugin-Deps Error] Failed to execute pip install for {plugin_dir}: {e}")
+        return json.loads((settings or {}).get(f'PLUGIN_CONFIG_{provider_id}', '{}'))
+    except (TypeError, ValueError):
+        return {}
+
 
 class MetadataFactory:
     _instance = None
@@ -218,9 +268,9 @@ class MetadataFactory:
 
         if target:
             base = f"plugins.metadata.{target}"
-            prefixes = (base, f"{base}.")
+            validate_provider_id(target)
             for name in list(sys.modules.keys()):
-                if name in prefixes or any(name.startswith(prefix) for prefix in prefixes):
+                if name == base or name.startswith(base + '.'):
                     sys.modules.pop(name, None)
                     removed_modules.append(name)
 
@@ -277,9 +327,15 @@ class MetadataFactory:
 
     @classmethod
     def _import_provider_module_and_class(cls, provider_name):
+        validate_provider_id(provider_name)
+        if provider_name.casefold() == RABBIT_PROVIDER_ID:
+            from builtin_providers import rabbit
+            return rabbit, rabbit.RabbitPluginsMetadataProvider
+
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        plugin_dir = os.path.join(base_dir, 'plugins', 'metadata', provider_name)
-        single_file = os.path.join(base_dir, 'plugins', 'metadata', f'{provider_name}.py')
+        plugin_root = os.path.join(base_dir, 'plugins', 'metadata')
+        plugin_dir = provider_path(plugin_root, provider_name)
+        single_file = provider_path(plugin_root, f'{provider_name}.py')
         # 코어 자체(ffmpeg/rclone 호출 등)는 이 경로를 거치지 않으므로 영향 없음 - 여기서 검사하는
         # 대상은 어디까지나 plugins/metadata/<id> 아래 설치된 서드파티 플러그인 코드뿐이다.
         _scan_plugin_for_forbidden_subprocess_usage(plugin_dir, single_file, provider_name=provider_name)
@@ -312,20 +368,10 @@ class MetadataFactory:
         """
         보안 검증: plugins/metadata/{plugin_id} 디렉토리 상위 탈출(../) 및 외부 심볼릭링크 접근 원천 차단
         """
-        abs_plugin_dir = os.path.abspath(plugin_dir)
-        target_path = os.path.abspath(os.path.join(abs_plugin_dir, target_filename))
-
-        # Path Traversal (../) 및 절대경로 외부 탈출 검증
-        if not target_path.startswith(abs_plugin_dir + os.sep) and target_path != abs_plugin_dir:
-            raise SecurityError(f"[SecurityAlert] Path traversal attempt blocked: {target_filename}")
-
-        # 심볼릭링크 외부 주입 차단
-        if os.path.islink(target_path):
-            real_path = os.path.realpath(target_path)
-            if not real_path.startswith(abs_plugin_dir + os.sep):
-                raise SecurityError(f"[SecurityAlert] Symlink traversal attempt blocked: {target_filename}")
-
-        return target_path
+        try:
+            return os.fspath(provider_path(plugin_dir, target_filename))
+        except ValueError as error:
+            raise SecurityError(str(error)) from error
 
     @classmethod
     def _load_plugin_ui_bundle(cls, provider_name, target='view'):
@@ -339,7 +385,11 @@ class MetadataFactory:
           CSS/이미지용, 선택 - 없으면 프론트가 기존 items 화이트리스트 렌더러로 폴백한다)
         """
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        plugin_dir = os.path.join(base_dir, 'plugins', 'metadata', provider_name)
+        validate_provider_id(provider_name)
+        if provider_name.casefold() == RABBIT_PROVIDER_ID:
+            plugin_dir = os.path.join(base_dir, 'builtin_providers', 'rabbit')
+        else:
+            plugin_dir = provider_path(os.path.join(base_dir, 'plugins', 'metadata'), provider_name)
         if not os.path.isdir(plugin_dir):
             return None
 
@@ -436,15 +486,20 @@ class MetadataFactory:
         plugins_dir = os.path.join(base_dir, 'plugins', 'metadata')
         discovered = []
 
-        if not os.path.exists(plugins_dir):
-            return discovered
-
-        candidate_provider_names = []
-        for entry in os.listdir(plugins_dir):
-            full_path = os.path.join(plugins_dir, entry)
-            if entry in ('__pycache__',) or entry.startswith('__'):
+        candidate_provider_names = [RABBIT_PROVIDER_ID]
+        entries = os.listdir(plugins_dir) if os.path.isdir(plugins_dir) else ()
+        for entry in entries:
+            # An existing plugin volume can contain the pre-bundled Rabbit installation.
+            if entry.casefold() in (RABBIT_PROVIDER_ID, RABBIT_PROVIDER_ID + '.py'):
+                continue
+            if entry.startswith('__'):
                 continue
             if entry == 'base.py':
+                continue
+            try:
+                full_path = provider_path(plugins_dir, entry)
+                validate_provider_id(entry[:-3] if entry.endswith('.py') else entry)
+            except (ValueError, OSError):
                 continue
             if os.path.isfile(full_path) and entry.endswith('.py'):
                 candidate_provider_names.append(entry[:-3])
@@ -486,6 +541,9 @@ class MetadataFactory:
         # 1. 설정값 읽기
         provider_name = cls._get_provider_name_from_env()
         
+        if provider_name == RABBIT_PROVIDER_ID:
+            return cls.get_provider_by_id(provider_name)
+
         # 2. 캐시된 Provider가 있고, Provider 설정이 바뀌지 않았다면 캐시 반환
         if cls._cached_provider and cls._loaded_provider_name == provider_name:
             return cls._cached_provider
@@ -546,22 +604,12 @@ class MetadataFactory:
         각 플러그인의 활성화 여부, 설정 명세, 현재 설정값과 함께 반환합니다.
         """
         providers = []
-        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        plugins_dir = os.path.join(base_dir, 'plugins', 'metadata')
-        
-        if not os.path.exists(plugins_dir):
-            return providers
 
-        db_settings = {}
-        try:
-            # pyrefly: ignore [missing-import]
-            from repositories.metadata_repository import MetadataRepository 
-            db_settings = MetadataRepository.get_all_settings('general')
-        except Exception as e:
-            print(f"[MetadataFactory] DB 설정 사전 load failed: {e}")
+        discovered = cls._discover_provider_classes()
+        db_settings = _catalog_settings(discovered, searchable_only=True)
 
         seen_ids = set()
-        for provider_name, target_class in cls._discover_provider_classes():
+        for provider_name, target_class in discovered:
             try:
                 if not target_class:
                     continue
@@ -577,27 +625,17 @@ class MetadataFactory:
 
                 if p_searchable:
                     # DB로부터 활성화 상태 획득 (디폴트는 True '1')
-                    enabled_key = f"PLUGIN_ENABLED_{p_id}"
-                    is_enabled = db_settings.get(enabled_key, '1') == '1'
-
-                    # DB로부터 설정 데이터 획득 (디폴트는 {})
-                    config_key = f"PLUGIN_CONFIG_{p_id}"
-                    config_val = db_settings.get(config_key, '{}')
-                    config_data = {}
-                    try:
-                        config_data = json.loads(config_val)
-                    except Exception:
-                        pass
+                    is_enabled = _provider_enabled(p_id, db_settings)
 
                     provider_item = {
                         'id': p_id,
                         'name': p_name,
                         'enabled': is_enabled,
-                        'config_schema': p_schema,
-                        'config': config_data
+                        'config_schema': [] if p_id == RABBIT_PROVIDER_ID else p_schema,
+                        'config': _catalog_config(p_id, db_settings)
                     }
 
-                    ui_bundle = cls._load_plugin_ui_bundle(p_id)
+                    ui_bundle = None if p_id == RABBIT_PROVIDER_ID else cls._load_plugin_ui_bundle(p_id)
                     if ui_bundle:
                         provider_item['ui'] = ui_bundle
 
@@ -607,7 +645,8 @@ class MetadataFactory:
         return providers
 
     @classmethod
-    def get_available_providers(cls, include_view_ui=True, include_settings_ui=True, include_detail_ui=False):
+    def get_available_providers(cls, include_view_ui=True, include_settings_ui=True,
+                                include_detail_ui=False, *, include_builtin=True):
         """Return all discovered providers (including non-searchable) with enabled/config state.
 
         include_view_ui/include_settings_ui: 대부분의 호출부(사이드바 카테고리 탭, 대시보드
@@ -618,21 +657,14 @@ class MetadataFactory:
         넘기도록 하고, 기본값은 기존 동작과 동일하게 유지한다."""
         providers = []
 
-        import database
-        import json
-
-        db_settings = {}
-        try:
-            from repositories.metadata_repository import MetadataRepository
-            db_settings = MetadataRepository.get_all_settings('general')
-        except Exception as e:
-            print(f"[MetadataFactory] DB 설정 사전 load failed: {e}")
+        discovered = cls._discover_provider_classes()
+        db_settings = _catalog_settings(discovered, include_builtin=include_builtin)
 
         seen_ids = set()
-        for provider_name, target_class in cls._discover_provider_classes():
+        for provider_name, target_class in discovered:
             try:
                 p_id = getattr(target_class, 'id', provider_name)
-                if p_id in seen_ids:
+                if p_id in seen_ids or (not include_builtin and p_id == RABBIT_PROVIDER_ID):
                     continue
                 seen_ids.add(p_id)
 
@@ -649,24 +681,15 @@ class MetadataFactory:
                 p_update_manifest = getattr(target_class, 'update_manifest', None)
                 p_admin_only = getattr(target_class, 'admin_only', False)
 
-                enabled_key = f"PLUGIN_ENABLED_{p_id}"
-                is_enabled = db_settings.get(enabled_key, '1') == '1'
-
-                config_key = f"PLUGIN_CONFIG_{p_id}"
-                config_val = db_settings.get(config_key, '{}')
-                config_data = {}
-                try:
-                    config_data = json.loads(config_val)
-                except Exception:
-                    pass
+                is_enabled = _provider_enabled(p_id, db_settings)
 
                 provider_item = {
                     'id': p_id,
                     'name': p_name,
                     'enabled': is_enabled,
                     'is_searchable': p_searchable,
-                    'config_schema': p_schema,
-                    'config': config_data,
+                    'config_schema': [] if p_id == RABBIT_PROVIDER_ID else p_schema,
+                    'config': _catalog_config(p_id, db_settings),
                     'dashboard_widget': p_widget,
                     'home_widget': p_home_widget,
                     'category_tab': p_category_tab,
@@ -675,10 +698,13 @@ class MetadataFactory:
                     'detail_view': p_detail_view,
                     'rating_widget': p_rating_widget,
                     'update_manifest': p_update_manifest,
+                    'builtin': p_id == RABBIT_PROVIDER_ID,
+                    'code_update_supported': p_id != RABBIT_PROVIDER_ID and bool(
+                        isinstance(p_update_manifest, dict) and p_update_manifest.get('enabled')),
                     'admin_only': bool(p_admin_only),
                 }
 
-                if include_settings_ui:
+                if include_settings_ui and p_id != RABBIT_PROVIDER_ID:
                     settings_ui = cls._load_plugin_ui_bundle(p_id, target='settings')
                     if settings_ui:
                         provider_item['settings_ui'] = settings_ui
@@ -700,24 +726,52 @@ class MetadataFactory:
         return providers
 
     @classmethod
-    def get_provider_by_id(cls, provider_id) -> BaseMetadataProvider:
+    def get_active_rating_provider(cls, db_type, *, role=None):
+        """Choose the first enabled rating widget at the lowest order for this reader."""
+        providers = cls.get_available_providers(include_view_ui=False, include_settings_ui=False)
+        candidates = []
+        for provider in providers:
+            if not provider.get('enabled') or (provider.get('admin_only') and role != 'admin'):
+                continue
+            widget = provider.get('rating_widget')
+            if isinstance(widget, dict) and db_type in resolve_plugin_sessions(widget):
+                candidates.append((int(widget.get('order') or 50), provider.get('id')))
+
+        if not candidates:
+            return None
+        _, provider_id = min(candidates, key=lambda candidate: candidate[0])
+        return cls.get_provider_by_id(provider_id)
+
+    @classmethod
+    def get_provider_by_id(cls, provider_id, *, allow_fallback=True) -> BaseMetadataProvider:
         """
         특정 provider_id (예: 'aladin')에 부합하는 메타데이터 Provider 인스턴스를 동적으로 로드하여 반환합니다.
         단, 해당 플러그인이 비활성화(PLUGIN_ENABLED_{provider_id} == '0')된 경우 예외를 발생시킵니다.
         """
         if not provider_id:
+            if not allow_fallback:
+                raise ProviderUnavailable('not_found')
             provider_id = cls._get_provider_name_from_env()
             
-        is_enabled = True
-        try:
-            from repositories.metadata_repository import MetadataRepository
-            val = MetadataRepository.get_setting_value('general', f"PLUGIN_ENABLED_{provider_id}")
-            if val == '0':
-                is_enabled = False
-        except Exception:
-            pass
-            
+        validate_provider_id(provider_id)
+        if provider_id.casefold() == RABBIT_PROVIDER_ID:
+            provider_id = RABBIT_PROVIDER_ID
+            # A settings table may also contain thousands of per-series records.
+            keys = (f'PLUGIN_ENABLED_{provider_id}', f'PLUGIN_CONFIG_{provider_id}', *_RENDERER_SETTING_KEYS)
+            is_enabled = _provider_enabled(provider_id, _general_plugin_settings(keys))
+        else:
+            try:
+                from repositories.metadata_repository import MetadataRepository
+                val = MetadataRepository.get_setting_value('general', f"PLUGIN_ENABLED_{provider_id}")
+                is_enabled = val != '0'
+            except Exception:
+                if not allow_fallback:
+                    raise
+                is_enabled = True
+
         if not is_enabled:
+            if not allow_fallback:
+                raise ProviderUnavailable('disabled')
             print(f"[MetadataFactory] Warning: Requested plugin '{provider_id}'is disabled.")
             raise ValueError(f"'{provider_id}' 플러그인이 비활성화 상태입니다. 환경설정에서 먼저 활성화해 주세요.")
             
@@ -727,8 +781,16 @@ class MetadataFactory:
             if target_class:
                 return target_class()
         except Exception as e:
+            if not allow_fallback:
+                if isinstance(e, ModuleNotFoundError) and e.name == f'plugins.metadata.{provider_id}':
+                    raise ProviderUnavailable('not_found') from e
+                raise
+            if provider_id == RABBIT_PROVIDER_ID:
+                raise ValueError(f"Built-in Rabbit could not be loaded: {e}") from e
             print(f"[MetadataFactory] provider_id '{provider_id}' load failed: {e}")
 
+        if not allow_fallback:
+            raise ProviderUnavailable('not_found')
         return cls.get_provider()
 
     @classmethod

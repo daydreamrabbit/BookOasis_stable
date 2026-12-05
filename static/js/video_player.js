@@ -1,6 +1,29 @@
 // static/js/video_player.js - 영상 강좌 재생 모달 (네이티브 <video controls> 기반, 최소 통합 스코프)
-// audio_player.js::openAudioPlayer()와 동일하게 공용 상세 API(/api/media/detail)를 직접 fetch해서 연다.
-import { remoteLog, refreshDiagState } from './remote_log.js';
+// audio_player.js::openAudioPlayer()와 동일하게 공용 상세 API(/api/media/detail)를 api.js의 requestJson으로 불러 연다.
+import { remoteLog } from './remote_log.js';
+import { requestJson } from './api.js';
+import { activateFocusTrap, deactivateFocusTrap } from './utils/focus_trap.js';
+
+// 언어 팩 문구. 사전을 아직 못 읽었으면(키가 그대로 오면) 한국어 기본 문구를 쓴다.
+function feedbackText(key, fallback, vars = {}) {
+  const text = window.i18n?.t?.(key, vars);
+  if (text && text !== key) return text;
+  return String(fallback).replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
+}
+
+// 서버가 준 실패 응답을 오류에 실어 던진다. 알림은 무엇을 못 했는지, 서버가 준 까닭, 문의 번호를 보인다.
+// 네트워크·시간 초과(api.js가 던진 오류)는 그 번역된 안내를 까닭으로 쓴다. 그 밖의 예외 원문은 콘솔에만 둔다.
+function loadFailure(data) {
+  return Object.assign(new Error(String(data?.error || 'load failed')), { failure: data || {} });
+}
+
+function notifyLoadFailure(key, fallback, error) {
+  const failure = error?.failure || (error?.error_code ? error : null);
+  const reason = String((error?.failure ? failure.error : (error?.error_code ? error.message : '')) || '').trim();
+  const message = [feedbackText(key, fallback), reason].filter(Boolean).join(' ');
+  if (typeof window.showToast === 'function') window.showToast(message, 'error', { reference: String(failure?.error_id || '') });
+  else alert(message);
+}
 
 let currentMeta = null;
 let currentEpisodes = [];
@@ -67,6 +90,16 @@ function renderPlayerModal(startTime = 0) {
   const hasPrev = currentEpisodeIndex > 0;
   const hasNext = currentEpisodeIndex >= 0 && currentEpisodeIndex < currentEpisodes.length - 1;
 
+  // 회차를 바꾸면 겹창 안을 다시 그린다. 그 전에 초점이 있던 단추를 기억해 새 단추로 옮긴다.
+  const focusedRole = overlay.contains(document.activeElement) ? document.activeElement.dataset?.role || '' : '';
+  const label = {
+    close: escapeHtml(feedbackText('common.close', '닫기')),
+    prev: escapeHtml(feedbackText('video_player.prev_episode', '이전 회차')),
+    toggle: escapeHtml(feedbackText('video_player.play_pause', '재생/일시정지')),
+    next: escapeHtml(feedbackText('video_player.next_episode', '다음 회차')),
+    subtitles: escapeHtml(feedbackText('video_player.subtitles', '자막')),
+  };
+
   const transportBtnStyle = (enabled) => `padding:0.7rem 1rem; border-radius:8px; border:1px solid rgba(255,255,255,0.15); background:rgba(255,255,255,0.06); color: var(--app-text-primary); font-weight:700; cursor:${enabled ? 'pointer' : 'not-allowed'}; opacity:${enabled ? '1' : '0.35'}; display:flex; align-items:center; justify-content:center;`;
 
   overlay.innerHTML = `
@@ -74,25 +107,33 @@ function renderPlayerModal(startTime = 0) {
       <div style="display:flex; justify-content:space-between; align-items:center; color: var(--app-text-primary);">
         <div>
           <div style="font-size:0.8rem; color: var(--app-text-muted);">${escapeHtml(currentMeta.series_name || currentMeta.title || '')}</div>
-          <div style="font-size:1rem; font-weight:700;">#${episode.episode_number} ${escapeHtml(episode.title)}</div>
+          <div id="video-player-title" style="font-size:1rem; font-weight:700;">#${episode.episode_number} ${escapeHtml(episode.title)}</div>
         </div>
-        <button data-role="video-player-close" style="background:none; border:none; color: var(--app-text-muted); font-size:1.6rem; cursor:pointer;">&times;</button>
+        <button type="button" data-role="video-player-close" title="${label.close}" style="background:none; border:none; color: var(--app-text-muted); font-size:1.6rem; cursor:pointer;"><span aria-hidden="true">&times;</span></button>
       </div>
       <video id="video-player-el" controls autoplay playsinline webkit-playsinline style="width:100%; max-height:70vh; background:#000; border-radius:8px;"
-             src="/api/media/videos/${currentMeta.id}/episodes/${episode.id}/stream">${episode.has_subtitle ? `<track kind="subtitles" src="/api/media/videos/${currentMeta.id}/episodes/${episode.id}/subtitle" srclang="ko" label="자막" default>` : ''}</video>
+             src="/api/media/videos/${currentMeta.id}/episodes/${episode.id}/stream">${episode.has_subtitle ? `<track kind="subtitles" src="/api/media/videos/${currentMeta.id}/episodes/${episode.id}/subtitle" srclang="ko" label="${label.subtitles}" default>` : ''}</video>
       <div style="display:flex; justify-content:center; align-items:center; gap:0.8rem;">
-        <button data-role="video-player-prev" ${hasPrev ? '' : 'disabled'} title="이전 회차" style="${transportBtnStyle(hasPrev)} width:3rem; height:3rem;">
-          <i class="fa-solid fa-backward-step"></i>
+        <button type="button" data-role="video-player-prev" ${hasPrev ? '' : 'disabled'} title="${label.prev}" style="${transportBtnStyle(hasPrev)} width:3rem; height:3rem;">
+          <i class="fa-solid fa-backward-step" aria-hidden="true"></i>
         </button>
-        <button data-role="video-player-toggle" title="재생/일시정지" style="${transportBtnStyle(true)} width:3.6rem; height:3.6rem; background:rgba(168,85,247,0.25); border-color:rgba(168,85,247,0.5); font-size:1.2rem;">
-          <i class="fa-solid fa-pause" data-role="video-player-toggle-icon"></i>
+        <button type="button" data-role="video-player-toggle" title="${label.toggle}" style="${transportBtnStyle(true)} width:3.6rem; height:3.6rem; background:rgba(168,85,247,0.25); border-color:rgba(168,85,247,0.5); font-size:1.2rem;">
+          <i class="fa-solid fa-pause" data-role="video-player-toggle-icon" aria-hidden="true"></i>
         </button>
-        <button data-role="video-player-next" ${hasNext ? '' : 'disabled'} title="다음 회차" style="${transportBtnStyle(hasNext)} width:3rem; height:3rem;">
-          <i class="fa-solid fa-forward-step"></i>
+        <button type="button" data-role="video-player-next" ${hasNext ? '' : 'disabled'} title="${label.next}" style="${transportBtnStyle(hasNext)} width:3rem; height:3rem;">
+          <i class="fa-solid fa-forward-step" aria-hidden="true"></i>
         </button>
       </div>
     </div>
   `;
+
+  // 겹창은 대화상자다(이름은 회차 제목). 열면 초점이 안으로 가고, Esc로 닫으며, 닫으면 연 단추로 돌아간다.
+  // 뒤 화면은 열려 있는 동안 inert다. 회차를 바꿔 다시 부르면 같은 레이어를 그대로 쓴다.
+  activateFocusTrap(overlay, { labelledBy: 'video-player-title', onEscape: closeVideoPlayer });
+  if (focusedRole) {
+    const again = overlay.querySelector(`[data-role="${focusedRole}"]`);
+    (again && !again.disabled ? again : overlay.querySelector('[data-role="video-player-toggle"]'))?.focus();
+  }
 
   overlay.querySelector('[data-role="video-player-close"]').addEventListener('click', closeVideoPlayer);
   overlay.querySelector('[data-role="video-player-prev"]')?.addEventListener('click', () => {
@@ -128,12 +169,13 @@ function renderPlayerModal(startTime = 0) {
     const err = videoEl.error;
     remoteLog('video-error', {
       code: err ? err.code : null,
-      message: err && err.message ? String(err.message).slice(0, 200) : null,
+      message: err ? err.message : null,
+      src: videoEl.currentSrc,
       networkState: videoEl.networkState,
       readyState: videoEl.readyState
     });
   });
-  videoEl.addEventListener('loadstart', () => remoteLog('video-loadstart', {}));
+  videoEl.addEventListener('loadstart', () => remoteLog('video-loadstart', { src: videoEl.currentSrc }));
   videoEl.addEventListener('loadedmetadata', () => remoteLog('video-loadedmetadata', { duration: videoEl.duration }));
   videoEl.addEventListener('canplay', () => remoteLog('video-canplay', {}), { once: true });
   videoEl.addEventListener('stalled', () => remoteLog('video-stalled', { currentTime: videoEl.currentTime }));
@@ -207,12 +249,9 @@ function playEpisodeAtIndex(index) {
 }
 
 export async function openVideoPlayer(videoId, episodeId = null, startTime = 0) {
-  refreshDiagState();
   try {
-    const res = await fetch(`/api/media/detail?type=video&representative_book_id=${videoId}`);
-    if (!res.ok) throw new Error('Video detail fetch failed');
-    const data = await res.json();
-    if (!data.success || !data.meta) throw new Error('Invalid video data');
+    const data = await requestJson(`/api/media/detail?type=video&representative_book_id=${videoId}`);
+    if (!data?.success || !data.meta) throw loadFailure(data);
 
     currentMeta = data.meta;
     currentEpisodes = data.books || [];
@@ -235,11 +274,7 @@ export async function openVideoPlayer(videoId, episodeId = null, startTime = 0) 
     renderPlayerModal(initialStartTime);
   } catch (err) {
     console.error('[VideoPlayer] Error opening video player:', err);
-    if (typeof window.showToast === 'function') {
-      window.showToast('영상 강좌 정보를 불러오지 못했습니다.', 'error');
-    } else {
-      alert('영상 강좌 정보를 불러오지 못했습니다.');
-    }
+    notifyLoadFailure('detail.video_load_failed', '영상 강좌 정보를 불러오지 못했습니다.', err);
   }
 }
 
@@ -250,7 +285,10 @@ export function closeVideoPlayer() {
     videoEl.pause();
   }
   const overlay = document.getElementById('video-player-modal-overlay');
-  if (overlay) overlay.style.display = 'none';
+  if (overlay) {
+    overlay.style.display = 'none';
+    deactivateFocusTrap(overlay);
+  }
   currentMeta = null;
   currentEpisodes = [];
   currentEpisodeIndex = -1;

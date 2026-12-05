@@ -6,6 +6,21 @@ import database
 APP_OPDS_SUPPORTED_FORMATS = {'zip', 'cbz'}
 
 
+def comic_series_page(db_type, account, library_id, *, page=1, limit=None, search='', sort='asc'):
+    from repositories import rated_series_page
+    from services.advanced_search_service import entries
+    from services.content_rating_service import get_user_content_rating_max
+
+    rows = rated_series_page.fetch(
+        db_type, library_id, account['id'], max(0, min(20, get_user_content_rating_max(account))),
+        limit=limit + 1 if limit is not None else None,
+        offset=(page - 1) * limit if limit is not None else 0,
+        sort=sort, comic_search=search,
+    )
+    has_more = limit is not None and len(rows) > limit
+    return entries(db_type, rows[:limit]), has_more
+
+
 def enrich_books_for_app_opds(books_list, db_type: str, is_adult_prefix: bool):
     prefix = '/app-opds-adult' if is_adult_prefix else '/app-opds'
     enriched = []

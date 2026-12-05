@@ -253,17 +253,28 @@ class McpAdminToolsService:
             raise ValueError("link는 http:// 또는 https://로 시작해야 합니다.")
 
     @staticmethod
-    def _apply_book_metadata(db_type, series_name, library_id, fields):
+    def _apply_book_metadata(db_type, series_name, library_id, fields, *, representative_book_id=None):
         """시리즈 하나에 대해 실제로 값을 병합·적용한다. services/book_detail_service.py의
         get_media_detail()로 현재 값을 읽어와 병합한 뒤, 기존 REST API가 쓰는 것과 동일한
         update_media_detail()을 그대로 호출해 캐시 무효화 등 부수 효과까지 동일하게 처리한다.
         Returns: (changed_fields dict, success bool, message str)"""
         from services.book_detail_service import BookDetailService
-        current_meta, current_books = BookDetailService.get_media_detail(db_type, series_name, library_id=library_id)
+        current_meta, current_books = BookDetailService.get_media_detail(
+            db_type, series_name, library_id=library_id, representative_book_id=representative_book_id,
+        )
         if not current_books:
             # get_media_detail()은 없는 시리즈에도 기본값 채운 meta dict를 반환하므로,
             # 실제 존재 여부는 books_rows(2번째 반환값)가 비어있는지로 판단해야 한다.
             raise ValueError(f"시리즈를 찾을 수 없습니다: {series_name}")
+
+        if db_type in ('general', 'adult'):
+            from services.series_metadata_patch import apply_fields
+            from utils.i18n import _t
+
+            changed = apply_fields(
+                db_type, series_name, library_id, fields, representative_book_id=representative_book_id,
+            )
+            return changed, True, _t('api.msg_book_metadata_saved', series=series_name)
 
         allowed_fields = McpAdminToolsService.METADATA_ALLOWED_FIELDS
         before = {k: current_meta.get(k, '') for k in allowed_fields}

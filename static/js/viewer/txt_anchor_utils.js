@@ -1,4 +1,4 @@
-import { getTxtPageScrollLeft, setTxtPageScrollLeft, isTxtRtlPageFlow } from './txt_page_utils.js?rev=20260922-reader-session-v45';
+import { getTxtPageScrollLeft, setTxtPageScrollLeft, isTxtRtlPageFlow } from './txt_page_utils.js';
 
 // Reflow anchors are deliberately separate from persisted/TTS phrase anchors.
 // DOM offsets survive column changes and inline annotation wrappers. Hit testing

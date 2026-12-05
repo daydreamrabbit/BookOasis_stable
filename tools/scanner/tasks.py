@@ -187,7 +187,7 @@ def _should_read_comicinfo(
     )
 
 
-def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_folder_mtimes, is_remote=False, library_id=None, db_files_cache=None, library_root=None, gdrive_file_ids=None, db_type=None, db_book_ids=None, cancel_checker=None, db_banner_missing=None, db_banner_images=None, use_folder_cover=False, db_cover_images=None, progress_callback=None, db_metadata_title_unchecked=None, db_embedded_metadata_outdated=None, db_comicinfo_rating_outdated=None, **_compat_kwargs):
+def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_folder_mtimes, is_remote=False, library_id=None, db_files_cache=None, library_root=None, gdrive_file_ids=None, db_type=None, db_book_ids=None, cancel_checker=None, db_banner_missing=None, db_banner_images=None, use_folder_cover=False, db_cover_images=None, progress_callback=None, db_metadata_title_unchecked=None, db_embedded_metadata_outdated=None, db_comicinfo_rating_outdated=None, verified_sparse_archives=None, **_compat_kwargs):
     """Independent I/O scan task per folder (DB independent, pure FS/I/O scaling)"""
     root = canonical_path(root)
     db_book_ids = db_book_ids or {}
@@ -338,6 +338,11 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
         )
     )
 
+    # Confirmed archives can genuinely have no author, publisher or summary.
+    # Preserve sidecar refreshes and only reuse the exact local file signature.
+    sparse_without_sidecar = (verified_sparse_archives or ()) if (
+        not is_remote and not folder_metadata_files and not (cached_mtimes and cached_mtimes[1])
+    ) else ()
     # 2. Early skip if files are unchanged (mtime & size match DB cache)
     skipped_files = set()
     imgdir_skip = False
@@ -372,7 +377,7 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
                         if file_ext == '.txt':
                             skipped_files.add(filename)
                             continue
-                        if full_path not in db_meta_full:
+                        if full_path not in db_meta_full and full_path not in sparse_without_sidecar:
                             continue
                         skipped_files.add(filename)
                 except Exception:
@@ -527,7 +532,8 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
 
         skip = False
         if (
-            not force
+            root.startswith(('gdrive:', 'gdrive://'))
+            and not force
             and not meta_changed
             and not meta_has_data
             and full_path in db_meta_full

@@ -23,7 +23,7 @@ from services.webhook_dispatcher import build_book_event_payload, dispatch_stand
 from services.metadata_factory import MetadataFactory
 from utils.drive_helper import is_remote_path
 from tools.scanner.memory_helper import check_memory_exceeded
-from tools.scanner.path_utils import canonical_path, join_canonical
+from tools.scanner.path_utils import canonical_path, join_canonical, legacy_windows_path
 from tools.scanner.db_writer import update_book_metadata, insert_new_book_v2, save_book_offsets, bulk_update_books, bulk_update_book_covers, clear_book_banners, bulk_insert_books, bulk_save_book_offsets
 from tools.scanner.tasks import process_folder_task, process_folder_covers, SUPPORTED_FORMATS, SUPPORTED_IMAGE_FORMATS, SUPPORTED_METADATA_TITLE_FORMATS, IMGDIR_VIRTUAL_FILENAME
 from embedded_metadata_version import (
@@ -151,10 +151,10 @@ def _commit_with_retry(conn, context_label, max_attempts=12):
             last_exc = e
             if not _is_db_locked_error(e):
                 raise
-            try:
-                conn.rollback()
-            except Exception:
-                pass
+            # SQLite keeps the original transaction open after a busy COMMIT.
+            # A MariaDB deadlock can abort the transaction: replay at the batch boundary.
+            if database.is_mariadb_mode():
+                raise
             wait_sec = min(3.0, 0.2 * (2 ** (attempt - 1)))
             print(f"[Scanner-DB] {context_label} commit locked (attempt {attempt}/{max_attempts}). Retrying in {wait_sec:.2f}s...")
             time.sleep(wait_sec)
@@ -228,11 +228,14 @@ def _dispatch_scan_completed_to_plugin_hooks(db_type, event_payload):
             provider_id = meta.get('id')
             if not provider_id:
                 continue
+            if provider_id == 'rabbit_plugins' and event_payload.get('_rabbit_durable_delivery'):
+                continue
             provider = MetadataFactory.get_provider_by_id(provider_id)
             hook = getattr(provider, 'on_scan_completed', None)
             if not callable(hook):
                 continue
             hook_payload = dict(event_payload)
+            hook_payload.pop('_rabbit_durable_delivery', None)
             if provider_id == 'rabbit_plugins':
                 hook_payload['_rabbit_progress_callback'] = _make_metadata_scan_progress_callback(
                     db_type, hook_payload)
@@ -305,17 +308,17 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
     import uuid
     history_run_id = uuid.uuid4().hex
     suppressed = False
-    progress_state = {'completed': 0, 'total': 0, 'matched': 0, 'updated': 0}
-    current_title = ''
 
     def report(event, **details):
-        nonlocal suppressed, current_title
+        nonlocal suppressed
         if not suppressed:
             try:
                 from services.metadata_collection_history import record_event
                 record_event(history_run_id, db_type, library_id, library_name, event, details)
             except Exception as history_error:
                 print(f'[Scanner-PluginHook] metadata history write failed: {history_error}')
+        if event in ('item_started', 'item_result'):
+            return  # Detailed titles belong only in the admin history page.
         if event == 'clear':
             suppressed = True
             try:
@@ -326,19 +329,6 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
             return
         if suppressed:
             return
-        if event == 'progress':
-            for key, source in (('completed', 'completed'), ('total', 'total'),
-                                ('matched', 'matched'), ('updated', 'updated')):
-                if source in details:
-                    try:
-                        progress_state[key] = max(0, int(details[source] or 0))
-                    except (TypeError, ValueError, OverflowError):
-                        pass
-        elif event == 'item_started':
-            current_title = str(details.get('title') or '').strip()[:240]
-        elif event in ('item_result', 'completed', 'failed'):
-            current_title = ''
-
         status = 'running'
         if event == 'completed':
             status = 'completed'
@@ -351,12 +341,12 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
         elif event == 'failed':
             status = 'failed'
             message = '자동 메타데이터 수집 실패'
-        elif event in ('progress', 'item_started', 'item_result'):
+        elif event == 'progress':
             message = (
                 '자동 메타데이터 검색 '
-                f"{progress_state['completed']}/{progress_state['total']}개 · "
-                f"매칭 {progress_state['matched']}개 · "
-                f"적용 {progress_state['updated']}개"
+                f"{int(details.get('completed') or 0)}/{int(details.get('total') or 0)}개 · "
+                f"매칭 {int(details.get('matched') or 0)}개 · "
+                f"적용 {int(details.get('updated') or 0)}개"
             )
         else:
             message = '자동 메타데이터 수집 준비 중'
@@ -373,8 +363,6 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
             'started_at': started_at,
             'updated_at': time.strftime('%Y-%m-%d %H:%M:%S'),
         }
-        if current_title:
-            activity['current_title'] = current_title
         if status != 'running':
             activity['finished_at'] = activity['updated_at']
         try:
@@ -385,10 +373,13 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
 
     return report
 
-def _existing_book_ids(cursor, library_id, paths, *, lock=False):
+def _existing_book_ids(cursor, library_id, paths, *, lock=False, include_legacy=False):
     """Read actual identities, bounded by the scan's category."""
     result = {}
     paths = list(dict.fromkeys(canonical_path(p) for p in paths))
+    # A concurrent move can leave a native Windows spelling in another library.
+    if include_legacy and os.name == 'nt':
+        paths += [native for path in paths if (native := legacy_windows_path(path)) and native != path]
     for start in range(0, len(paths), 900):
         chunk = paths[start:start + 900]
         placeholders = ','.join('?' for _ in chunk)
@@ -506,6 +497,12 @@ def _scan_library_internal(
         from tools.scanner.path_utils import descendant_like_pattern
         scope_clause = " AND (file_path = ? OR file_path LIKE ? ESCAPE '!')"
         scope_params = (library_id, canonical_path(path_scope), descendant_like_pattern(path_scope))
+        native = legacy_windows_path(path_scope)
+        if native and native != canonical_path(path_scope):
+            # Restrict the legacy match to the same literal directory boundary.
+            scope_clause = " AND (file_path = ? OR file_path LIKE ? ESCAPE '!' OR file_path = ? OR file_path LIKE ? ESCAPE '!')"
+            scope_params += (native, descendant_like_pattern(path_scope).replace('/', '\\'))
+
 
     cursor.execute(f"""
         SELECT id, file_path, has_offsets,
@@ -516,7 +513,10 @@ def _scan_library_internal(
     """, scope_params)
     all_rows = cursor.fetchall()
     db_books = {}
+    legacy_book_rows = []
+    stored_paths = None
     db_meta_full = set()
+    verified_sparse_archives = set()
     db_offsets_cached = set()
     db_files_cache = {}
     db_metadata_title_unchecked = set()
@@ -532,6 +532,14 @@ def _scan_library_internal(
     db_banner_missing = set()
     for row in all_rows:
         norm_path = canonical_path(row['file_path'])
+        if row['file_path'] != norm_path and row['file_path'] == legacy_windows_path(norm_path):
+            # Earlier scans may already have made a separate canonical row.
+            # Keep both identities and use the canonical row for subsequent scans.
+            if stored_paths is None:
+                stored_paths = {item['file_path'] for item in all_rows}
+            if norm_path in stored_paths:
+                continue
+            legacy_book_rows.append((norm_path, row['id'], library_id, row['file_path']))
         db_books[norm_path] = row['id']
         db_files_cache[norm_path] = (row['file_mtime'] or 0.0, row['file_size'] or 0)
         db_cover_images[norm_path] = row['cover_image']
@@ -559,9 +567,12 @@ def _scan_library_internal(
             db_comicinfo_rating_outdated.add(norm_path)
         if row['has_offsets'] == 1:
             db_offsets_cached.add(norm_path)
-        if (row['cover_image'] and not row['cover_image'].startswith('series_') and
-                row['author'] and row['publisher'] and row['summary']):
-            db_meta_full.add(norm_path)
+        if row['cover_image'] and not row['cover_image'].startswith('series_'):
+            if row['author'] and row['publisher'] and row['summary']:
+                db_meta_full.add(norm_path)
+            elif (not is_remote and norm_path.lower().endswith(('.cbz', '.zip'))
+                  and int(row['embedded_metadata_version'] or 0) >= CURRENT_EMBEDDED_METADATA_VERSION):
+                verified_sparse_archives.add(norm_path)
         if not row['banner_image']:
             db_banner_missing.add(norm_path)
 
@@ -691,6 +702,21 @@ def _scan_library_internal(
                 
             tasks.append((root, files, t_path, None))
 
+    # Keep the existing book ID and its reader data when an old Windows row is
+    # rediscovered on disk. Missing files and rows transferred to another library are left alone.
+    rediscovered = [row for row in legacy_book_rows if row[0] in found_file_paths]
+    if rediscovered:
+        try:
+            occupied = _existing_book_ids(cursor, None, (row[0] for row in rediscovered), lock=True)
+            updates = [row for row in rediscovered if row[0] not in occupied]
+            cursor.executemany('UPDATE books SET file_path=? WHERE id=? AND library_id=? AND file_path=?',
+                               updates)
+            if not _commit_with_retry(conn, 'rediscovered-windows-paths'):
+                raise RuntimeError('Scanner could not save rediscovered Windows paths')
+        except Exception:
+            conn.rollback()
+            raise
+
     # 순회가 부분 실패한 경우 삭제/이동 동기화를 건너뛰어 오탐 soft-delete를 방지한다.
     if traversal_errors:
         print(
@@ -762,8 +788,9 @@ def _scan_library_internal(
         # A category move may have transferred ownership during this scan.
         # The path-unique upsert must not pull that row back into this library.
         candidates = [d['full_path'] for d in ins_list]
-        foreign_paths = (_existing_book_ids(cur, None, candidates, lock=True).keys()
-                         - _existing_book_ids(cur, library_id, candidates, lock=True).keys())
+        existing_targets = _existing_book_ids(cur, library_id, candidates, lock=True)
+        foreign_paths = (_existing_book_ids(cur, None, candidates, lock=True, include_legacy=True).keys()
+                         - existing_targets.keys())
         ins_list = [d for d in ins_list if canonical_path(d['full_path']) not in foreign_paths]
         if upd_list:
             update_data = []
@@ -880,25 +907,35 @@ def _scan_library_internal(
                 (library_id, *chunk),
             )
 
-        embedded_checked_paths = [
-            canonical_path(item['full_path'])
-            for item in ins_list + upd_list
-            if item.get('embedded_metadata_checked')
-            and not item.get('folder_cover_only')
-            and not item.get('is_offset_only')
-        ]
-        for start in range(0, len(embedded_checked_paths), 900):
-            chunk = embedded_checked_paths[start:start + 900]
-            placeholders = ','.join(['?'] * len(chunk))
-            cur.execute(
-                f"UPDATE books SET embedded_metadata_version = ? "
-                f"WHERE library_id = ? AND file_path IN ({placeholders})",
-                (CURRENT_EMBEDDED_METADATA_VERSION, library_id, *chunk),
-            )
+        # A failed reread of an already indexed file must stay eligible after
+        # its new mtime/size are committed. Skipped and cover-only rows have
+        # no metadata result and keep their last confirmed version.
+        version_paths = {}
+        for item in ins_list + upd_list:
+            version = item.get('embedded_version')
+            if version is not None:
+                version_paths.setdefault(version, []).append(canonical_path(item['full_path']))
+        for version, paths in version_paths.items():
+            for start in range(0, len(paths), 900):
+                chunk = paths[start:start + 900]
+                placeholders = ','.join(['?'] * len(chunk))
+                cur.execute(
+                    f"UPDATE books SET embedded_metadata_version = ? "
+                    f"WHERE library_id = ? AND file_path IN ({placeholders})",
+                    (version, library_id, *chunk),
+                )
 
         all_paths = [canonical_path(d['full_path']) for d in ins_list + upd_list]
         if all_paths:
             path_to_id = _existing_book_ids(cur, library_id, all_paths)
+            from services.scan_delivery import current
+            run = current()
+            if run is not None:
+                new_ids = [path_to_id[path] for path in (canonical_path(d['full_path']) for d in ins_list)
+                           if path in path_to_id and path not in existing_targets]
+                run.add(cur, library_id, new_ids, new=True)
+                if path_scope:
+                    run.add(cur, library_id, set(path_to_id.values()).difference(new_ids))
             db_books.update(path_to_id)
             # Bulk metadata writers restore is_deleted but do not clear the
             # old trash timestamp. Complete restoration for every saved row.
@@ -1153,6 +1190,7 @@ def _scan_library_internal(
                 db_metadata_title_unchecked=db_metadata_title_unchecked,
                 db_embedded_metadata_outdated=db_embedded_metadata_outdated,
                 db_comicinfo_rating_outdated=db_comicinfo_rating_outdated,
+                verified_sparse_archives=verified_sparse_archives,
             )
             futures[future] = root
             future_task_indexes[future] = task_index
@@ -1177,7 +1215,13 @@ def _scan_library_internal(
                 if not flush_pending_data():
                     raise RuntimeError('Scanner flush failed while processing cancel request.')
                 cursor.execute("UPDATE libraries SET scan_status = 'ready' WHERE id = ?", (library_id,))
+                from services.scan_delivery import current
+                run = current()
+                if run is not None:
+                    run.finish(cursor, cancelled=not stop_requested)
                 _commit_with_retry(conn, 'cancel-status-update')
+                if run is not None:
+                    run.finished = True
                 conn.close()
                 cleanup_jsonl_file()
                 return
@@ -1196,6 +1240,8 @@ def _scan_library_internal(
                 dir_mtime = res.get('dir_mtime')
                 meta_mtime = res.get('meta_mtime')
                 merged_meta = res['merged_meta']
+                failed_embedded = {error['file_path'] for error in res.get('errors', ())
+                                   if error.get('error_type') == 'EmbeddedMetadataRead'}
                 processed_file_paths.add(canonical_path(root_folder))
                 if 'errors' in res and res['errors']:
                     library_errors.extend(res['errors'])
@@ -1233,6 +1279,12 @@ def _scan_library_internal(
                     # result when the scanner supplied one, with the folder
                     # metadata as a backwards-compatible fallback.
                     item_metadata = item.get('merged_meta') or merged_meta
+                    embedded_version = None
+                    if not item['skip'] and not is_offset_only and not folder_cover_only_update:
+                        if item.get('embedded_metadata_checked'):
+                            embedded_version = CURRENT_EMBEDDED_METADATA_VERSION
+                        elif full_path in failed_embedded:
+                            embedded_version = 0
 
                     if full_path in db_books:
                         if banner_only_update:
@@ -1243,6 +1295,7 @@ def _scan_library_internal(
                                 # 최종 참조 검사 후에만 안전하게 정리한다.
                                 banner_cache_cleanup_candidates.add(banner_image)
                         pending_updates.append({
+                            "embedded_version": embedded_version,
                             "action": "update", "library_id": library_id, "is_offset_only": is_offset_only, "folder_cover_only": folder_cover_only_update, "full_path": full_path,
                             "cover_image": cover_image, "banner_image": banner_image, "clear_banner": clear_banner, "merged_meta": {} if folder_cover_only_update else item_metadata, "offsets_data": offsets_data,
                             "filename": filename, "file_format": file_format, "title": title,
@@ -1250,6 +1303,7 @@ def _scan_library_internal(
                         })
                     else:
                         pending_inserts.append({
+                            "embedded_version": embedded_version,
                             "action": "insert", "library_id": library_id, "full_path": full_path,
                             "filename": filename, "file_format": file_format, "series_name": series_name,
                             "title": title,
@@ -1369,7 +1423,13 @@ def _scan_library_internal(
                     if not flush_pending_data():
                         raise RuntimeError('Scanner flush failed while processing cancel request.')
                     cursor.execute("UPDATE libraries SET scan_status = 'ready' WHERE id = ?", (library_id,))
+                    from services.scan_delivery import current
+                    run = current()
+                    if run is not None:
+                        run.finish(cursor, cancelled=not stop_requested)
                     _commit_with_retry(conn, 'cancel-status-update')
+                    if run is not None:
+                        run.finished = True
                     conn.close()
                     cleanup_jsonl_file()
                     return
@@ -1494,7 +1554,25 @@ def _scan_library_internal(
     # path_scope가 있는 부분 스캔(scan-path)은 전체 라이브러리의 scanner_progress/scan_status를
     # 건드리지 않는다. 동시에 전체 스캔이 진행 중일 때 부분 스캔이 먼저 끝나면서
     # 전체 스캔의 진행 상태(scanning)와 진행 목록을 지워버리는 것을 방지하기 위함이다.
+    from services.scan_delivery import current
+    run = current()
+
+    def finish_delivery():
+        if cancellation_requested():
+            if run is not None:
+                run.finish(cursor, cancelled=not stop_requested)
+            return False
+        if run is not None:
+            if not path_scope and not detected_new_books:
+                run.completed_library(cursor, library_id)
+            elif path_scope and not detected_new_books:
+                run.add(cursor, library_id, (db_books[path] for path in found_file_paths if path in db_books))
+            run.finish(cursor)
+        return True
+
     if path_scope:
+        completed = finish_delivery()
+        conn.commit()
         print(f"[Scanner-DB] scan-end-cleanup skipped (partial path_scope scan) db={db_type} library_id={library_id}")
     else:
         print(f"[Scanner-DB] scan-end-cleanup commit begin db={db_type} library_id={library_id}")
@@ -1506,13 +1584,18 @@ def _scan_library_internal(
             if not end_gate_token:
                 raise RuntimeError(f"scan-end-cleanup db write gate busy for db_type={db_type}")
             cursor.execute("DELETE FROM scanner_progress WHERE library_id = ?", (str(library_id),))
+            from utils.time_helper import scan_completion_times
+            end_str, end_iso = scan_completion_times()
             cursor.execute("""
                 UPDATE libraries
                 SET scan_status = 'ready',
-                    last_scanned_at = CURRENT_TIMESTAMP
+                    last_scanned_at = ?,
+                    last_scanned_at_iso = ?
                 WHERE id = ?
-            """, (library_id,))
-            _commit_with_retry(conn, 'scan-end-cleanup')
+            """, (end_str, end_iso, library_id))
+            completed = finish_delivery()
+            if not _commit_with_retry(conn, 'scan-end-cleanup'):
+                raise RuntimeError('Scanner completion commit failed')
         finally:
             if end_gate_token:
                 try:
@@ -1520,6 +1603,11 @@ def _scan_library_internal(
                 except Exception:
                     pass
         print(f"[Scanner-DB] scan-end-cleanup commit done db={db_type} library_id={library_id}")
+    if run is not None:
+        run.finished = True
+    if not completed:
+        conn.close()
+        return
     detected_new_book_ids = []
     if detected_new_books:
         try:
@@ -1613,8 +1701,15 @@ def _scan_library_internal(
     }
     if path_scope:
         completion_payload['scan_path'] = str(path_scope)
-    if detected_new_book_ids:
+    if detected_new_books:
+        # A failed ID lookup must not turn a known new-book event into a
+        # library-wide collection. Older count-only clients are still supported.
         completion_payload['book_ids'] = detected_new_book_ids
+    elif path_scope:
+        completion_payload['book_ids'] = sorted(
+            db_books[path] for path in found_file_paths if path in db_books)
+    if run is not None:
+        completion_payload['_rabbit_durable_delivery'] = True
     _queue_scan_completed_plugin_hook(db_type, completion_payload)
 
 

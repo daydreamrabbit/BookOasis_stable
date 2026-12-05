@@ -1,28 +1,30 @@
-from api.helpers.route_helpers import error_response
 # -*- coding: utf-8 -*-
 from flask import Blueprint, request, jsonify, session
 import math
+from markupsafe import escape
+from builtin_providers import RABBIT_PROVIDER_ID
 
 from services.metadata_service import MetadataService
-from services.plugin_service import PluginService
+from services.plugin_service import PluginService, SampleUpdateValidationError
 from api.auth import login_required, check_adult_permission, admin_required, webhook_token_required
+from api.helpers.plugin_requests import (
+    PluginRequestError, plugin_action_from, plugin_context, plugin_id_from, plugin_json, plugin_media_type, plugin_provider,
+)
+from api.reader_requests import ReaderInput, integer
 from utils.i18n import _t
+from utils.http_errors import failure_details, failure_response, protect_reference, provider_action_failure, request_rejection
+from utils.legacy_settings_http import legacy_settings_storage_error, protect_legacy_settings_response
+from utils.media_types import MEDIA_DB_TYPES
+from utils.provider_paths import validate_provider_id
 from utils.plugin_session_helper import PLUGIN_SESSION_TYPES, resolve_plugin_sessions as _resolve_plugin_sessions
 
 plugin_routes_bp = Blueprint('media_plugin_routes', __name__)
+plugin_routes_bp.after_request(protect_legacy_settings_response)
 
 
-def _get_current_user_id_for_annotation():
-    """annotation_routes.py의 _get_current_user_info()와 동일한 세션 조회 규약.
-    plugin_marker는 book_annotations.user_id로 소유권을 확인해야 하므로 필요하다."""
-    user_id = session.get('user_id')
-    role = session.get('role')
-    if not user_id:
-        user_dict = session.get('user')
-        if isinstance(user_dict, dict):
-            user_id = user_dict.get('id')
-            role = user_dict.get('role')
-    return user_id, role
+def _plugin_operation_failed(error):
+    return failure_response(error, 500, 'plugin_operation_failed', 'api.err_internal')
+
 
 @plugin_routes_bp.route('/api/media/metadata/plugins', methods=['GET'])
 @admin_required
@@ -31,10 +33,10 @@ def get_metadata_plugins_api():
     try:
         plugins = MetadataService.get_searchable_plugins()
         return jsonify({'success': True, 'plugins': plugins})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return legacy_settings_storage_error(error)
 
-def _build_plugin_load_status_payload():
+def _build_plugin_load_status_payload(*, include_builtin=True):
     from services.metadata_factory import MetadataFactory
     from repositories.plugin_repository import PluginRepository
 
@@ -44,8 +46,11 @@ def _build_plugin_load_status_payload():
     MetadataFactory._discover_provider_classes(force_refresh=True)
 
     statuses = PluginRepository.get_latest_load_status('general')
-    error_count = sum(1 for s in statuses if s.get('status') == 'error')
     recent_events = PluginRepository.get_recent_load_events('general', limit=50)
+    if not include_builtin:
+        statuses = [row for row in statuses if row.get('plugin_id') != RABBIT_PROVIDER_ID]
+        recent_events = [row for row in recent_events if row.get('plugin_id') != RABBIT_PROVIDER_ID]
+    error_count = sum(1 for s in statuses if s.get('status') == 'error')
 
     return {
         'success': True,
@@ -59,9 +64,9 @@ def _build_plugin_load_status_payload():
 def get_plugin_load_status_api():
     """관리자 대시보드용 플러그인 로드 성공/실패 현황 및 최근 이력 조회"""
     try:
-        return jsonify(_build_plugin_load_status_payload())
-    except Exception as e:
-        return error_response(e)
+        return jsonify(_build_plugin_load_status_payload(include_builtin=False))
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/webhook/plugins/status', methods=['GET'])
 @webhook_token_required
@@ -72,8 +77,8 @@ def get_plugin_load_status_webhook_api():
     """
     try:
         return jsonify(_build_plugin_load_status_payload())
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/plugins/add-plugin-check', methods=['GET'])
 def check_add_plugin_api():
@@ -92,8 +97,8 @@ def check_add_plugin_api():
         from utils.plugin_env import is_plugin_in_add_plugin_list
         enabled = is_plugin_in_add_plugin_list(plugin_id)
         return jsonify({'success': True, 'plugin_id': plugin_id, 'enabled': enabled})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/metadata/plugins/manage', methods=['GET'])
 @admin_required
@@ -103,37 +108,35 @@ def get_metadata_plugins_manage_api():
         from services.metadata_factory import MetadataFactory
         # 이 화면은 플러그인별 커스텀 설정 패널(settings_ui)만 렌더링하고 카테고리
         # 뷰 번들(view ui)은 안 쓰므로 view는 뺀다.
-        plugins = MetadataFactory.get_available_providers(include_view_ui=False)
+        plugins = MetadataFactory.get_available_providers(include_view_ui=False, include_builtin=False)
         return jsonify({'success': True, 'plugins': plugins})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return legacy_settings_storage_error(error)
 
 @plugin_routes_bp.route('/api/media/plugins/update-eligibility', methods=['POST'])
+@login_required
 def plugin_update_eligibility():
-    if 'user_id' not in session:
-        return jsonify({'success': False, 'error': 'Login required'}), 401
-
-    data = request.get_json(silent=True) or {}
-    current_version = str(data.get('current_version', '')).strip()
-    github_version = str(data.get('github_version', '')).strip()
-
-    if not current_version or not github_version:
-        return jsonify({
-            'success': False,
-            'error': 'current_version and github_version are required'
-        }), 400
-
     try:
-        can_update, reason = PluginService.can_update_to_github_version(current_version, github_version)
-        return jsonify({
-            'success': True,
-            'can_update': can_update,
-            'reason': reason
-        })
-    except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
-    except Exception as e:
-        return error_response(e)
+        data = plugin_json()
+        plugin_id = data.get('plugin_id')
+        has_plugin_id = plugin_id is not None and (not isinstance(plugin_id, str) or plugin_id.strip())
+        if has_plugin_id and plugin_id_from(plugin_id).casefold() == RABBIT_PROVIDER_ID:
+            return jsonify(success=True, can_update=False, reason=_t('api.plugin_request.builtin_update'), builtin=True)
+
+        version_keys = ('current_version', 'github_version')
+        values = [data.get(key) for key in version_keys]
+        if not all(isinstance(value, str) and value.strip() for value in values):
+            return request_rejection(400, 'plugin_versions_required', 'api.plugin_request.versions_required')
+        can_update, _ = PluginService.can_update_to_github_version(*(value.strip() for value in values))
+        reason = None if can_update else _t('api.plugin_request.version_not_newer')
+        return jsonify(success=True, can_update=can_update, reason=reason)
+    except PluginRequestError as error:
+        return error.response()
+    except SampleUpdateValidationError:
+        return request_rejection(400, 'plugin_version_invalid', 'api.plugin_request.invalid_version')
+    except Exception as error:
+        return _plugin_operation_failed(error)
+
 
 @plugin_routes_bp.route('/api/media/books/search-metadata', methods=['GET'])
 @admin_required
@@ -143,44 +146,45 @@ def search_book_metadata_api():
     query = request.args.get('query', '').strip()
     source = request.args.get('source', '').strip() or None
     
+    if db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'metadata_invalid_type', 'api.err_invalid_media_type')
     if not query:
-        return jsonify({'success': False, 'error': _t('api.err_query_missing')}), 400
+        return request_rejection(400, 'metadata_query_required', 'api.err_query_missing')
         
     try:
-        results = MetadataService.search_metadata(db_type, query, source)
-        return jsonify({'success': True, 'results': results})
-    except Exception as e:
-        return error_response(e)
+        return jsonify(MetadataService.search_metadata_with_status(db_type, query, source))
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/books/<int:book_id>/apply-metadata', methods=['POST'])
 @admin_required
 def apply_book_metadata_api(book_id):
     """사용자가 선택한 메타데이터 정보를 도서 정보에 최종 반영"""
-    db_type = request.json.get('type', 'general') if request.is_json else request.form.get('type', 'general')
-    source = request.json.get('source') if request.is_json else request.form.get('source')
-    source = source.strip() if source else None
-    
-    item_data = None
+    payload = request.get_json(silent=True) if request.is_json else request.form.to_dict()
+    if not isinstance(payload, dict):
+        return request_rejection(400, 'metadata_invalid_request', 'api.favorite_json_object_required')
+    db_type = payload.get('type', 'general')
+    if db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'metadata_invalid_type', 'api.err_invalid_media_type')
+    source = payload.get('source')
+    if source is not None and not isinstance(source, str):
+        return request_rejection(400, 'metadata_invalid_source', 'api.err_plugin_id_missing')
+    source = (source or '').strip() or None
     if request.is_json:
-        item_data = request.json.get('item_data') or request.json.get('aladin_item')
+        item_data = payload.get('item_data') or payload.get('aladin_item')
     else:
-        item_data = request.form.to_dict()
-        if 'type' in item_data:
-            item_data.pop('type')
-        if 'source' in item_data:
-            item_data.pop('source')
+        item_data = {key: value for key, value in payload.items() if key not in ('type', 'source')}
+    if not isinstance(item_data, dict) or not item_data:
+        return request_rejection(400, 'metadata_item_required', 'api.err_metadata_missing')
 
-    if not item_data:
-        return jsonify({'success': False, 'error': _t('api.err_metadata_missing')}), 400
-        
     try:
         success, message = MetadataService.apply_metadata(db_type, book_id, item_data, source)
         if success:
             return jsonify({'success': True, 'message': message})
         else:
             return jsonify({'success': False, 'error': message}), 400
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/metadata/plugins/toggle', methods=['POST'])
 @admin_required
@@ -199,16 +203,19 @@ def toggle_metadata_plugin_api():
             return jsonify({'success': False, 'error': error}), 400
         status_txt = _t('api.status_enabled') if enabled_val == '1' else _t('api.status_disabled')
         return jsonify({'success': True, 'message': _t('api.msg_plugin_status_updated', plugin_id=plugin_id, status_txt=status_txt)})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return legacy_settings_storage_error(error)
 
 @plugin_routes_bp.route('/api/media/metadata/plugins/save-config', methods=['POST'])
 @admin_required
 def save_metadata_plugin_config_api():
     """특정 플러그인의 JSON 설정 데이터를 DB에 저장합니다."""
-    db_type = request.json.get('type', 'general') if request.is_json else request.form.get('type', 'general')
-    plugin_id = request.json.get('plugin_id') if request.is_json else request.form.get('plugin_id')
-    config_data = request.json.get('config') if request.is_json else request.form.get('config')
+    fields = request.get_json(silent=True) if request.is_json else request.form
+    if not isinstance(fields, dict):
+        return jsonify(success=False, error='설정 요청은 JSON 객체여야 합니다.'), 400
+    db_type = fields.get('type', 'general')
+    plugin_id = fields.get('plugin_id')
+    config_data = fields.get('config')
     
     if not plugin_id:
         return jsonify({'success': False, 'error': _t('api.err_plugin_id_missing')}), 400
@@ -221,26 +228,23 @@ def save_metadata_plugin_config_api():
         if not success:
             return jsonify({'success': False, 'error': error}), 400
         return jsonify({'success': True, 'message': _t('api.msg_plugin_config_saved', plugin_id=plugin_id)})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return legacy_settings_storage_error(error)
 
 @plugin_routes_bp.route('/api/media/metadata/plugins/sample-update', methods=['POST'])
 @admin_required
 def sample_update_metadata_plugin_api():
-    data = request.get_json(silent=True) or {}
-    plugin_id = str(data.get('plugin_id', '')).strip()
-    if not plugin_id:
-        return jsonify({'success': False, 'error': _t('api.err_plugin_id_missing')}), 400
-
     try:
+        plugin_id = plugin_id_from(plugin_json().get('plugin_id'))
         success, payload = PluginService.sample_update_plugin(plugin_id)
-        if not success:
-            return jsonify({'success': False, **payload}), 400
-        return jsonify({'success': True, **payload})
-    except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
-    except Exception as e:
-        return error_response(e)
+        return _sample_operation_response(success, payload)
+    except PluginRequestError as error:
+        return _sample_rejection(error.code, error.key)
+    except SampleUpdateValidationError:
+        return _sample_rejection('sample_update_invalid', 'api.plugin_request.update_invalid')
+    except Exception as error:
+        return failure_response(error, 500, 'sample_update_failed', 'api.err_sample_update_failed')
+
 
 @plugin_routes_bp.route('/api/media/metadata/plugins/samples', methods=['GET'])
 @admin_required
@@ -249,25 +253,38 @@ def list_sample_plugins_api():
     try:
         samples = PluginService.list_sample_plugins()
         return jsonify({'success': True, 'samples': samples})
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/metadata/plugins/install-from-sample', methods=['POST'])
 @admin_required
 def install_sample_plugin_api():
-    """샘플 카탈로그의 플러그인 하나를 실제 plugins/metadata/ 로 복사 설치"""
-    data = request.get_json(silent=True) or {}
-    plugin_id = str(data.get('plugin_id', '')).strip()
-    if not plugin_id:
-        return jsonify({'success': False, 'error': _t('api.err_plugin_id_missing')}), 400
-
+    """Install one locally packaged sample."""
     try:
+        plugin_id = plugin_id_from(plugin_json().get('plugin_id'))
         success, payload = PluginService.install_from_sample(plugin_id)
-        if not success:
-            return jsonify({'success': False, **payload}), 400
-        return jsonify({'success': True, **payload})
-    except Exception as e:
-        return error_response(e)
+        return _sample_operation_response(success, payload)
+    except PluginRequestError as error:
+        return _sample_rejection(error.code, error.key)
+    except SampleUpdateValidationError:
+        return _sample_rejection('sample_install_invalid', 'api.plugin_request.install_invalid')
+    except Exception as error:
+        return failure_response(error, 500, 'sample_install_failed', 'api.plugin_request.install_failed')
+
+
+def _sample_rejection(code, message_key):
+    return jsonify(success=False, error=_t(message_key), error_code=code), 400
+
+
+def _sample_operation_response(success, payload):
+    if not success:
+        return jsonify(success=False, **payload), 400
+    response = jsonify(success=True, **payload)
+    reload = payload.get('reload') or {}
+    if reload.get('error_id'):
+        return protect_reference(response, reload['error_id'])
+    return response
+
 
 @plugin_routes_bp.route('/api/media/dashboard/widgets', methods=['GET'])
 def get_dashboard_widgets_api():
@@ -303,31 +320,36 @@ def get_dashboard_widgets_api():
             })
 
         return jsonify({'success': True, 'widgets': active_widgets}), 200
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/dashboard/widgets/<plugin_id>/data', methods=['GET'])
+@login_required
 def get_dashboard_widget_data_api(plugin_id):
-    """대시보드 위젯 데이터 조회 (플러그인 동적 로딩)."""
-    db_type = request.args.get('type', 'general')
-    limit = int(request.args.get('limit', 10))
-
+    """Return dashboard data for the explicitly selected provider."""
     try:
-        from services.metadata_factory import MetadataFactory
-        provider = MetadataFactory.get_provider_by_id(plugin_id)
-
-        if getattr(provider, 'admin_only', False) and session.get('role') != 'admin':
-            return jsonify({'success': False, 'error': _t('api.admin_required')}), 403
-
+        db_type = plugin_media_type(request.args.get('type', 'general'))
+        limit = integer(request.args.get('limit', 10), key='api.plugin_request.invalid_limit')
+        plugin_id = plugin_id_from(plugin_id)
+        provider = plugin_provider(plugin_id)
         result = provider.get_dashboard_data(db_type, limit=limit)
-        MetadataFactory.add_dashboard_ui_bundle(plugin_id, result)
+        if not isinstance(result, dict):
+            raise TypeError('Widget providers must return an object')
+        from services.metadata_factory import MetadataFactory
 
-        status_code = 200 if result.get('success') else 400
-        return jsonify(result), status_code
-    except ValueError as ve:
-        return jsonify({'success': False, 'error': str(ve)}), 400
-    except Exception as e:
-        return error_response(e)
+        MetadataFactory.add_dashboard_ui_bundle(plugin_id, result)
+        response = jsonify(result)
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+        return response, 200 if result.get('success') else 400
+    except ReaderInput as error:
+        return request_rejection(error.status, 'plugin_widget_limit_invalid', error.key)
+    except PluginRequestError as error:
+        return error.response()
+    except Exception as error:
+        return _plugin_operation_failed(error)
+
 
 @plugin_routes_bp.route('/api/media/home-layout', methods=['GET'])
 def get_home_layout_api():
@@ -344,8 +366,8 @@ def get_home_layout_api():
 
         layout = HomeDashboardService.get_layout(user_id, db_type, role=session.get('role'))
         return jsonify({'success': True, **layout}), 200
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/detail-sidebar-widgets', methods=['GET'])
 @login_required
@@ -409,41 +431,17 @@ def get_detail_sidebar_widgets_api():
             })
 
         return jsonify({'success': True, 'widgets': widgets_with_data}), 200
-    except Exception as e:
-        return error_response(e)
-
-def _find_active_rating_provider(db_type):
-    """rating_widget을 선언하고 이 세션(db_type)에 노출 가능한 provider 중 order가 가장
-    작은 것 하나를 찾는다. detail_view/detail_sidebar_widget과 달리 상세 페이지 헤더의
-    별 다섯 개 자리는 하나뿐이라 여러 provider가 동시에 활성화될 수 없는 단일 슬롯이다."""
-    from services.metadata_factory import MetadataFactory
-
-    providers = MetadataFactory.get_available_providers(include_view_ui=False, include_settings_ui=False)
-    candidates = []
-    for p in providers:
-        if not p.get('enabled'):
-            continue
-        if p.get('admin_only') and session.get('role') != 'admin':
-            continue
-        widget = p.get('rating_widget')
-        if not isinstance(widget, dict):
-            continue
-        if db_type not in _resolve_plugin_sessions(widget):
-            continue
-        candidates.append((int(widget.get('order') or 50), p.get('id')))
-
-    if not candidates:
-        return None
-    candidates.sort(key=lambda x: x[0])
-    return MetadataFactory.get_provider_by_id(candidates[0][1])
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/rating-widget', methods=['GET'])
 @login_required
 def get_rating_widget_api():
-    """도서 상세 페이지 헤더의 정적 점수 별을 대체할 커뮤니티 별점 위젯 데이터를 조회합니다.
-    성인/오디오북/영상 강좌 세션은 rating_widget 계약 자체가 sessions='general'로 제한돼
-    있으므로 활성 provider가 없다고 나오고, 프론트는 기존 정적 별로 그대로 폴백한다."""
+    """조회한 보관함에서 현재 이용할 수 있는 커뮤니티 별점을 반환한다."""
     db_type = request.args.get('type', 'general').strip()
+    if db_type not in MEDIA_DB_TYPES:
+        return jsonify(success=False, error=_t('api.err_invalid_media_type'),
+                       error_code='invalid_media_type'), 400
     if not check_adult_permission(db_type):
         return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
 
@@ -456,35 +454,49 @@ def get_rating_widget_api():
     }
 
     try:
-        provider = _find_active_rating_provider(db_type)
+        from services.metadata_factory import MetadataFactory
+        provider = MetadataFactory.get_active_rating_provider(db_type, role=session.get('role'))
         if not provider:
-            return jsonify({'success': False, 'error': 'no active rating widget'}), 404
+            return jsonify(success=False, error=_t('api.err_rating_provider_unavailable'),
+                           error_code='rating_provider_unavailable'), 404
 
         result = provider.get_rating_widget_data(db_type, context)
         status_code = 200 if result.get('success') else 400
         return jsonify(result), status_code
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return failure_response(error, 500, 'rating_read_failed', 'api.err_rating_read')
 
 @plugin_routes_bp.route('/api/media/rating-widget/submit', methods=['POST'])
 @login_required
 def submit_rating_widget_api():
     """커뮤니티 별점 제출. rating_widget을 선언한 provider의 submit_rating()을 호출한다 -
     시리즈당 1회/하루 상한 등 실제 어뷰징 방지 로직은 provider(relay 호출부)가 책임진다."""
-    payload = request.get_json(silent=True) or {}
-    db_type = (payload.get('type') or 'general').strip()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(success=False, error=_t('api.err_rating_body'),
+                       error_code='invalid_rating_body'), 400
+    db_type = payload.get('type')
+    if db_type is None or db_type == '':
+        db_type = 'general'
+    if isinstance(db_type, str):
+        db_type = db_type.strip()
+    if db_type not in MEDIA_DB_TYPES:
+        return jsonify(success=False, error=_t('api.err_invalid_media_type'),
+                       error_code='invalid_media_type'), 400
     if not check_adult_permission(db_type):
         return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
 
+    raw_rating = payload.get('rating')
+    if isinstance(raw_rating, bool):
+        raw_rating = None
     try:
-        rating = float(payload.get('rating'))
-    except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'invalid rating'}), 400
-    if not math.isfinite(rating) or rating < 0 or rating > 5:
-        return jsonify({'success': False, 'error': 'rating must be between 0 and 5'}), 400
+        rating = float(raw_rating)
+    except (TypeError, ValueError, OverflowError):
+        rating = math.nan
+    if not (rating == 0 or 0.5 <= rating <= 5):
+        return jsonify(success=False, error=_t('api.err_invalid_rating_value'),
+                       error_code='invalid_rating_value'), 400
     rating = round(rating * 2) / 2
-    if 0 < float(payload.get('rating')) < 0.5:
-        return jsonify({'success': False, 'error': '별점은 0.5점 이상, 취소는 0점으로 요청해 주세요.'}), 400
 
     context = {
         'series_name': payload.get('series_name', ''),
@@ -495,9 +507,11 @@ def submit_rating_widget_api():
     }
 
     try:
-        provider = _find_active_rating_provider(db_type)
+        from services.metadata_factory import MetadataFactory
+        provider = MetadataFactory.get_active_rating_provider(db_type, role=session.get('role'))
         if not provider:
-            return jsonify({'success': False, 'error': 'no active rating widget'}), 404
+            return jsonify(success=False, error=_t('api.err_rating_provider_unavailable'),
+                           error_code='rating_provider_unavailable'), 404
 
         if rating == 0:
             cancel = getattr(provider, 'cancel_rating', None)
@@ -519,8 +533,8 @@ def submit_rating_widget_api():
                 logging.getLogger(__name__).warning('별점 저장 후 목록 캐시 갱신 실패', exc_info=True)
         status_code = 200 if result.get('success') else 400
         return jsonify(result), status_code
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return failure_response(error, 500, 'rating_write_failed', 'api.err_rating_write')
 
 @plugin_routes_bp.route('/api/media/smart-recommend-widgets', methods=['GET'])
 @login_required
@@ -529,8 +543,10 @@ def get_smart_recommend_widgets_api():
     장르/태그/작가 섹션과 나란히 붙일 플러그인 섹션 데이터를 한 번에 반환합니다.
     get_detail_sidebar_widgets_api()와 완전히 동일한 집계 방식 - 화면만 다르다."""
     db_type = request.args.get('type', 'general').strip()
+    if db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'recommendation_invalid_type', 'api.err_invalid_media_type')
     if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
+        return request_rejection(403, 'adult_access_required', 'api.err_no_adult_access')
 
     context = {
         'series_name': request.args.get('series_name', ''),
@@ -566,7 +582,7 @@ def get_smart_recommend_widgets_api():
                 provider = MetadataFactory.get_provider_by_id(widget['id'])
                 result = provider.get_smart_recommend_data(db_type, context)
             except Exception as plugin_err:
-                print(f"[smart-recommend-widgets] Skipping widget '{widget['id']}' due to error: {plugin_err}")
+                print(f"[smart-recommend-widgets] Skipped provider widget: {type(plugin_err).__name__}")
                 continue
             if not result.get('success') or not result.get('items'):
                 continue
@@ -577,8 +593,8 @@ def get_smart_recommend_widgets_api():
             })
 
         return jsonify({'success': True, 'widgets': widgets_with_data}), 200
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/category-plugins', methods=['GET'])
 def get_category_plugins_api():
@@ -652,10 +668,11 @@ def get_category_plugins_api():
 
         active_category_plugins.sort(key=lambda x: x['order'])
         return jsonify({'success': True, 'category_plugins': active_category_plugins}), 200
-    except Exception as e:
-        return error_response(e)
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/plugins/<plugin_id>/ui', methods=['GET'])
+@login_required
 def get_plugin_ui_bundle_api(plugin_id):
     """특정 플러그인의 풀페이지 UI 번들(index.html, style.css, script.js)을 반환합니다."""
     try:
@@ -664,8 +681,10 @@ def get_plugin_ui_bundle_api(plugin_id):
         if not bundle:
             return jsonify({'success': False, 'error': 'UI bundle not found'}), 404
         return jsonify({'success': True, 'plugin_id': plugin_id, 'bundle': bundle}), 200
-    except Exception as e:
-        return error_response(e)
+    except ValueError:
+        return jsonify({'success': False, 'error': 'Plugin not found'}), 404
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/plugins/<plugin_id>/detail-ui', methods=['GET'])
 @login_required
@@ -685,23 +704,27 @@ def get_plugin_detail_ui_bundle_api(plugin_id):
         initial_mode = provider.detail_view.get('initial_data_mode')
         if initial_mode:
             bundle['initial_data_mode'] = str(initial_mode)
-        return jsonify({'success': True, 'plugin_id': plugin_id, 'bundle': bundle}), 200
-    except Exception as e:
-        return error_response(e)
+        response = jsonify({'success': True, 'plugin_id': plugin_id, 'bundle': bundle})
+        if plugin_id.casefold() == RABBIT_PROVIDER_ID:
+            response.cache_control.private = True
+            response.cache_control.no_cache = True
+            response.vary.add('Cookie')
+            response.add_etag(weak=True)
+            response.make_conditional(request)
+        return response
+    except ValueError:
+        return jsonify({'success': False, 'error': 'Plugin not found'}), 404
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/context-menu/book/plugins', methods=['POST'])
 @login_required
 def get_book_context_menu_plugin_items_api():
     """활성화된 플러그인의 도서 컨텍스트 메뉴 항목을 동적으로 조회합니다."""
-    payload = request.get_json(silent=True) or {}
-    db_type = payload.get('type', 'general')
-
-    if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-
-    context = payload.get('context') or {}
-
     try:
+        payload = plugin_json(allow_empty=True)
+        db_type = plugin_media_type(payload.get('type', 'general'))
+        context = plugin_context(payload, db_type)
         from services.metadata_factory import MetadataFactory
 
         providers = MetadataFactory.get_available_providers(include_view_ui=False, include_settings_ui=False)
@@ -718,7 +741,7 @@ def get_book_context_menu_plugin_items_api():
                 continue
 
             try:
-                provider = MetadataFactory.get_provider_by_id(provider_id)
+                provider = plugin_provider(provider_id)
                 items = provider.get_context_menu_items(db_type, context) or []
             except Exception:
                 items = []
@@ -744,48 +767,35 @@ def get_book_context_menu_plugin_items_api():
                 })
 
         return jsonify({'success': True, 'items': merged_items}), 200
-    except Exception as e:
-        return error_response(e)
+    except PluginRequestError as error:
+        return error.response()
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/context-menu/book/plugins/action', methods=['POST'])
 @login_required
 def run_book_context_menu_plugin_action_api():
-    """도서 컨텍스트 메뉴에서 선택된 플러그인 액션을 실행합니다."""
-    payload = request.get_json(silent=True) or {}
-    db_type = payload.get('type', 'general')
-
-    if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-
-    plugin_id = (payload.get('plugin_id') or '').strip()
-    action_id = (payload.get('action_id') or '').strip()
-    context = payload.get('context') or {}
-
-    if not plugin_id:
-        return jsonify({'success': False, 'error': 'plugin_id가 누락되었습니다.'}), 400
-    if not action_id:
-        return jsonify({'success': False, 'error': 'action_id가 누락되었습니다.'}), 400
-
+    """Run a book action using the requested provider and current reader scope."""
     try:
-        from services.metadata_factory import MetadataFactory
+        payload = plugin_json()
+        db_type = plugin_media_type(payload.get('type', 'general'))
+        plugin_id, action_id = plugin_action_from(payload)
+        context = plugin_context(payload, db_type)
+        result = plugin_provider(plugin_id).run_context_menu_action(db_type, action_id, context)
+        return _plugin_action_response(result)
+    except PluginRequestError as error:
+        return error.response()
+    except Exception as error:
+        return failure_response(error, 500, 'plugin_action_failed', 'detail.request_failed')
 
-        provider = MetadataFactory.get_provider_by_id(plugin_id)
-        result = provider.run_context_menu_action(db_type, action_id, context)
-        if not isinstance(result, dict):
-            result = {'success': False, 'error': '플러그인 액션 반환값 형식이 올바르지 않습니다.'}
 
-        if not result.get('success') and not result.get('error'):
-            result['error'] = result.get('message') or '플러그인 작업을 완료하지 못했습니다.'
-        status_code = (
-            200 if result.get('success')
-            else 503 if result.get('retryable') is True
-            else 400
-        )
-        return jsonify(result), status_code
-    except ValueError as ve:
-        return jsonify({'success': False, 'error': str(ve)}), 400
-    except Exception as e:
-        return error_response(e)
+def _plugin_action_response(result):
+    if not isinstance(result, dict):
+        raise TypeError('Plugin actions must return an object')
+    if result.get('success'):
+        return jsonify(result), 200
+    return provider_action_failure(result, 400)
+
 
 def _resolve_cover_url(cover_image):
     """book_context_menu용과 동일하게, DB의 cover_image 원본값을 실제 접근 가능한 경로로
@@ -832,15 +842,10 @@ def _enrich_annotation_context(db_type, context):
 @login_required
 def get_annotation_context_menu_plugin_items_api():
     """활성화된 플러그인의 EPUB/TXT 하이라이트(주석) 컨텍스트 메뉴 항목을 동적으로 조회합니다."""
-    payload = request.get_json(silent=True) or {}
-    db_type = payload.get('type', 'general')
-
-    if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-
-    context = _enrich_annotation_context(db_type, payload.get('context') or {})
-
     try:
+        payload = plugin_json(allow_empty=True)
+        db_type = plugin_media_type(payload.get('type', 'general'))
+        context = _enrich_annotation_context(db_type, plugin_context(payload, db_type, annotation=True))
         from services.metadata_factory import MetadataFactory
 
         providers = MetadataFactory.get_available_providers(include_view_ui=False, include_settings_ui=False)
@@ -857,7 +862,7 @@ def get_annotation_context_menu_plugin_items_api():
                 continue
 
             try:
-                provider = MetadataFactory.get_provider_by_id(provider_id)
+                provider = plugin_provider(provider_id)
                 items = provider.get_annotation_context_menu_items(db_type, context) or []
             except Exception:
                 items = []
@@ -883,59 +888,47 @@ def get_annotation_context_menu_plugin_items_api():
                 })
 
         return jsonify({'success': True, 'items': merged_items}), 200
-    except Exception as e:
-        return error_response(e)
+    except PluginRequestError as error:
+        return error.response()
+    except Exception as error:
+        return _plugin_operation_failed(error)
 
 @plugin_routes_bp.route('/api/media/context-menu/annotation/plugins/action', methods=['POST'])
 @login_required
 def run_annotation_context_menu_plugin_action_api():
-    """하이라이트 컨텍스트 메뉴에서 선택된 플러그인 액션을 실행합니다."""
-    payload = request.get_json(silent=True) or {}
-    db_type = payload.get('type', 'general')
+    """Run a provider action for the reader's saved annotation or selection."""
+    try:
+        payload = plugin_json()
+        db_type = plugin_media_type(payload.get('type', 'general'))
+        plugin_id, action_id = plugin_action_from(payload)
+        context = _enrich_annotation_context(db_type, plugin_context(payload, db_type, annotation=True))
+        result = plugin_provider(plugin_id).run_annotation_context_menu_action(db_type, action_id, context)
+        if isinstance(result, dict) and result.get('success') and 'marker' in result and context.get('annotation_id'):
+            warning = _save_plugin_marker(db_type, context['annotation_id'], result['marker'])
+            if warning:
+                response = jsonify({**result, 'marker_save': warning})
+                return protect_reference(response, warning['error_id'])
+        return _plugin_action_response(result)
+    except PluginRequestError as error:
+        return error.response()
+    except Exception as error:
+        return failure_response(error, 500, 'plugin_action_failed', 'detail.request_failed')
 
-    if not check_adult_permission(db_type):
-        return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
 
-    plugin_id = (payload.get('plugin_id') or '').strip()
-    action_id = (payload.get('action_id') or '').strip()
-    context = _enrich_annotation_context(db_type, payload.get('context') or {})
-
-    if not plugin_id:
-        return jsonify({'success': False, 'error': 'plugin_id가 누락되었습니다.'}), 400
-    if not action_id:
-        return jsonify({'success': False, 'error': 'action_id가 누락되었습니다.'}), 400
+def _save_plugin_marker(kind, annotation_id, marker):
+    from repositories.annotation_repository import AnnotationRepository
 
     try:
-        from services.metadata_factory import MetadataFactory
+        user_id = session['user_id']
+        changed = AnnotationRepository.update_plugin_marker(kind, annotation_id, user_id, marker)
+        if not changed:
+            saved = AnnotationRepository.get_annotation_by_id(kind, annotation_id, user_id)
+            if not saved or saved.get('plugin_marker') != (marker or None):
+                raise LookupError('The annotation marker could not be confirmed')
+    except Exception as error:
+        return failure_details(error, 'plugin_marker_save_failed', 'api.plugin_request.marker_save_failed')
+    return None
 
-        provider = MetadataFactory.get_provider_by_id(plugin_id)
-        result = provider.run_annotation_context_menu_action(db_type, action_id, context)
-        if not isinstance(result, dict):
-            result = {'success': False, 'error': '플러그인 액션 반환값 형식이 올바르지 않습니다.'}
-
-        # 플러그인이 응답에 'marker' 키를 포함시키면(빈 문자열/None도 포함 - 마커 해제 용도),
-        # 하이라이트 옆에 표시할 작은 시각적 신호를 코어가 대신 영속화해준다. 플러그인은
-        # get_annotation_context_menu_items()에서 메뉴 라벨을("메모 작성" ↔ "메모 보기/수정")
-        # 스스로 판단하기 위해 이미 자기 저장소를 조회하고 있으므로, 이 필드는 순전히
-        # "본문 위에 뭘 그릴지"만을 위한 UI 힌트다 - 코어는 값의 의미를 해석하지 않는다.
-        if 'marker' in result and result.get('success') and context.get('annotation_id'):
-            try:
-                from repositories.annotation_repository import AnnotationRepository
-
-                user_id, _role = _get_current_user_id_for_annotation()
-                if user_id:
-                    AnnotationRepository.update_plugin_marker(
-                        db_type, context['annotation_id'], user_id, result.get('marker')
-                    )
-            except Exception as marker_err:
-                print(f"[Plugin-ContextMenu] plugin_marker persist failed: {marker_err}")
-
-        status_code = 200 if result.get('success') else 400
-        return jsonify(result), status_code
-    except ValueError as ve:
-        return jsonify({'success': False, 'error': str(ve)}), 400
-    except Exception as e:
-        return error_response(e)
 
 @plugin_routes_bp.route('/callback', methods=['GET'])
 @admin_required
@@ -950,24 +943,35 @@ def generic_oauth_callback_api():
     error = request.args.get('error')
     db_type = request.args.get('type', 'general')
 
-    plugin_id = state.split(':', 1)[0] if state else ''
-    if not plugin_id:
-        return "잘못된 콜백 요청입니다 (state 누락).", 400
+    plugin_id, _, nonce = state.partition(':')
+    if not nonce or db_type not in PLUGIN_SESSION_TYPES:
+        return '잘못된 콜백 요청입니다.', 400
+    try:
+        validate_provider_id(plugin_id)
+    except ValueError:
+        return '잘못된 콜백 요청입니다.', 400
 
     try:
         from services.metadata_factory import MetadataFactory
         provider = MetadataFactory.get_provider_by_id(plugin_id)
     except ValueError:
         return f"플러그인 '{plugin_id}'을(를) 찾을 수 없습니다.", 404
+    except Exception:
+        return '플러그인을 불러올 수 없습니다.', 500
 
+    # A missing external provider can fall back to the default metadata provider.
+    if getattr(provider, 'id', None) != plugin_id:
+        return f"플러그인 '{plugin_id}'을(를) 찾을 수 없습니다.", 404
     handler = getattr(provider, 'handle_oauth_callback', None)
     if not callable(handler):
         return f"'{plugin_id}' 플러그인은 OAuth 콜백을 지원하지 않습니다.", 400
 
     try:
         result = handler(db_type, code, state, error) or {}
-    except Exception as e:
-        result = {'success': False, 'message': f'콜백 처리 중 오류: {e}'}
+    except Exception:
+        result = {'success': False, 'message': '콜백을 처리하지 못했습니다.'}
+    if not isinstance(result, dict):
+        result = {'success': False}
 
     ok = bool(result.get('success'))
     message = result.get('message') or ('연결이 완료되었습니다.' if ok else '연결에 실패했습니다.')
@@ -975,7 +979,7 @@ def generic_oauth_callback_api():
     return f"""<!doctype html><html><head><meta charset="utf-8"><title>연결 결과</title></head>
 <body style="font-family:sans-serif;background:#111;color:#eee;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
   <div style="text-align:center;padding:0 1.5rem;">
-    <h2 style="color:{color};">{message}</h2>
+    <h2 style="color:{color};">{escape(str(message))}</h2>
     <p>이 창(탭)을 닫고 앱으로 돌아가셔도 됩니다.</p>
   </div>
 </body></html>"""

@@ -1,6 +1,7 @@
 import re
 
 AUTHOR_PREFIX = '작가:'
+AUTHOR_PREFIX_ALIASES = ('author:',)
 COVER_ARTIST_PREFIX = '그림작가:'
 COVER_ARTIST_PREFIX_ALIASES = ('cover_artist:',)
 
@@ -10,8 +11,9 @@ def parse_series_search_query(search_query):
     for prefix in (COVER_ARTIST_PREFIX, *COVER_ARTIST_PREFIX_ALIASES):
         if query.lower().startswith(prefix.lower()):
             return 'cover_artist', query[len(prefix):].strip()
-    if query.startswith(AUTHOR_PREFIX):
-        return 'author', query[len(AUTHOR_PREFIX):].strip()
+    for prefix in (AUTHOR_PREFIX, *AUTHOR_PREFIX_ALIASES):
+        if query.lower().startswith(prefix):
+            return 'author', query[len(prefix):].strip()
     return 'title', query
 
 

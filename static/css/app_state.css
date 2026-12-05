@@ -1,0 +1,357 @@
+/* app_state.css - 불러오는 중 / 불러오지 못함 상태 블록 (static/js/app_state.js)
+   색은 테마 토큰만 쓴다. 본문 글자는 어느 테마에서나 배경과 충분히 대비되는
+   --app-text-primary / --app-text-secondary를 쓰고, 흐린 --app-text-muted는 장식 아이콘에만 쓴다. */
+.app-state {
+    grid-column: 1 / -1;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    width: 100%;
+    max-width: 34rem;
+    margin-inline: auto;
+    padding: 2.5rem 1rem;
+    text-align: center;
+    line-height: 1.5;
+    color: var(--app-text-secondary);
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+}
+
+.app-state__icon {
+    font-size: 1.75rem;
+    color: var(--app-text-muted);
+}
+
+.app-state--error .app-state__icon,
+.app-state--warning .app-state__icon {
+    color: var(--app-text-secondary);
+}
+
+.app-state__title,
+.app-state__desc,
+.app-state__detail {
+    margin: 0;
+    max-width: 100%;
+}
+
+.app-state__title {
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--app-text-primary);
+}
+
+.app-state__desc {
+    font-size: 0.92rem;
+}
+
+/* 번역하지 않는 글 한 줄: 입력한 검색어나 서버가 보낸 안내. 긴 글자도 칸 안에서 줄을 바꾼다. */
+.app-state__detail {
+    font-size: 0.92rem;
+    color: var(--app-text-primary);
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.app-state--empty .app-state__detail-text {
+    font-weight: 600;
+}
+
+/* 문의 번호 한 줄. 번호는 고정폭 숫자로 두고 한 번에 선택해 복사할 수 있게 한다. */
+.app-state__ref {
+    margin: 0;
+    max-width: 100%;
+    font-size: 0.85rem;
+    color: var(--app-text-secondary);
+}
+
+.app-state__ref-id {
+    font-variant-numeric: tabular-nums;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    user-select: all;
+    overflow-wrap: anywhere;
+}
+
+.app-state__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.6rem;
+    max-width: 100%;
+    margin-top: 0.75rem;
+}
+
+.app-state__action {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    min-height: 44px;
+    min-width: 44px;
+    max-width: 100%;
+    padding: 0.5rem 1.1rem;
+    border: 1px solid color-mix(in srgb, var(--app-text-primary) 60%, transparent);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--app-text-primary);
+    font: inherit;
+    font-size: 0.95rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.app-state__action--primary {
+    border: 2px solid var(--app-accent);
+    background: color-mix(in srgb, var(--app-accent) 16%, var(--app-bg-card));
+}
+
+.app-state__action:hover {
+    background: color-mix(in srgb, var(--app-accent) 26%, var(--app-bg-card));
+}
+
+.app-state__action:focus-visible {
+    outline: 3px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: 2px;
+}
+
+/* 목록 끝에 끼워 넣는 작은 모양(다음 쪽을 더 불러오지 못했을 때). 아이콘·문구·버튼을 한 줄에 두고,
+   좁은 화면에서는 버튼이 다음 줄로 내려간다. */
+.app-state--compact {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.9rem;
+    padding: 1rem;
+}
+
+.app-state--compact .app-state__icon {
+    font-size: 1.1rem;
+}
+
+.app-state--compact .app-state__title {
+    font-size: 0.95rem;
+}
+
+.app-state--compact .app-state__desc,
+.app-state--compact .app-state__detail,
+.app-state--compact .app-state__ref {
+    flex-basis: 100%;
+}
+
+.app-state--compact .app-state__actions {
+    margin-top: 0;
+}
+
+/* 사이드바 서재 목록 위의 안내(category/index.js renderLibrariesNotice). 서버가 바빠 서재 정보 일부를
+   받지 못했을 때 보인다. 좁은 사이드바에 맞춰 왼쪽 정렬로 줄이고, 빈 서재 안내와 헷갈리지 않게 테두리를 둔다. */
+.sidebar-libraries-notice {
+    margin: 0 0 0.5rem;
+}
+
+.sidebar-libraries-notice .app-state {
+    justify-content: flex-start;
+    align-items: flex-start;
+    max-width: none;
+    padding: 0.6rem 0.7rem;
+    border: 1px solid var(--app-border-light);
+    border-left: 3px solid var(--app-text-secondary);
+    border-radius: 8px;
+    background: var(--app-bg-card);
+    text-align: start;
+    font-size: 0.88rem;
+}
+
+.sidebar-libraries-notice .app-state__title {
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: 0.9rem;
+}
+
+.sidebar-libraries-notice .app-state__icon {
+    margin-top: 0.15rem;
+}
+
+.sidebar-libraries-notice .app-state__detail,
+.sidebar-libraries-notice .app-state__ref {
+    font-size: 0.82rem;
+}
+
+.sidebar-libraries-notice .app-state__actions {
+    justify-content: flex-start;
+}
+
+/* 데스크톱에서 사이드바를 아이콘 레일로 접으면 글은 화면에서만 감추고(낭독기에는 남는다),
+   경고 아이콘과 '다시 시도' 아이콘 버튼만 남긴다. */
+@media (min-width: 1201px) {
+    .library-sidebar.collapsed .sidebar-libraries-notice .app-state {
+        flex-direction: column;
+        align-items: center;
+        padding: 0.3rem 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+    }
+
+    .library-sidebar.collapsed .sidebar-libraries-notice .app-state__title,
+    .library-sidebar.collapsed .sidebar-libraries-notice .app-state__detail,
+    .library-sidebar.collapsed .sidebar-libraries-notice .app-state__ref,
+    .library-sidebar.collapsed .sidebar-libraries-notice .app-state__action span {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+    }
+
+    .library-sidebar.collapsed .sidebar-libraries-notice .app-state__action {
+        padding: 0;
+        gap: 0;
+    }
+}
+
+/* 상세 화면: 상태를 보여 주는 동안에는 그 아래 내용을 지우지 않고 가려만 둔다.
+   직전에 보던 작품이 남아 있으면 '뒤로'로 그대로 돌아갈 수 있다. */
+.detail-state-host {
+    display: flex;
+    align-items: center;
+    min-height: min(60vh, 28rem);
+}
+
+#book-detail-view.detail-view--state > :not(.detail-state-host) {
+    display: none !important;
+}
+
+/* 작품 카드를 눌러 상세 정보를 기다리는 동안 눌렸다는 표시 */
+.book-card--opening {
+    cursor: progress;
+}
+
+/* 표지 가운데에 뜨는 '읽기' 버튼과 겹치지 않게, 기다리는 동안만 그 버튼을 숨긴다. */
+.book-card--opening .btn-resume-series {
+    visibility: hidden;
+}
+
+.book-card--opening .book-card-cover::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 4;
+    width: 1.75rem;
+    height: 1.75rem;
+    margin: -0.875rem 0 0 -0.875rem;
+    box-sizing: border-box;
+    border: 3px solid rgba(255, 255, 255, 0.45);
+    border-top-color: #ffffff;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.35);
+    box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.35);
+    animation: app-state-spin 0.8s linear infinite;
+    pointer-events: none;
+}
+
+@keyframes app-state-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .app-state__icon.fa-spin,
+    .book-card--opening .book-card-cover::after {
+        animation: none;
+    }
+}
+
+/* 로그인이 풀렸을 때 화면 위에 남는 안내(static/js/session_notice.js). 목록·상세는 자기 자리에 '다시 로그인'
+   상태를 보이지만 홈·설정 같은 화면은 '불러오지 못했습니다'만 보였다. 화면 위쪽 가운데에 두고 닫을 수 있다.
+   비어 있는 동안에도 낭독기가 알림 영역으로 알 수 있게 display:none 대신 투명하게 둔다. */
+.session-notice {
+    position: fixed;
+    top: max(0.75rem, env(safe-area-inset-top));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2147482000;
+    box-sizing: border-box;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.9rem;
+    width: max-content;
+    max-width: min(40rem, calc(100vw - 1.5rem));
+    margin: 0;
+    padding: 0.6rem 0.5rem 0.6rem 1rem;
+    border: 1px solid var(--app-border-light);
+    border-left: 4px solid var(--app-accent);
+    border-radius: 12px;
+    background: rgba(var(--app-panel-rgb), 0.97);
+    color: var(--app-text-primary);
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
+    line-height: 1.45;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+}
+
+.session-notice:empty {
+    opacity: 0;
+    pointer-events: none;
+    padding: 0;
+    border: 0;
+}
+
+.session-notice__icon {
+    flex: none;
+    font-size: 1.1rem;
+    color: var(--app-text-secondary);
+}
+
+.session-notice__body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 12rem;
+    min-width: 0;
+}
+
+.session-notice__title {
+    font-size: 0.95rem;
+    font-weight: 700;
+}
+
+.session-notice__desc {
+    font-size: 0.88rem;
+    color: var(--app-text-secondary);
+}
+
+.session-notice .session-notice__login {
+    flex: none;
+}
+
+.session-notice__close {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--app-text-secondary);
+    font-size: 1.05rem;
+    cursor: pointer;
+}
+
+.session-notice__close:hover {
+    color: var(--app-text-primary);
+    background: color-mix(in srgb, var(--app-text-primary) 10%, transparent);
+}
+
+.session-notice__close:focus-visible {
+    outline: 3px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: 2px;
+}

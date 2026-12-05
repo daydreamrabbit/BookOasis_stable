@@ -2,39 +2,25 @@
 """
 stream.py – 만화/TXT/PDF 스트리밍 및 커버 이미지 서빙 라우터 (Controller Layer)
 """
-from api.helpers.route_helpers import error_response
 import os
 import re
 import mimetypes
 import urllib.parse
 from pathlib import Path
 from flask import Blueprint, request, Response, jsonify, send_file, session
+from werkzeug.exceptions import RequestedRangeNotSatisfiable
 from services.reading_progress_service import ReadingProgressService
 from services.stream_service import StreamService
+from api.reader_requests import (BOOK_KINDS, MEDIA_KINDS, ReaderInput, edition_ids, id_list, integer, progress_values,
+                                 selected_book, selected_scope, unavailable, web_reader)
 from api.auth import login_required, check_adult_permission, check_book_rating_permission, admin_required
+from utils.http_errors import failure_response, request_rejection
 from utils.safe_file_response import stream_file_safely
 from utils.i18n import _t
 import database
 import hashlib
 
 stream_bp = Blueprint('media_stream', __name__)
-
-
-def _reader_book_access(db_type, book_id, user_id, series_name=None, library_id=None):
-    """Progress restoration/reset must not trust client-supplied category IDs."""
-    if db_type not in ('general', 'adult', 'audiobook', 'video'):
-        return False
-    table, title = {'general': ('books', 'series_name'), 'adult': ('books', 'series_name'),
-                    'audiobook': ('audiobooks', 'title'), 'video': ('videos', 'title')}[db_type]
-    with database.connection(db_type) as conn:
-        cur = conn.cursor()
-        cur.execute(f'''SELECT b.library_id, b.{title} AS series_name FROM {table} b
-            JOIN user_category_permissions p ON p.library_id=b.library_id AND p.user_id=? AND p.has_access=1
-            WHERE b.id=? AND COALESCE(b.is_deleted,0)=0''', (user_id, book_id))
-        row = cur.fetchone()
-    if not row or (series_name is not None and (str(row['library_id']) != str(library_id) or row['series_name'] != series_name)):
-        return False
-    return db_type not in ('general', 'adult') or check_book_rating_permission(db_type, book_id)
 
 
 BASE_DIR  = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -194,8 +180,20 @@ def stream_comic_page():
     img_data, mime_type = result
 
     res = Response(img_data, mimetype=mime_type)
-    res.headers['Cache-Control'] = 'private, max-age=31536000'
+    res.headers['Cache-Control'] = 'private, no-store'
     return res
+
+def _reader_content_error(error):
+    if isinstance(error, FileNotFoundError) or error == 'File not found':
+        return request_rejection(404, 'reader_file_not_found', 'api.err_file_not_found')
+    if error == 'Resource not found':
+        return request_rejection(404, 'epub_resource_not_found', 'api.err_epub_resource_not_found')
+    if error == 'Chapter index out of range':
+        return request_rejection(400, 'epub_chapter_invalid', 'api.err_epub_chapter_invalid')
+    # Older service adapters return diagnostic strings that may contain storage details.
+    cause = error if isinstance(error, Exception) else RuntimeError()
+    return failure_response(cause, 500, 'reader_content_failed', 'api.err_reader_content_failed')
+
 
 @stream_bp.route('/api/media/txt', methods=['GET'])
 @login_required
@@ -217,11 +215,12 @@ def get_txt_content():
     if not file_path:
         return jsonify({'error': _t('api.err_book_not_found')}), 404
 
-    content, error = StreamService.get_txt_content(file_path)
+    try:
+        content, error = StreamService.get_txt_content(file_path)
+    except OSError as error:
+        return _reader_content_error(error)
     if error:
-        if error == 'File not found':
-            return jsonify({'error': error}), 404
-        return error_response(RuntimeError(error), include_success=False)
+        return _reader_content_error(error)
 
     return Response(content, mimetype='text/plain; charset=utf-8')
 
@@ -247,9 +246,7 @@ def get_epub_content():
 
     data, error = StreamService.get_epub_content(file_path, book_id, db_type)
     if error:
-        if error == 'File not found':
-            return jsonify({'error': error}), 404
-        return error_response(RuntimeError(error), include_success=False)
+        return _reader_content_error(error)
 
     return jsonify(data)
 
@@ -275,9 +272,7 @@ def get_epub_meta_api():
 
     data, error = StreamService.get_epub_meta(file_path, book_id, db_type)
     if error:
-        if error == 'File not found':
-            return jsonify({'error': error}), 404
-        return error_response(RuntimeError(error), include_success=False)
+        return _reader_content_error(error)
 
     return jsonify(data)
 
@@ -291,9 +286,12 @@ def get_epub_chapter_api():
     user_id = session.get('user_id', 1)
     role = session.get('role')
     book_id = request.args.get('book_id')
-    chapter_idx = request.args.get('chapter_idx', 0)
     if not book_id:
         return jsonify({'error': _t('api.err_book_id_required')}), 400
+    try:
+        chapter_idx = integer(request.args.get('chapter_idx', 0), minimum=0, key='api.err_epub_chapter_invalid')
+    except ReaderInput as error:
+        return request_rejection(error.status, 'epub_chapter_invalid', error.key)
 
     if not check_book_rating_permission(db_type, book_id):
         return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
@@ -304,9 +302,7 @@ def get_epub_chapter_api():
 
     data, error = StreamService.get_epub_chapter(file_path, book_id, db_type, chapter_idx)
     if error:
-        if error == 'File not found':
-            return jsonify({'error': error}), 404
-        return error_response(RuntimeError(error), include_success=False)
+        return _reader_content_error(error)
 
     return jsonify(data)
 
@@ -329,9 +325,9 @@ def get_epub_chapters_batch_api():
     try:
         indices = [int(x) for x in raw_indices.split(',') if x.strip() != '']
     except ValueError:
-        return jsonify({'error': 'Invalid chapter_idx list'}), 400
+        return request_rejection(400, 'epub_chapter_list_invalid', 'api.err_epub_chapter_list_invalid')
     if not indices:
-        return jsonify({'error': 'chapter_idx is required'}), 400
+        return request_rejection(400, 'epub_chapter_list_invalid', 'api.err_epub_chapter_list_invalid')
 
     # 프리페치 반경 기준으로 넉넉한 상한을 두어 과도한 배치 요청 남용을 방지
     MAX_BATCH_SIZE = 40
@@ -347,9 +343,7 @@ def get_epub_chapters_batch_api():
 
     chapters, error = StreamService.get_epub_chapters_batch(file_path, book_id, db_type, indices)
     if error:
-        if error == 'File not found':
-            return jsonify({'error': error}), 404
-        return error_response(RuntimeError(error), include_success=False)
+        return _reader_content_error(error)
 
     return jsonify({'success': True, 'chapters': chapters})
 
@@ -374,11 +368,12 @@ def get_epub_image():
     if not file_path:
         return jsonify({'error': _t('api.err_book_not_found')}), 404
 
-    data, mime, error = StreamService.extract_epub_resource(file_path, resource_path)
+    try:
+        data, mime, error = StreamService.extract_epub_resource(file_path, resource_path)
+    except OSError as error:
+        return _reader_content_error(error)
     if error:
-        if error == 'Resource not found':
-            return jsonify({'error': error}), 404
-        return error_response(RuntimeError(error), include_success=False)
+        return _reader_content_error(error)
 
     from utils.safe_media import book_resource_response
     return book_resource_response(data, mime)
@@ -404,7 +399,7 @@ def get_pdf_range():
         return jsonify({'error': _t('api.err_book_not_found')}), 404
 
     if not os.path.exists(file_path):
-        return jsonify({'error': _t('api.err_file_not_found')}), 404
+        return _reader_content_error(FileNotFoundError())
 
     # 파일 확장자에 맞는 mime-type 결정 (OS별 mimetypes 모듈 누락 대비 하드코딩 매핑 우선 적용)
     _, ext = os.path.splitext(file_path)
@@ -419,69 +414,176 @@ def get_pdf_range():
         mime, _ = mimetypes.guess_type(file_path)
         mime = mime or 'application/octet-stream'
 
-    range_header = request.headers.get('Range')
-    if not range_header:
-        try:
-            return stream_file_safely(file_path, mimetype=mime)
-        except OSError as e:
-            return error_response(e, include_success=False)
-
-    size = os.path.getsize(file_path)
-    byte1, byte2 = 0, None
-    m = re.search(r'bytes=(\d+)-(\d*)', range_header)
-    if m:
-        byte1 = int(m.group(1))
-        if m.group(2):
-            byte2 = int(m.group(2))
-    if byte2 is None:
-        byte2 = size - 1
-    length = byte2 - byte1 + 1
-
     try:
-        with open(file_path, 'rb') as f:
-            f.seek(byte1)
-            data = f.read(length)
-        rv = Response(data, 206, mimetype=mime, direct_passthrough=True)
-        rv.headers['Content-Range'] = f'bytes {byte1}-{byte2}/{size}'
-        rv.headers['Accept-Ranges'] = 'bytes'
-        rv.headers['Content-Length'] = str(length)
-        return rv
-    except Exception as e:
-        return error_response(e, include_success=False)
+        response = stream_file_safely(file_path, mimetype=mime, range_header=request.headers.get('Range'))
+    except RequestedRangeNotSatisfiable as error:
+        response = request_rejection(416, 'pdf_range_invalid', 'api.err_pdf_range')
+        if error.length is not None:
+            response.headers['Content-Range'] = f'bytes */{error.length}'
+        return response
+    except OSError as error:
+        return _reader_content_error(error)
+
+    response.cache_control.private = True
+    response.cache_control.no_store = True
+    response.vary.add('Cookie')
+    return response
+
+
+def _opds_uploaded_thumbnail(path):
+    """Called after owner checks. Only a requested cover is decoded, never an entire feed."""
+    from utils.opds_thumbnail import jpeg_thumbnail
+
+    default = Path(BASE_DIR) / 'static/images/default_cover.jpg'
+    with path.open('rb') as source:
+        stat = os.fstat(source.fileno())
+        # Couple the validator to the opened file and recipe, independent of the web original.
+        key = f"opds-jpeg-384-v1:{path}:{stat.st_ino}:{stat.st_mtime_ns}:{stat.st_ctime_ns}:{stat.st_size}"
+        tag = hashlib.sha256(key.encode()).hexdigest()
+        if request.if_none_match.contains_weak(tag):
+            response = Response(status=304)
+            response.set_etag(tag, weak=True)
+            return response
+        image = jpeg_thumbnail(source, stat.st_size)
+        if image is not None:
+            response = Response(image, mimetype='image/jpeg')
+            response.set_etag(tag, weak=True)
+            return response
+    # Too large, unsupported or damaged: provide the packaged cover using its own validator.
+    return send_file(default, mimetype='image/jpeg', conditional=True)
+
+
+def _read_uploaded_cover(ref, resolve_owner=None, *, thumbnail=False, scanned=None):
+    from api.opds_common.auth import current_opds_account, unauthorized_response
+    from repositories.opds_visibility import book_file
+    from services.content_rating_service import ContentRatingService, get_user_content_rating_max
+    from flask import after_this_request
+
+    @after_this_request
+    def private_cover(response):
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+        response.vary.add('Authorization')
+        return response
+
+    def missing():
+        return jsonify(error=_t('api.err_cover_not_found')), 404
+
+    account = current_opds_account()
+    if not account:
+        return unauthorized_response('BookOasis')
+    try:
+        owner = resolve_owner(ref) if resolve_owner else None
+        if owner:
+            kind, book_id, relative = owner
+            if kind == 'adult' and (not account['has_adult_access'] or
+                                    (request.authorization and account['role'] != 'admin')):
+                return missing()
+            if not book_file(kind, book_id, account['id']):
+                return missing()
+            if not ContentRatingService.can_view_book(kind, book_id, get_user_content_rating_max(account)):
+                return missing()
+        elif scanned is not None:
+            from services.scanned_artwork import allowed_scanned_ref, reference
+            if not reference(ref):
+                return missing()
+            relative = Path(ref)
+            root = Path(get_covers_dir()).resolve()
+            candidate = root / relative
+            if candidate.resolve() != candidate or not candidate.is_file():
+                return missing()
+            allowed = allowed_scanned_ref(ref, account, basic=bool(request.authorization), **scanned)
+            if allowed is None:
+                return send_file(Path(BASE_DIR) / 'static/images/default_cover.jpg', mimetype='image/jpeg', conditional=True)
+            if not allowed:
+                return missing()
+        else:
+            return missing()
+    except Exception:
+        from api.auth import _auth_read_unavailable
+        return _auth_read_unavailable()
+    root = Path(get_covers_dir()).resolve()
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        return missing()
+    if thumbnail:
+        try:
+            return _opds_uploaded_thumbnail(path)
+        except FileNotFoundError:
+            return missing()
+    mime = None
+    if relative.suffix.lower() in ('.jpg', '.jpeg') and (scanned is not None or relative.parts[0].isdigit()):
+        # Older versions saved original bytes under a .jpg extension, including PNGs.
+        from PIL import Image, UnidentifiedImageError
+        try:
+            with Image.open(path) as image:
+                mime = Image.MIME.get(image.format)
+        except (OSError, UnidentifiedImageError, ValueError):
+            return missing()
+        if mime not in ('image/jpeg', 'image/png', 'image/webp', 'image/gif'):
+            return missing()
+    return send_cached_cover_file(path, mimetype=mime)
+
+
+@stream_bp.route('/api/media/covers/<int:library_id>/<filename>')
+def legacy_uploaded_cover(library_id, filename):
+    from services.book_cover_uploads import old_cover_owner
+    return _read_uploaded_cover(f'{library_id}/{filename}', old_cover_owner, scanned={'unbound_only': True})
+
+
+@stream_bp.route('/opds/artwork/<path:ref>/thumbnail.jpg')
+def opds_uploaded_artwork(ref):
+    from services.book_cover_uploads import NEW_REF, new_cover_owner, old_cover_owner
+    if ref.startswith('scanned/'):
+        parts = ref.split('/', 4)
+        if len(parts) == 5 and re.fullmatch('[1-9][0-9]*', parts[2]):
+            _, kind, book_id, role, image = parts
+            return _read_uploaded_cover(image, thumbnail=True,
+                                        scanned={'kind':kind,'book_id':int(book_id),'role':role})
+    resolver = new_cover_owner if NEW_REF.fullmatch(ref) else old_cover_owner
+    return _read_uploaded_cover(ref, resolver, thumbnail=True)
+
+
+@stream_bp.route('/covers/scanned/<kind>/<int:book_id>/<role>/<path:ref>')
+def scanned_book_artwork(kind, book_id, role, ref):
+    return _read_uploaded_cover(ref, scanned={'kind':kind,'book_id':book_id,'role':role})
+
 
 @stream_bp.route('/covers/<path:filename>', methods=['GET'])
 def get_cover_image(filename):
-    """복원된 정적 표지 이미지 서빙 (더블 인코딩 방어용 unquote 적용, 하위 디렉토리 지원)"""
-    import urllib.parse
-    import mimetypes
+    from services.book_cover_uploads import HIDDEN_DIR, NEW_REF, OLD_REF, new_cover_owner, old_cover_owner
+    from services.scanned_artwork import reference
+    from utils.cover_helper import is_poster_cache_marker
 
-    covers_root = Path(get_covers_dir()).resolve()
+    root = Path(get_covers_dir()).resolve()
+    names = tuple(dict.fromkeys((filename, urllib.parse.unquote(filename))))
+    for name in names:
+        path = (root / name.lstrip('/\\')).resolve()
+        if not path.is_relative_to(root):
+            continue
+        ref = path.relative_to(root).as_posix()
+        if ref.split('/', 1)[0] == HIDDEN_DIR:
+            break
+        if NEW_REF.fullmatch(ref):
+            return _read_uploaded_cover(ref, new_cover_owner)
+        if OLD_REF.fullmatch(ref):
+            return _read_uploaded_cover(ref, old_cover_owner, scanned={'unbound_only': True})
+        if reference(ref):
+            if len(names) > 1 and name == names[0] and not path.is_file():
+                continue
+            return _read_uploaded_cover(ref, scanned={})
+        if is_poster_cache_marker(path.relative_to(root)):
+            continue
+        if path.is_file():
+            return send_cached_cover_file(path)
+    return jsonify(error=_t('api.err_cover_not_found')), 404
 
-    def _resolve_cover_path(name):
-        # Prevent absolute-path override and path traversal outside covers directory.
-        cleaned = str(name or '').lstrip('/\\')
-        candidate = (covers_root / cleaned).resolve()
-        try:
-            candidate.relative_to(covers_root)
-        except ValueError:
-            return None
-        return candidate
 
-    decoded_filename = urllib.parse.unquote(filename)
-    path = _resolve_cover_path(decoded_filename)
-    if not path or not path.exists() or not path.is_file():
-        # 만약 unquote 전 경로로 존재하는지 2차 체크 (Fallback)
-        path_fallback = _resolve_cover_path(filename)
-        if path_fallback and path_fallback.exists() and path_fallback.is_file():
-            return send_cached_cover_file(path_fallback)
-        return jsonify({'error': _t('api.err_cover_not_found')}), 404
-    return send_cached_cover_file(path)
-
-
-def send_cached_cover_file(path):
+def send_cached_cover_file(path, mimetype=None):
     """로컬 커버 파일을 ETag/Cache-Control(1일)과 함께 서빙 (304 빠른 반환 지원).
     /covers/<filename> 라우트뿐 아니라 오디오북/영상 강좌 포스터 캐시 서빙에도 공용으로 쓰인다."""
-    import mimetypes
+    from utils.cover_helper import cached_cover_mime
     path = Path(path)
     stat = path.stat()
     etag_source = f"{path}:{stat.st_mtime_ns}:{stat.st_size}"
@@ -489,14 +591,12 @@ def send_cached_cover_file(path):
     if_none_match = request.headers.get('If-None-Match')
     if if_none_match and (if_none_match == etag_val or if_none_match == f'"{etag_val}"'):
         res = Response(status=304)
-        res.headers['Cache-Control'] = 'public, max-age=86400'
+        res.headers['Cache-Control'] = 'private, no-cache'
         res.headers['ETag'] = f'"{etag_val}"'
         return res
 
-    mime, _ = mimetypes.guess_type(str(path))
-    mime = mime or 'image/png'
-    res = send_file(path, mimetype=mime, conditional=False)
-    res.headers['Cache-Control'] = 'public, max-age=86400'
+    res = send_file(path, mimetype=mimetype or cached_cover_mime(path), conditional=False)
+    res.headers['Cache-Control'] = 'private, no-cache'
     res.headers['ETag'] = f'"{etag_val}"'
     return res
 
@@ -521,7 +621,7 @@ def get_fallback_cover_image():
 @admin_required
 def cache_stats():
     """RAM 캐시 사용량 모니터링"""
-    from api.cache import image_cache, zip_cache, namelist_cache
+    from utils.stream_cache import image_cache, zip_cache, namelist_cache
     from services import series_service
     return jsonify({
         'success'              : True,
@@ -565,222 +665,88 @@ def list_custom_fonts():
 
 @stream_bp.route('/api/media/progress', methods=['POST'])
 @login_required
-def save_viewer_progress():
-    """만화, TXT, EPUB, PDF 공통 독서 진행률 API 기록 엔드포인트"""
-    try:
-        data = request.get_json(force=True, silent=True)
-        if not data and request.data:
-            try:
-                import json as _json
-                data = _json.loads(request.data.decode('utf-8'))
-            except Exception:
-                data = {}
-        data = data or {}
-        db_type = data.get('db_type', 'general')
-        if not check_adult_permission(db_type):
-            return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-        book_id = data.get('book_id')
-        page_idx = data.get('page_idx') # 0-indexed로 처리
-        total_pages = data.get('total_pages')
-        epub_session = data.get('epub_session') or None
-        flush_immediately = bool(data.get('flush_immediately', False))
-        user_id = session.get('user_id', 1)
+@web_reader(beacon=True)
+def save_viewer_progress(kind, user_id, data):
+    book_id, _ = selected_book(kind, user_id, data.get('book_id'))
+    page, total, epub, urgent = progress_values(data)
+    persisted = StreamService.record_progress(kind, book_id, page, total, user_id=user_id,
+                                               epub_session=epub, flush_immediately=urgent)
+    if urgent and not persisted:
+        return unavailable(RuntimeError('progress flush'))
+    return jsonify(success=True)
 
-        if book_id is None or page_idx is None:
-            return jsonify({'success': False, 'error': _t('api.err_book_id_page_idx_required')}), 400
-
-        # total_pages가 제공되지 않은 경우 기본값으로 1을 지정하거나 처리
-        if total_pages is None:
-            total_pages = 1
-
-        persisted = StreamService.record_progress(
-            db_type,
-            book_id,
-            page_idx,
-            total_pages,
-            user_id=user_id,
-            epub_session=epub_session,
-            flush_immediately=flush_immediately,
-        )
-        if flush_immediately and not persisted:
-            return jsonify({'success': False, 'error': 'progress persistence is busy'}), 503
-        return jsonify({'success': True})
-    except Exception as e:
-        print(f"[Progress API Error] {e}")
-        return error_response(e)
 
 @stream_bp.route('/api/media/progress-state', methods=['GET'])
 @login_required
-def get_viewer_progress_state():
-    """도서별 진행률/세션 포인터 조회 (크로스 디바이스 이어읽기 복원용)"""
-    try:
-        db_type = request.args.get('db_type', 'general')
-        if not check_adult_permission(db_type):
-            return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
+@web_reader()
+def get_viewer_progress_state(kind, user_id, data):
+    book_id, _ = selected_book(kind, user_id, data.get('book_id'))
+    state = StreamService.get_progress_state(kind, book_id, user_id=user_id)
+    if not state:
+        raise ReaderInput('api.err_book_not_found', 404)
+    return jsonify(success=True, state=state)
 
-        book_id = request.args.get('book_id')
-        if not book_id:
-            return jsonify({'success': False, 'error': _t('api.err_book_id_required')}), 400
-
-        user_id = session.get('user_id', 1)
-        if not _reader_book_access(db_type, book_id, user_id):
-            return jsonify(success=False, error='접근할 수 없는 도서입니다.'), 403
-        state = StreamService.get_progress_state(db_type, book_id, user_id=user_id)
-        if not state:
-            return jsonify({'success': False, 'error': 'book not found'}), 404
-
-        return jsonify({'success': True, 'state': state})
-    except Exception as e:
-        print(f"[Progress State API Error] {e}")
-        return error_response(e)
 
 @stream_bp.route('/api/media/unread', methods=['POST'])
 @login_required
-def mark_book_as_unread():
-    """도서를 읽지 않은 상태로 변경 (user_progress 및 user_reading_log 기록 제거)"""
-    try:
-        data = request.json or {}
-        db_type = data.get('db_type', 'general')
-        if not check_adult_permission(db_type):
-            return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-        book_id = data.get('book_id')
-        scope = data.get('scope', 'book')
-        series_name = str(data.get('series_name') or '').strip()
-        library_id = data.get('library_id')
-        user_id = session.get('user_id', 1)
+@web_reader(MEDIA_KINDS)
+def mark_book_as_unread(kind, user_id, data):
+    book_id, row = selected_book(kind, user_id, data.get('book_id'))
+    scope = selected_scope(kind, book_id, row, data)
+    # A media title identifies a single audiobook/video. Its tracks/episodes
+    # share this parent. Equal titles in the same library are distinct items.
+    context = {}
+    if scope == 'series' and kind in BOOK_KINDS:
+        context = dict(series_name=row['series_name'], library_id=row['library_id'])
+    count = ReadingProgressService.mark_unread(kind, book_id, user_id=user_id, **context)
+    return jsonify(success=True, affected_count=count, scope=scope)
 
-        if book_id is None:
-            return jsonify({'success': False, 'error': 'book_id가 누락되었습니다.'}), 400
-        if scope not in ('book', 'series'):
-            return jsonify({'success': False, 'error': '지원하지 않는 읽지 않음 범위입니다.'}), 400
-        if scope == 'series' and (not series_name or library_id is None):
-            return jsonify({'success': False, 'error': '시리즈명 또는 라이브러리 ID가 누락되었습니다.'}), 400
-
-        if not _reader_book_access(db_type, book_id, user_id,
-                                   series_name if scope == 'series' else None, library_id):
-            return jsonify(success=False, error='접근할 수 없는 도서입니다.'), 403
-
-        affected_count = ReadingProgressService.mark_unread(
-            db_type,
-            book_id,
-            user_id=user_id,
-            series_name=series_name if scope == 'series' else None,
-            library_id=library_id if scope == 'series' else None,
-        )
-        return jsonify({'success': True, 'affected_count': affected_count, 'scope': scope})
-    except Exception as e:
-        print(f"[Unread API Error] {e}")
-        return error_response(e)
 
 @stream_bp.route('/api/media/read', methods=['POST'])
 @login_required
-def mark_book_as_read():
-    """도서를 읽은(완독) 상태로 변경 - /api/media/unread의 대칭 엔드포인트"""
-    try:
-        data = request.json or {}
-        db_type = data.get('db_type', 'general')
-        if not check_adult_permission(db_type):
-            return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-        if db_type == 'video':
-            return jsonify({'success': False, 'error': '영상 강좌는 아직 완독 처리를 지원하지 않습니다.'}), 400
-        book_id = data.get('book_id')
-        scope = data.get('scope', 'book')
-        series_name = str(data.get('series_name') or '').strip()
-        library_id = data.get('library_id')
-        user_id = session.get('user_id', 1)
+@web_reader(BOOK_KINDS + ('audiobook',))
+def mark_book_as_read(kind, user_id, data):
+    book_id, row = selected_book(kind, user_id, data.get('book_id'))
+    scope = selected_scope(kind, book_id, row, data)
+    if scope == 'series' and kind in BOOK_KINDS:
+        ids = edition_ids(kind, book_id, row)
+        count = ReadingProgressService.mark_books_completed(kind, ids, user_id=user_id)
+    else:
+        count = ReadingProgressService.mark_read(kind, book_id, user_id=user_id)
+    return jsonify(success=True, affected_count=count, scope=scope)
 
-        if book_id is None:
-            return jsonify({'success': False, 'error': 'book_id가 누락되었습니다.'}), 400
-        if scope not in ('book', 'series'):
-            return jsonify({'success': False, 'error': '지원하지 않는 완독 처리 범위입니다.'}), 400
-        if scope == 'series' and (not series_name or library_id is None):
-            return jsonify({'success': False, 'error': '시리즈명 또는 라이브러리 ID가 누락되었습니다.'}), 400
-
-        affected_count = ReadingProgressService.mark_read(
-            db_type,
-            book_id,
-            user_id=user_id,
-            series_name=series_name if scope == 'series' else None,
-            library_id=library_id if scope == 'series' else None,
-        )
-        return jsonify({'success': True, 'affected_count': affected_count, 'scope': scope})
-    except Exception as e:
-        print(f"[Read API Error] {e}")
-        return error_response(e)
 
 @stream_bp.route('/api/media/series/complete', methods=['POST'])
 @login_required
-def mark_series_as_completed():
-    """시리즈의 도서들을 현재 사용자 기준 일괄 완독 처리"""
-    try:
-        data = request.get_json(silent=True) or {}
-        db_type = data.get('db_type', 'general')
-        if not check_adult_permission(db_type):
-            return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
+@web_reader(BOOK_KINDS + ('audiobook',))
+def mark_series_as_completed(kind, user_id, data):
+    if kind == 'audiobook':
+        from repositories.audiobook_repository import AudiobookRepository
+        audiobook_id, _ = selected_book(kind, user_id, data.get('audiobook_id'))
+        tracks = id_list(data.get('track_ids', []), empty=True)
+        if tracks:
+            owned = {r['id'] for r in AudiobookRepository.get_audiobook_tracks(audiobook_id)}
+            if not owned.issuperset(tracks):
+                raise ReaderInput('api.err_edition_context')
+        count = ReadingProgressService.mark_audiobook_completed(audiobook_id, user_id=user_id, track_ids=tracks)
+    else:
+        ids = id_list(data.get('book_ids'))
+        anchor, row = selected_book(kind, user_id, ids[0])
+        if len(ids) > 1 and not set(edition_ids(kind, anchor, row)).issuperset(ids):
+            raise ReaderInput('api.err_edition_context')
+        count = ReadingProgressService.mark_books_completed(kind, ids, user_id=user_id)
+    return jsonify(success=True, updated_count=int(count))
 
-        user_id = session.get('user_id', 1)
-
-        if db_type == 'audiobook':
-            raw_audiobook_id = data.get('audiobook_id')
-            raw_track_ids = data.get('track_ids') or []
-
-            try:
-                audiobook_id = int(raw_audiobook_id)
-            except Exception:
-                audiobook_id = 0
-
-            if audiobook_id <= 0:
-                return jsonify({'success': False, 'error': 'audiobook_id가 누락되었습니다.'}), 400
-
-            updated_count = ReadingProgressService.mark_audiobook_completed(
-                audiobook_id,
-                user_id=user_id,
-                track_ids=raw_track_ids if isinstance(raw_track_ids, list) else [],
-            )
-        else:
-            raw_book_ids = data.get('book_ids') or []
-            if not isinstance(raw_book_ids, list) or len(raw_book_ids) == 0:
-                return jsonify({'success': False, 'error': 'book_ids가 누락되었습니다.'}), 400
-
-            updated_count = ReadingProgressService.mark_books_completed(db_type, raw_book_ids, user_id=user_id)
-
-        return jsonify({'success': True, 'updated_count': int(updated_count)})
-    except Exception as e:
-        print(f"[Series Complete API Error] {e}")
-        return error_response(e)
 
 @stream_bp.route('/api/media/preload-next-book', methods=['POST'])
 @login_required
-def preload_next_book_api():
-    """다음 권 도서 백그라운드 선제 다운로드 및 캐싱 API"""
-    try:
-        data = request.json or {}
-        db_type = data.get('db_type', 'general')
-        if not check_adult_permission(db_type):
-            return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
-        book_id = data.get('book_id')
-        user_id = session.get('user_id', 1)
-
-        if not book_id:
-            return jsonify({'success': False, 'error': _t('api.err_book_id_required')}), 400
-
-        from services.book_service import BookService
-        from utils.cache_helper import start_background_copy
-
-        # 1. 다음 권 조회
-        next_book = BookService.get_next_book(db_type, book_id, user_id=user_id)
-        if not next_book or not next_book.get('file_path'):
-            return jsonify({'success': True, 'message': _t('api.msg_no_next_book')})
-
-        # 2. 백그라운드 복사 태스크 기동
-        next_file_path = next_book['file_path']
-        if os.path.exists(next_file_path):
-            start_background_copy(next_file_path)
-            print(f"[Viewer-Preload] Preloading next book successfully: {next_book['title']}")
-            return jsonify({'success': True, 'preloaded_book_id': next_book['id']})
-        else:
-            return jsonify({'success': False, 'error': _t('api.err_next_book_not_exist')}), 404
-
-    except Exception as e:
-        print(f"[Preload API Error] {e}")
-        return error_response(e)
+@web_reader()
+def preload_next_book_api(kind, user_id, data):
+    from services.app_opds_viewer_service import preload_next_book
+    book_id, _ = selected_book(kind, user_id, data.get('book_id'))
+    result = preload_next_book(kind, book_id, {'id': user_id, 'content_rating_max': session.get('content_rating_max', 18)})
+    if result['status'] == 'no_next':
+        return jsonify(success=True, message=_t('api.msg_no_next_book'))
+    if result['status'] == 'next_not_exist':
+        raise ReaderInput('api.err_next_book_not_exist', 404)
+    return jsonify(success=True, preloaded_book_id=result['preloaded_book_id'])

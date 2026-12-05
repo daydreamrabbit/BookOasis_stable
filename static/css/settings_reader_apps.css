@@ -1,0 +1,121 @@
+/* 설정 > 내 설정 > "독서 앱 연결" 소절 전용. 주변 설정 UI에는 영향을 주지 않는다. */
+#reader-apps-section {
+    margin-top: 2rem;
+    padding: 1.25rem;
+    min-width: 0;
+    border: 1px solid color-mix(in srgb, var(--app-accent) 20%, transparent);
+    border-radius: 8px;
+    background: rgba(var(--app-panel-rgb), 0.4);
+    color: var(--app-text-secondary);
+    /* 한국어는 어절 단위로, 긴 주소·영문은 필요할 때만 끊는다. */
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+}
+#reader-apps-section *, #reader-apps-section *::before, #reader-apps-section *::after { box-sizing: border-box; }
+#reader-apps-section .reader-apps-head {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    margin-bottom: .8rem;
+    padding-bottom: .6rem;
+    border-bottom: 1px solid var(--app-border-light);
+}
+#reader-apps-section .reader-apps-head i { color: var(--app-accent); font-size: 1.1rem; }
+#reader-apps-section h4 { margin: 0; color: var(--app-text-primary); font-size: 1rem; font-weight: 700; }
+#reader-apps-section h5 { margin: 0; color: var(--app-text-primary); font-size: .92rem; font-weight: 700; }
+#reader-apps-section p { margin: 0; line-height: 1.5; }
+#reader-apps-section .reader-apps-intro { font-size: .85rem; }
+#reader-apps-section .reader-apps-item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: .5rem;
+    min-width: 0;
+    margin-top: 1rem;
+    padding-top: 1rem;
+    border-top: 1px dashed var(--app-border);
+}
+#reader-apps-section .reader-apps-text { font-size: .85rem; }
+#reader-apps-section .reader-apps-hint { font-size: .78rem; }
+#reader-apps-section .reader-apps-label { color: var(--app-text-primary); font-size: .85rem; font-weight: 600; }
+
+/* 주소 칸 + 복사 버튼: 넓으면 한 줄, 좁으면 버튼이 아래로 내려간다. */
+#reader-apps-section .reader-apps-address {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: .5rem;
+    width: 100%;
+    max-width: 640px;
+    min-width: 0;
+}
+#reader-apps-section .reader-apps-url {
+    flex: 1 1 16rem;
+    width: auto;
+    min-width: 0;
+    min-height: 40px;
+    margin: 0;
+    padding: .55rem .75rem;
+    border: 1px solid var(--app-border);
+    border-radius: 6px;
+    background: var(--app-input-bg);
+    color: var(--app-text-primary);
+    font: .85rem/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    /* 긴 주소는 잘리지 않고 여러 줄로 보인다(높이는 reader_apps.js가 맞춘다). */
+    white-space: pre-wrap;
+    word-break: break-all;
+    overflow: hidden;
+    resize: none;
+    field-sizing: content;
+    cursor: text;
+}
+#reader-apps-section .reader-apps-copy,
+#reader-apps-section .reader-apps-download {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .4rem;
+    min-height: 40px;
+    max-width: 100%;
+    padding: .5rem .9rem;
+    border-radius: 6px;
+    font: inherit;
+    font-size: .85rem;
+    font-weight: 600;
+    line-height: 1.3;
+    text-align: center;
+    text-decoration: none;
+    cursor: pointer;
+}
+#reader-apps-section .reader-apps-copy {
+    flex: 0 0 auto;
+    border: 1px solid var(--app-border);
+    background: var(--app-bg-card-hover);
+    color: var(--app-text-primary);
+    white-space: nowrap;
+}
+#reader-apps-section .reader-apps-copy:hover { border-color: var(--app-text-muted); }
+#reader-apps-section .reader-apps-download {
+    border: 1px solid var(--app-accent);
+    background: var(--app-accent);
+    color: var(--app-accent-contrast);
+}
+#reader-apps-section .reader-apps-download:hover { background: color-mix(in srgb, var(--app-accent) 85%, black); }
+#reader-apps-section :is(.reader-apps-url, .reader-apps-copy, .reader-apps-download):focus-visible {
+    outline: 2px solid var(--app-focus-ring, var(--app-accent));
+    outline-offset: 2px;
+}
+#reader-apps-section .reader-apps-download:focus-visible { outline-color: var(--app-text-primary); }
+
+/* 복사 결과 안내. 빈 동안에도 한 줄을 차지해 메시지가 뜰 때 아래 내용이 밀리지 않는다. */
+#reader-apps-section .reader-apps-status { min-height: 1.5em; color: var(--app-accent); font-size: .8rem; font-weight: 600; }
+#reader-apps-section .reader-apps-status.is-error { color: var(--app-text-primary); }
+#reader-apps-section .reader-apps-version { color: var(--app-text-primary); font-size: .82rem; font-weight: 600; }
+#reader-apps-section .reader-apps-version-number { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+@media (max-width: 640px) {
+    #reader-apps-section { padding: 1rem .85rem; }
+    #reader-apps-section .reader-apps-url { flex-basis: 100%; }
+    #reader-apps-section .reader-apps-copy,
+    #reader-apps-section .reader-apps-download { min-height: 44px; width: 100%; }
+}

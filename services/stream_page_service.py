@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
 import os
 import mimetypes
+import threading
 
-from api.cache import namelist_cache, image_cache
+from utils.lru_cache import LRUCache
+from utils.stream_cache import (
+    PREFETCH_AHEAD, disk_cache_manager, image_cache, namelist_cache,
+)
 from utils.cache_helper import get_zip_file_hybrid, get_zip_read_lock
 from utils.permission_clause import build_library_permission_clause
 import database
@@ -12,8 +16,6 @@ from utils.archive_entry import IMG_EXT, is_page_image_name
 
 def get_img_files(file_path: str, zf) -> list:
     """ZIP 내 이미지 목록을 캐시에서 가져오거나 계산하여 캐시 저장"""
-    from api.cache import disk_cache_manager
-
     local_path = disk_cache_manager.get_local_path(file_path)
     done_file = local_path + '.done'
     is_cached = os.path.exists(local_path) and os.path.exists(done_file)
@@ -56,9 +58,6 @@ def get_imgdir_files(folder_path: str) -> list:
     namelist_cache.put(cache_key, files)
     return files
 
-
-from api.cache import LRUCache, PREFETCH_AHEAD
-import threading
 
 _book_info_cache = LRUCache(capacity=2000)
 

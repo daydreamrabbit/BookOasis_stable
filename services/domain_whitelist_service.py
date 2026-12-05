@@ -38,7 +38,10 @@ def normalize_pattern(raw):
     # URL을 통째로 붙여넣은 경우 호스트만 추출
     if '://' in text:
         from urllib.parse import urlsplit
-        host = urlsplit(text).hostname
+        try:
+            host = urlsplit(text).hostname
+        except ValueError:
+            return None
         if not host:
             return None
         text = host
@@ -97,6 +100,17 @@ def extract_host_from_url(url):
     return parts.hostname
 
 
+def _domain_entries(raw):
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [entry for entry in data if isinstance(entry, dict)
+            and isinstance(entry.get('pattern'), str) and entry['pattern']]
+
+
 class DomainWhitelistService:
     @staticmethod
     def get_whitelist():
@@ -105,34 +119,18 @@ class DomainWhitelistService:
         if raw is None:
             # 전역 목록이 아직 없으면(구버전에서 갓 업그레이드) 기존 사용자별 목록을 1회 병합한다.
             return DomainWhitelistService._migrate_legacy_per_user_entries()
-        try:
-            data = json.loads(raw)
-            if isinstance(data, list):
-                return [e for e in data if isinstance(e, dict) and e.get('pattern')]
-        except Exception:
-            pass
-        return []
+        return _domain_entries(raw)
 
     @staticmethod
     def _migrate_legacy_per_user_entries():
         """예전 사용자별(USER_URL_WHITELIST_{user_id}) 화이트리스트를 전역 목록 하나로 병합한다.
         legacy 키 자체는 삭제하지 않는다 - 코드에서 더 이상 읽지 않을 뿐 안전하게 방치."""
-        try:
-            legacy = SettingsRepository.get_settings_by_prefix(_LEGACY_PER_USER_PREFIX)
-            merged = {}
-            for raw in legacy.values():
-                try:
-                    data = json.loads(raw)
-                except Exception:
-                    continue
-                if not isinstance(data, list):
-                    continue
-                for e in data:
-                    if isinstance(e, dict) and e.get('pattern') and e['pattern'] not in merged:
-                        merged[e['pattern']] = e
-            entries = list(merged.values())[:_MAX_DOMAINS]
-        except Exception:
-            entries = []
+        legacy = SettingsRepository.get_settings_by_prefix(_LEGACY_PER_USER_PREFIX)
+        merged = {}
+        for raw in legacy.values():
+            for entry in _domain_entries(raw):
+                merged.setdefault(entry['pattern'], entry)
+        entries = list(merged.values())[:_MAX_DOMAINS]
         SettingsRepository.set_value(_SETTINGS_KEY, json.dumps(entries, ensure_ascii=False))
         return entries
 
@@ -143,17 +141,17 @@ class DomainWhitelistService:
 
     @staticmethod
     def add_domain(raw_pattern):
-        """도메인을 전역 화이트리스트에 추가한다. (성공 여부, 에러메시지) 튜플 반환."""
+        """도메인을 전역 화이트리스트에 추가한다. (성공 여부, 오류 코드) 튜플 반환."""
         pattern = normalize_pattern(raw_pattern)
         if not pattern:
-            return False, '유효하지 않은 도메인 형식입니다.'
+            return False, 'domain_invalid'
 
         entries = DomainWhitelistService.get_whitelist()
         if any(e['pattern'] == pattern for e in entries):
             return True, ''  # 이미 존재 — 멱등하게 성공 처리
 
         if len(entries) >= _MAX_DOMAINS:
-            return False, f'허용 도메인은 최대 {_MAX_DOMAINS}개까지 등록할 수 있습니다.'
+            return False, 'domain_limit'
 
         entries.append({
             'pattern': pattern,

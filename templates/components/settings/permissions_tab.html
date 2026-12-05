@@ -3,49 +3,49 @@
     <div class="dashboard-section">
         <div class="section-header" style="margin-bottom: 1.2rem;">
             <h3 class="section-title" style="margin: 0; color: var(--app-text-primary); font-size: 1.2rem; font-weight: 700;">
-                <i class="fa-solid fa-user-shield" style="color: var(--app-accent); margin-right: 0.5rem;"></i> <span data-i18n="settings.perm_title">사용자별 카테고리 접근 권한 관리</span>
+                <i class="fa-solid fa-user-shield" style="color: var(--app-accent); margin-right: 0.5rem;" aria-hidden="true"></i> <span data-i18n="settings.perm_title">사용자별 서재 접근 권한</span>
             </h3>
-            <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.perm_subtitle">
-                세션별로 권한을 분리해 일반 도서 카테고리, 성인 서재, 오디오북 카테고리 접근 권한을 각각 관리합니다.
-            </p>
+            <p style="font-size: 0.82rem; color: var(--app-text-secondary); margin: 0.4rem 0 0 0;" data-i18n="settings.perm_subtitle">사용자마다 열 수 있는 서재를 고릅니다. 성인 서재·오디오북·영상 강좌 메뉴, 파일 다운로드와 콘텐츠 등급은 아래 탭에서 따로 정합니다.</p>
         </div>
 
+        <!-- 탭 이름은 화면 언어를 따른다. 서버의 sessions[].title(한국어)은 호환을 위해 응답에 남아 있지만 화면에는 쓰지 않는다. -->
         <div class="permission-session-tabs" id="permission-session-tabs" style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:1rem;">
-            <button type="button" class="permission-session-tab active" data-permission-session="general" style="padding:0.55rem 0.9rem; border-radius:999px; border:1px solid rgba(255,255,255,0.08); background: color-mix(in srgb, var(--app-accent) 18%, transparent); color: var(--app-text-primary); font-weight:700; cursor:pointer;">일반 도서</button>
-            <button type="button" class="permission-session-tab" data-permission-session="adult" style="padding:0.55rem 0.9rem; border-radius:999px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.03); color: var(--app-text-muted); font-weight:700; cursor:pointer;">성인 서재</button>
-            <button type="button" class="permission-session-tab" data-permission-session="audiobook" style="padding:0.55rem 0.9rem; border-radius:999px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.03); color: var(--app-text-muted); font-weight:700; cursor:pointer;">오디오북 카테고리</button>
-            <button type="button" class="permission-session-tab" data-permission-session="video" style="padding:0.55rem 0.9rem; border-radius:999px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.03); color: var(--app-text-muted); font-weight:700; cursor:pointer;">영상 강좌 카테고리</button>
-            <button type="button" class="permission-session-tab" data-permission-session="download" style="padding:0.55rem 0.9rem; border-radius:999px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.03); color: var(--app-text-muted); font-weight:700; cursor:pointer;">파일 다운로드</button>
-            <button type="button" class="permission-session-tab" data-permission-session="content_rating" style="padding:0.55rem 0.9rem; border-radius:999px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.03); color: var(--app-text-muted); font-weight:700; cursor:pointer;">콘텐츠 등급</button>
+            <button type="button" class="permission-session-tab active" data-permission-session="general" style="padding:0.55rem 0.9rem; border-radius:999px; border:1px solid rgba(255,255,255,0.08); background: color-mix(in srgb, var(--app-accent) 18%, transparent); color: var(--app-text-primary); font-weight:700; cursor:pointer;" aria-pressed="true" data-i18n="settings.perm_session_general">일반 도서</button>
+            <button type="button" class="permission-session-tab" data-permission-session="adult" style="padding:0.55rem 0.9rem; border-radius:999px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.03); color: var(--app-text-secondary); font-weight:700; cursor:pointer;" aria-pressed="false" data-i18n="settings.perm_session_adult">성인 서재</button>
+            <button type="button" class="permission-session-tab" data-permission-session="audiobook" style="padding:0.55rem 0.9rem; border-radius:999px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.03); color: var(--app-text-secondary); font-weight:700; cursor:pointer;" aria-pressed="false" data-i18n="settings.perm_session_audiobook">오디오북</button>
+            <button type="button" class="permission-session-tab" data-permission-session="video" style="padding:0.55rem 0.9rem; border-radius:999px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.03); color: var(--app-text-secondary); font-weight:700; cursor:pointer;" aria-pressed="false" data-i18n="settings.perm_session_video">영상 강좌</button>
+            <button type="button" class="permission-session-tab" data-permission-session="download" style="padding:0.55rem 0.9rem; border-radius:999px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.03); color: var(--app-text-secondary); font-weight:700; cursor:pointer;" aria-pressed="false" data-i18n="settings.perm_session_download">파일 다운로드</button>
+            <button type="button" class="permission-session-tab" data-permission-session="content_rating" style="padding:0.55rem 0.9rem; border-radius:999px; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.03); color: var(--app-text-secondary); font-weight:700; cursor:pointer;" aria-pressed="false" data-i18n="settings.perm_session_content_rating">콘텐츠 등급</button>
         </div>
 
         <div id="permission-session-general" class="permission-session-panel" style="display:block;">
             <div class="permission-filter-bar" style="display:flex; gap:0.6rem; margin-bottom:0.6rem; flex-wrap:wrap;">
-                <input type="text" class="permission-user-filter" placeholder="사용자 검색" style="flex:1; min-width:160px; padding:0.5rem 0.8rem; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background: rgba(var(--app-panel-rgb), 0.4); color: var(--app-text-primary);">
-                <input type="text" class="permission-category-filter" placeholder="카테고리 검색" style="flex:1; min-width:160px; padding:0.5rem 0.8rem; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background: rgba(var(--app-panel-rgb), 0.4); color: var(--app-text-primary);">
+                <input type="text" class="permission-user-filter" data-i18n-placeholder="settings.perm_filter_user" placeholder="사용자 검색" style="flex:1; min-width:160px; padding:0.5rem 0.8rem; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background: rgba(var(--app-panel-rgb), 0.4); color: var(--app-text-primary);">
+                <input type="text" class="permission-category-filter" data-i18n-placeholder="settings.perm_filter_library" placeholder="서재 검색" style="flex:1; min-width:160px; padding:0.5rem 0.8rem; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background: rgba(var(--app-panel-rgb), 0.4); color: var(--app-text-primary);">
             </div>
             <div class="settings-table-wrapper" style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; overflow-x: auto; backdrop-filter: blur(10px);">
-                <table class="settings-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
+                <table class="settings-table permission-matrix-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
                     <thead>
-                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-muted);" id="permissions-table-header">
+                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-secondary);" id="permissions-table-header">
                             <!-- 동적으로 로드되는 Header: 사용자 계정명 나열 -->
                         </tr>
                     </thead>
                     <tbody id="permissions-table-body">
-                        <!-- 동적으로 로드되는 Body: 카테고리별로 각 사용자 체크박스 매핑 -->
+                        <!-- 동적으로 로드되는 Body: 서재별로 각 사용자 체크박스 매핑 -->
                     </tbody>
                 </table>
             </div>
         </div>
 
         <div id="permission-session-adult" class="permission-session-panel" style="display:none;">
+            <p style="font-size: 0.8rem; color: var(--app-text-secondary); margin: 0 0 0.6rem 0;" data-i18n="settings.perm_adult_desc">별도로 보관된 성인 서재를 메뉴에 보이고 열 수 있게 합니다. 성인 서재 안의 책도 콘텐츠 등급 상한을 따릅니다.</p>
             <div class="settings-table-wrapper" style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; overflow-x: auto; backdrop-filter: blur(10px);">
-                <table class="settings-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
+                <table class="settings-table permission-user-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
                     <thead>
-                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-muted);">
-                            <th style="padding:1rem; width:40%;">사용자</th>
-                            <th style="padding:1rem; width:20%; text-align:center;">역할</th>
-                            <th style="padding:1rem; width:40%; text-align:center;">성인 서재 접근 허용</th>
+                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-secondary);">
+                            <th style="padding:1rem; width:40%;" data-i18n="settings.perm_col_user">사용자</th>
+                            <th style="padding:1rem; width:20%; text-align:center;" data-i18n="settings.perm_col_role">역할</th>
+                            <th style="padding:1rem; width:40%; text-align:center;" data-i18n="settings.perm_adult_allow">성인 서재 열기 허용</th>
                         </tr>
                     </thead>
                     <tbody id="permissions-adult-table-body"></tbody>
@@ -54,11 +54,11 @@
         </div>
 
         <div id="permission-session-audiobook" class="permission-session-panel" style="display:none;">
-            <p style="font-size: 0.8rem; color: var(--app-text-muted); margin: 0 0 0.6rem 0;" data-i18n="settings.perm_audiobook_access_desc">끄면 아래 카테고리 권한과 상관없이 오디오북 메뉴가 보이지 않습니다. 켠 뒤 볼 카테고리를 아래에서 고르세요. (사용자가 다시 로그인하면 반영)</p>
+            <p style="font-size: 0.8rem; color: var(--app-text-secondary); margin: 0 0 0.6rem 0;" data-i18n="settings.perm_audiobook_access_desc">끄면 아래 서재 권한과 상관없이 오디오북 메뉴가 보이지 않습니다. 켠 뒤 볼 서재를 아래에서 고르세요. (사용자가 다시 로그인하면 반영)</p>
             <div class="settings-table-wrapper" style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; overflow-x: auto; backdrop-filter: blur(10px); margin-bottom: 1rem;">
-                <table class="settings-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
+                <table class="settings-table permission-user-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
                     <thead>
-                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-muted);">
+                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-secondary);">
                             <th style="padding:1rem; width:40%;" data-i18n="settings.perm_col_user">사용자</th>
                             <th style="padding:1rem; width:20%; text-align:center;" data-i18n="settings.perm_col_role">역할</th>
                             <th style="padding:1rem; width:40%; text-align:center;" data-i18n="settings.perm_col_audiobook_access">오디오북 메뉴 사용 허용</th>
@@ -68,13 +68,13 @@
                 </table>
             </div>
             <div class="permission-filter-bar" style="display:flex; gap:0.6rem; margin-bottom:0.6rem; flex-wrap:wrap;">
-                <input type="text" class="permission-user-filter" placeholder="사용자 검색" style="flex:1; min-width:160px; padding:0.5rem 0.8rem; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background: rgba(var(--app-panel-rgb), 0.4); color: var(--app-text-primary);">
-                <input type="text" class="permission-category-filter" placeholder="카테고리 검색" style="flex:1; min-width:160px; padding:0.5rem 0.8rem; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background: rgba(var(--app-panel-rgb), 0.4); color: var(--app-text-primary);">
+                <input type="text" class="permission-user-filter" data-i18n-placeholder="settings.perm_filter_user" placeholder="사용자 검색" style="flex:1; min-width:160px; padding:0.5rem 0.8rem; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background: rgba(var(--app-panel-rgb), 0.4); color: var(--app-text-primary);">
+                <input type="text" class="permission-category-filter" data-i18n-placeholder="settings.perm_filter_library" placeholder="서재 검색" style="flex:1; min-width:160px; padding:0.5rem 0.8rem; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background: rgba(var(--app-panel-rgb), 0.4); color: var(--app-text-primary);">
             </div>
             <div class="settings-table-wrapper" style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; overflow-x: auto; backdrop-filter: blur(10px);">
-                <table class="settings-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
+                <table class="settings-table permission-matrix-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
                     <thead>
-                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-muted);" id="permissions-audiobook-table-header"></tr>
+                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-secondary);" id="permissions-audiobook-table-header"></tr>
                     </thead>
                     <tbody id="permissions-audiobook-table-body"></tbody>
                 </table>
@@ -82,11 +82,11 @@
         </div>
 
         <div id="permission-session-video" class="permission-session-panel" style="display:none;">
-            <p style="font-size: 0.8rem; color: var(--app-text-muted); margin: 0 0 0.6rem 0;" data-i18n="settings.perm_video_access_desc">끄면 아래 카테고리 권한과 상관없이 영상 강좌 메뉴가 보이지 않습니다. 켠 뒤 볼 카테고리를 아래에서 고르세요. (사용자가 다시 로그인하면 반영)</p>
+            <p style="font-size: 0.8rem; color: var(--app-text-secondary); margin: 0 0 0.6rem 0;" data-i18n="settings.perm_video_access_desc">끄면 아래 서재 권한과 상관없이 영상 강좌 메뉴가 보이지 않습니다. 켠 뒤 볼 서재를 아래에서 고르세요. (사용자가 다시 로그인하면 반영)</p>
             <div class="settings-table-wrapper" style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; overflow-x: auto; backdrop-filter: blur(10px); margin-bottom: 1rem;">
-                <table class="settings-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
+                <table class="settings-table permission-user-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
                     <thead>
-                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-muted);">
+                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-secondary);">
                             <th style="padding:1rem; width:40%;" data-i18n="settings.perm_col_user">사용자</th>
                             <th style="padding:1rem; width:20%; text-align:center;" data-i18n="settings.perm_col_role">역할</th>
                             <th style="padding:1rem; width:40%; text-align:center;" data-i18n="settings.perm_col_video_access">영상 강좌 메뉴 사용 허용</th>
@@ -96,13 +96,13 @@
                 </table>
             </div>
             <div class="permission-filter-bar" style="display:flex; gap:0.6rem; margin-bottom:0.6rem; flex-wrap:wrap;">
-                <input type="text" class="permission-user-filter" placeholder="사용자 검색" style="flex:1; min-width:160px; padding:0.5rem 0.8rem; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background: rgba(var(--app-panel-rgb), 0.4); color: var(--app-text-primary);">
-                <input type="text" class="permission-category-filter" placeholder="카테고리 검색" style="flex:1; min-width:160px; padding:0.5rem 0.8rem; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background: rgba(var(--app-panel-rgb), 0.4); color: var(--app-text-primary);">
+                <input type="text" class="permission-user-filter" data-i18n-placeholder="settings.perm_filter_user" placeholder="사용자 검색" style="flex:1; min-width:160px; padding:0.5rem 0.8rem; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background: rgba(var(--app-panel-rgb), 0.4); color: var(--app-text-primary);">
+                <input type="text" class="permission-category-filter" data-i18n-placeholder="settings.perm_filter_library" placeholder="서재 검색" style="flex:1; min-width:160px; padding:0.5rem 0.8rem; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background: rgba(var(--app-panel-rgb), 0.4); color: var(--app-text-primary);">
             </div>
             <div class="settings-table-wrapper" style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; overflow-x: auto; backdrop-filter: blur(10px);">
-                <table class="settings-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
+                <table class="settings-table permission-matrix-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
                     <thead>
-                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-muted);" id="permissions-video-table-header"></tr>
+                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-secondary);" id="permissions-video-table-header"></tr>
                     </thead>
                     <tbody id="permissions-video-table-body"></tbody>
                 </table>
@@ -111,12 +111,12 @@
 
         <div id="permission-session-download" class="permission-session-panel" style="display:none;">
             <div class="settings-table-wrapper" style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; overflow-x: auto; backdrop-filter: blur(10px);">
-                <table class="settings-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
+                <table class="settings-table permission-user-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
                     <thead>
-                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-muted);">
-                            <th style="padding:1rem; width:40%;">사용자</th>
-                            <th style="padding:1rem; width:20%; text-align:center;">역할</th>
-                            <th style="padding:1rem; width:40%; text-align:center;">파일 다운로드 허용</th>
+                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-secondary);">
+                            <th style="padding:1rem; width:40%;" data-i18n="settings.perm_col_user">사용자</th>
+                            <th style="padding:1rem; width:20%; text-align:center;" data-i18n="settings.perm_col_role">역할</th>
+                            <th style="padding:1rem; width:40%; text-align:center;" data-i18n="settings.perm_download_allow">원본 파일 다운로드 허용</th>
                         </tr>
                     </thead>
                     <tbody id="permissions-download-table-body"></tbody>
@@ -125,14 +125,14 @@
         </div>
 
         <div id="permission-session-content_rating" class="permission-session-panel" style="display:none;">
-            <p style="font-size: 0.8rem; color: var(--app-text-muted); margin: 0 0 0.8rem 0;">일반 도서관 내 도서에 등급(books_lv)이 지정되어 있거나, 장르/태그가 "일반 설정 &gt; 성인 장르/태그 키워드"와 일치하면 아래 사용자별 최대 허용 등급에 따라 열람이 제한됩니다.</p>
+            <p style="font-size: 0.8rem; color: var(--app-text-secondary); margin: 0 0 0.8rem 0;" data-i18n="settings.perm_rating_desc">콘텐츠 등급 상한보다 높은 책은 성인 서재를 포함한 모든 서재에서 보이지 않습니다. 성인 서재를 열 수 있어도 이 상한은 그대로 적용됩니다. 책의 등급은 도서에 지정한 등급(books_lv)과 일반 설정의 성인 장르·태그 키워드로 정합니다.</p>
             <div class="settings-table-wrapper" style="background: rgba(var(--app-panel-rgb), 0.25); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 8px; overflow-x: auto; backdrop-filter: blur(10px);">
-                <table class="settings-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
+                <table class="settings-table permission-user-table" style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; min-width: 600px;">
                     <thead>
-                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-muted);">
-                            <th style="padding:1rem; width:40%;">사용자</th>
-                            <th style="padding:1rem; width:20%; text-align:center;">역할</th>
-                            <th style="padding:1rem; width:40%; text-align:center;">최대 허용 등급</th>
+                        <tr style="background: rgba(var(--app-panel-rgb), 0.4); border-bottom: 1px solid rgba(var(--app-panel-border-rgb), 0.08); color: var(--app-text-secondary);">
+                            <th style="padding:1rem; width:40%;" data-i18n="settings.perm_col_user">사용자</th>
+                            <th style="padding:1rem; width:20%; text-align:center;" data-i18n="settings.perm_col_role">역할</th>
+                            <th style="padding:1rem; width:40%; text-align:center;" data-i18n="settings.perm_col_rating_max">콘텐츠 등급 상한</th>
                         </tr>
                     </thead>
                     <tbody id="permissions-content-rating-table-body"></tbody>

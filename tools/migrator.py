@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
-import sqlite3
-import os
-import shutil
-import sys
-import hashlib
-import re
+from contextlib import closing
 from datetime import datetime
+import filecmp
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import sys
 
 MEDIA_SERVER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if MEDIA_SERVER_DIR not in sys.path:
@@ -16,6 +19,7 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(MEDIA_SERVER_DIR, ".env"))
 
 import database
+from services.schema_migration_lock import SchemaMigrationLockError, migration_lock
 
 def get_db_connection(db_path):
     conn = sqlite3.connect(db_path)
@@ -38,9 +42,10 @@ def ensure_target_schema():
     if get_target_engine_name() == "mariadb":
         from tools.db_schema_updater import run_schema_update
 
-        run_schema_update()
+        if run_schema_update():
+            raise RuntimeError("MariaDB 대상 스키마를 준비하지 못했습니다.")
         return
-    database.init_databases()
+    database.init_databases(require_all_databases=True)
 
 
 def row_value(row, key, default=None):
@@ -273,7 +278,7 @@ def run_kavita_to_bookoasis():
     except Exception as init_error:
         print(f"❌ 에러: BookOasis 데이터베이스 초기화/연결에 실패했습니다: {init_error}")
         print(".env의 DB_ENGINE 및 MariaDB 접속 설정을 확인해 주세요.")
-        return
+        return 1
 
     print("\n==================================================")
     print(" 🚀 [Step 4] Kavita ➡️ BookOasis 이관 작업 실행")
@@ -507,7 +512,7 @@ def run_bookoasis_to_bookoasis():
         ensure_target_schema()
     except Exception as init_error:
         print(f"❌ 에러: BookOasis 데이터베이스 초기화/연결에 실패했습니다: {init_error}")
-        return
+        return 1
 
     # 2. 경로 교체 규칙 획득
     old_prefix = input("교체 대상 기존 경로 프리픽스(Old Prefix)를 입력하세요:\n예: /home/az001a/Script/media_server\n> ").strip()
@@ -525,131 +530,135 @@ def run_bookoasis_to_bookoasis():
         return
 
     print("\n==================================================")
-    print(" 🚀 [Step 3] 경로 교체 및 커버 해시 리네이밍 실행")
+    print(" 🚀 [Step 3] 경로 및 표지 갱신 실행")
     print("==================================================")
-    
-    target_db_types = ('general', 'adult', 'audiobook')
-    for db_type in target_db_types:
-        print(f"\n[*] 데이터베이스 처리 중: {db_type} ({get_target_engine_name()})")
 
-        conn = get_target_connection(db_type)
-        cursor = conn.cursor()
-        
+    try:
+        with migration_lock():
+            return replace_library_paths(old_prefix, new_prefix, Path(covers_dir))
+    except SchemaMigrationLockError as error:
+        print(f"❌ 경로 교체를 시작하지 못했습니다: {error}")
+        return 1
+
+
+def _cover_change(covers_dir, book, old_path, new_path):
+    """Plan a new file only for a locally stored, path-derived cover."""
+    current_ref = row_value(book, 'cover_image')
+    if not current_ref:
+        return None
+    library_id = row_value(book, 'library_id')
+    old_name = f"book_{hashlib.md5(old_path.encode('utf-8')).hexdigest()}.webp"
+    current_ref = current_ref.replace('\\', '/')
+    expected_ref = f"{library_id}/{old_name}" if library_id else old_name
+    if current_ref not in (expected_ref, old_name):
+        return None
+    old_cover = covers_dir / current_ref
+    if old_cover.is_symlink() or not old_cover.is_file():
+        return None
+    new_name = f"book_{hashlib.md5(new_path.encode('utf-8')).hexdigest()}.webp"
+    new_cover = old_cover.with_name(new_name)
+    return new_cover.relative_to(covers_dir).as_posix(), old_cover, new_cover
+
+
+def _prepare_cover(source, destination):
+    """Finish the new copy before commit and preserve any existing file."""
+    with source.open('rb') as original:
         try:
-            # 1. 라이브러리 물리 경로 갱신
-            cursor.execute("SELECT id, name, physical_path FROM libraries")
-            libraries = cursor.fetchall()
-            for lib in libraries:
-                if lib['physical_path'] and old_prefix in lib['physical_path']:
-                    updated_path = lib['physical_path'].replace(old_prefix, new_prefix)
-                    cursor.execute("UPDATE libraries SET physical_path = ? WHERE id = ?", (updated_path, lib['id']))
-                    print(f"  └ 라이브러리 [{lib['name']}] 경로 변경: {lib['physical_path']} -> {updated_path}")
-            
-            if db_type == 'audiobook':
-                cursor.execute("SELECT id, folder_path FROM audiobooks")
-                audiobooks = cursor.fetchall()
-                updated_audiobooks_count = 0
-                for audiobook in audiobooks:
-                    folder_path = row_value(audiobook, 'folder_path', '')
-                    if not folder_path or old_prefix not in folder_path:
-                        continue
-                    new_folder_path = folder_path.replace(old_prefix, new_prefix)
-                    cursor.execute(
-                        "UPDATE audiobooks SET folder_path = ? WHERE id = ?",
-                        (new_folder_path, row_value(audiobook, 'id')),
-                    )
-                    updated_audiobooks_count += 1
+            copy = destination.open('xb')
+        except FileExistsError:
+            if destination.is_symlink() or not filecmp.cmp(source, destination, shallow=False):
+                raise FileExistsError(f"대상 표지에 다른 파일이 있습니다: {destination}") from None
+            return
+        try:
+            with copy:
+                shutil.copyfileobj(original, copy)
+                if hasattr(os, 'geteuid') and os.geteuid() == 0:
+                    owner = os.fstat(original.fileno())
+                    copy_owner = os.fstat(copy.fileno())
+                    if (owner.st_uid, owner.st_gid) != (copy_owner.st_uid, copy_owner.st_gid):
+                        os.fchown(copy.fileno(), owner.st_uid, owner.st_gid)
+                shutil.copymode(source, destination)
+                copy.flush()
+                os.fsync(copy.fileno())
+        except BaseException:
+            destination.unlink(missing_ok=True)
+            raise
 
-                cursor.execute("SELECT id, file_path FROM audiobook_tracks")
-                tracks = cursor.fetchall()
-                updated_tracks_count = 0
-                for track in tracks:
-                    file_path = row_value(track, 'file_path', '')
-                    if not file_path or old_prefix not in file_path:
-                        continue
-                    cursor.execute(
-                        "UPDATE audiobook_tracks SET file_path = ? WHERE id = ?",
-                        (file_path.replace(old_prefix, new_prefix), row_value(track, 'id')),
-                    )
-                    updated_tracks_count += 1
 
-                conn.commit()
-                print(
-                    f"  [+] 완료: 오디오북 {updated_audiobooks_count}개 폴더 경로 및 "
-                    f"트랙 {updated_tracks_count}개 파일 경로 수정."
-                )
-                continue
+def _replace_audiobook_paths(cursor, old_prefix, new_prefix):
+    counts = []
+    for table, field in (('audiobooks', 'folder_path'), ('audiobook_tracks', 'file_path')):
+        cursor.execute(f"SELECT id, {field} FROM {table}")
+        changed = 0
+        for row in cursor.fetchall():
+            old_path = row_value(row, field)
+            if old_path and old_prefix in old_path:
+                cursor.execute(f"UPDATE {table} SET {field} = ? WHERE id = ?",
+                               (old_path.replace(old_prefix, new_prefix), row_value(row, 'id')))
+                changed += 1
+        counts.append(changed)
+    return counts
 
-            # 2. 일반/성인 도서 목록 조회 및 커버 리네임 작업
-            cursor.execute("SELECT id, file_path, cover_image, library_id FROM books")
-            books = cursor.fetchall()
-            
-            updated_books_count = 0
-            renamed_covers_count = 0
-            
-            for b in books:
-                file_path = row_value(b, 'file_path', '')
-                if not file_path or old_prefix not in file_path:
-                    continue
-                    
-                # 신규 파일 경로 구함
-                new_file_path = file_path.replace(old_prefix, new_prefix)
-                
-                # 커버 이미지 해시 리네임 연계 처리
-                cover_image = row_value(b, 'cover_image')
-                new_cover_image = cover_image
-                
-                if cover_image and not cover_image.startswith('series_'):
-                    # 기존 해시 파일명
-                    old_hash = hashlib.md5(file_path.encode('utf-8')).hexdigest()
-                    # 새 해시 파일명
-                    new_hash = hashlib.md5(new_file_path.encode('utf-8')).hexdigest()
-                    
-                    old_cover_filename = f"book_{old_hash}.webp"
-                    new_cover_filename = f"book_{new_hash}.webp"
-                    
-                    lib_id = row_value(b, 'library_id')
-                    if lib_id:
-                        old_phys_path = os.path.join(covers_dir, str(lib_id), old_cover_filename)
-                        new_phys_path = os.path.join(covers_dir, str(lib_id), new_cover_filename)
-                        new_cover_image = f"{lib_id}/{new_cover_filename}"
+
+def _replace_book_paths(cursor, covers_dir, old_prefix, new_prefix):
+    cursor.execute("SELECT id, file_path, cover_image, library_id FROM books")
+    cover_copies = []
+    updated = 0
+    for book in cursor.fetchall():
+        old_path = row_value(book, 'file_path')
+        if not old_path or old_prefix not in old_path:
+            continue
+        new_path = old_path.replace(old_prefix, new_prefix)
+        change = _cover_change(covers_dir, book, old_path, new_path)
+        cover_ref = row_value(book, 'cover_image')
+        if change is not None:
+            cover_ref, old_cover, new_cover = change
+            cover_copies.append((old_cover, new_cover))
+        cursor.execute("UPDATE books SET file_path = ?, cover_image = ? WHERE id = ?",
+                       (new_path, cover_ref, row_value(book, 'id')))
+        updated += 1
+    # Every SQL statement must succeed before publishing a new cover. Keep both
+    # names available across commit and a possible lost connection during commit.
+    for old_cover, new_cover in cover_copies:
+        _prepare_cover(old_cover, new_cover)
+    return updated, len(cover_copies)
+
+
+def replace_library_paths(old_prefix, new_prefix, covers_dir):
+    failed = []
+    for db_type in ('general', 'adult', 'audiobook'):
+        print(f"\n[*] 데이터베이스 처리 중: {db_type} ({get_target_engine_name()})")
+        try:
+            with closing(get_target_connection(db_type)) as conn:
+                cursor = conn.cursor()
+                try:
+                    cursor.execute("SELECT id, name, physical_path FROM libraries")
+                    for lib in cursor.fetchall():
+                        path = lib['physical_path']
+                        if path and old_prefix in path:
+                            cursor.execute("UPDATE libraries SET physical_path = ? WHERE id = ?",
+                                           (path.replace(old_prefix, new_prefix), lib['id']))
+                    if db_type == 'audiobook':
+                        folders, tracks = _replace_audiobook_paths(cursor, old_prefix, new_prefix)
+                        finished = f"오디오북 {folders}개 폴더와 {tracks}개 트랙 경로"
                     else:
-                        old_phys_path = os.path.join(covers_dir, old_cover_filename)
-                        new_phys_path = os.path.join(covers_dir, new_cover_filename)
-                        new_cover_image = new_cover_filename
-                        
-                    # 실제 로컬 디스크 상 물리 표지 파일 리네임 수행
-                    if os.path.exists(old_phys_path):
-                        try:
-                            # 새 파일 경로에 폴더가 없을 경우 생성 방어
-                            os.makedirs(os.path.dirname(new_phys_path), exist_ok=True)
-                            os.rename(old_phys_path, new_phys_path)
-                            renamed_covers_count += 1
-                        except Exception as e:
-                            print(f"  └ [물리 커버 리네임 실패] {old_cover_filename} -> {new_cover_filename}: {e}")
-                            
-                # DB 데이터 업데이트 쿼리 반영
-                cursor.execute(
-                    "UPDATE books SET file_path = ?, cover_image = ? WHERE id = ?",
-                    (new_file_path, new_cover_image, row_value(b, 'id'))
-                )
-                updated_books_count += 1
-                
-            conn.commit()
-            print(f"  [+] 완료: {updated_books_count}권의 도서 경로 수정 및 {renamed_covers_count}개의 표지 해시 파일 리네이밍 성공.")
-            
-        except Exception as e:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-            print(f"❌ {db_type} 처리 중 에러 발생: {e}")
-        finally:
-            conn.close()
-            
-    print("\n==================================================")
-    print(" ✨ 경로 및 커버 교체 작업이 성공적으로 종결되었습니다.")
-    print("==================================================")
+                        updated, covers = _replace_book_paths(cursor, covers_dir, old_prefix, new_prefix)
+                        finished = f"도서 {updated}권의 경로와 표지 {covers}개"
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+            print(f"  [+] 완료: {finished}")
+        except Exception as error:
+            failed.append(db_type)
+            print(f"❌ {db_type} 처리 중 오류: {error}")
+
+    if failed:
+        print(f"❌ 일부 보관함에서 경로 교체에 실패했습니다: {', '.join(failed)}")
+        return 1
+    print("\n✨ 경로 및 표지 갱신을 완료했습니다. 이전 표지는 보존했습니다.")
+    return 0
+
 
 def main():
     print("==================================================")
@@ -665,11 +674,10 @@ def main():
         choice = '1'
         
     if choice == '1':
-        run_kavita_to_bookoasis()
-    elif choice == '2':
-        run_bookoasis_to_bookoasis()
-    else:
-        print("❌ 잘못된 메뉴 선택입니다. 종료합니다.")
+        return run_kavita_to_bookoasis()
+    if choice == '2':
+        return run_bookoasis_to_bookoasis()
+    print("❌ 잘못된 메뉴 선택입니다. 종료합니다.")
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

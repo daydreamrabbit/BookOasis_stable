@@ -2,7 +2,7 @@
 import { state } from './state.js';
 import { notificationItemHtml } from './notification_render.js';
 import { initNotificationCards, restoreCardExpansions } from './notification_cards.js';
-import { parseServerDateTime, formatRelativeTime } from './utils/time.js';
+import { parseServerDateTime, formatRelativeTime, formatScheduledRun } from './utils/time.js';
 import { evaluateScanPollingState } from './scan_status_polling_policy.js';
 
 let statusIntervalId = null;
@@ -30,6 +30,7 @@ let activityDetails = { history: [], upcoming: [] };
 let activityDetailsLoading = false;
 let activityHistoryExpanded = false;
 let activityUpcomingExpanded = false;
+let renderedUpcoming = { el: null, html: '' };
 let dismissedActivity = new Set();
 let currentActivityTasks = [];
 
@@ -125,23 +126,64 @@ async function loadActivityDetails() {
     const data = await response.json();
     if (!data.success || !Array.isArray(data.history) || !Array.isArray(data.upcoming)) throw new Error();
     activityDetails = data;
-    activityNotice(data.unavailable?.length ? '일부 예약을 조회하지 못했습니다. 예약·대기열에서 확인해 주세요.' : '');
+    activityNotice(data.unavailable?.length
+      ? activityText('scheduler.upcoming_partial', '일부 예약을 조회하지 못했습니다. 설정의 스캔 일정 화면에서 확인해 주세요.',
+        { tab: activityText('settings.tab_schedule', '스캔 일정') }) : '');
     if (latestSystemStatus) renderScanActivity(latestSystemStatus);
   } catch {
-    activityNotice('이력·예약을 갱신하지 못했습니다. 기존 표시를 유지합니다. 다시 열어 재시도하세요.');
+    activityNotice(activityText('scheduler.activity_refresh_failed', '기록과 예약을 새로 고치지 못했습니다. 지금 보이는 내용을 그대로 두었으니 패널을 다시 열어 주세요.'));
   } finally { activityDetailsLoading = false; }
 }
 
+// 번역이 없으면(키를 그대로 돌려주는 경우 포함) 기본 문구를 쓴다.
+function activityText(key, fallback, values = {}) {
+  const text = window.i18n?.t(key, values, fallback);
+  return text && text !== key ? text : fallback;
+}
+
+// 보관함 종류 코드(general/adult/audiobook/video)를 화면 언어의 이름으로 바꾼다.
+const LIBRARY_TYPE_KEYS = { general: 'header.general_books', adult: 'header.adult_books', audiobook: 'header.audiobooks', video: 'header.videos' };
+function libraryTypeName(dbType) {
+  const key = LIBRARY_TYPE_KEYS[dbType];
+  return key ? activityText(key, String(dbType)) : String(dbType ?? '');
+}
+
+// 다음 예약은 서버 시간으로 적고 머리글에 그 시간대(UTC 오프셋)를 밝힌다. 이 기기의 시간대가 다르면
+// 행마다 기기 시각을 한 줄 더 적는다. 첫 행과 오프셋이 다른 행(서머타임 경계 등)은 그 행에 오프셋을 붙인다.
 function renderUpcomingActivity() {
   const el = document.getElementById('scan-activity-upcoming');
   if (!el) return;
   el.hidden = activityTab === 'attention' || window.currentUser?.role !== 'admin';
+  const lang = window.i18n?.currentLang || 'ko';
   const upcoming = activityDetails.upcoming.filter(item => new Date(item.next_run_at).getTime() >= Date.now());
-  el.innerHTML = `<div class="scan-activity-section-heading"><strong>다음 예약</strong>${upcoming.length > 2 ? `<button type="button" data-scan-upcoming-more>${activityUpcomingExpanded ? '접기' : `${upcoming.length - 2}개 더 보기`}</button>` : ''}</div>`
-    + (upcoming.length ? upcoming.slice(0, activityUpcomingExpanded ? undefined : 2).map(item => {
-      const date = new Date(item.next_run_at);
-      return `<div class="scan-activity-upcoming-row"><time datetime="${escapeActivityAttribute(item.next_run_at)}">${escapeActivityText(date.toLocaleString(undefined, { month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit' }))}</time><div><strong>${escapeActivityText(item.name)}</strong><small>${escapeActivityText(item.db_type)} · 예약식 ${escapeActivityText(item.cron)}</small></div></div>`;
-    }).join('') : '<p class="scan-activity-note">등록된 다음 예약이 없습니다.</p>');
+  const shown = upcoming.slice(0, activityUpcomingExpanded ? undefined : 2).map(item => ({ item, when: formatScheduledRun(item.next_run_at, lang) }));
+  const headingOffset = shown.find(({ when }) => when.valid)?.when.offsetLabel || '';
+  const heading = headingOffset
+    ? `${activityText('scheduler.next_runs_title', '다음 예약')} · ${activityText('scheduler.server_time_zone', `서버 시간 (${headingOffset})`, { offset: headingOffset })}`
+    : activityText('scheduler.next_runs_title', '다음 예약');
+  const more = upcoming.length > 2
+    ? `<button type="button" data-scan-upcoming-more aria-expanded="${activityUpcomingExpanded}">${escapeActivityText(activityUpcomingExpanded
+      ? activityText('scheduler.collapse', '접기')
+      : activityText('scheduler.more_upcoming', `${upcoming.length - 2}개 더 보기`, { count: upcoming.length - 2 }))}</button>`
+    : '';
+  const rows = shown.length ? shown.map(({ item, when }) => {
+    const serverText = when.valid && when.offsetLabel !== headingOffset ? `${when.text} (${when.offsetLabel})` : when.text;
+    const deviceText = when.deviceText ? activityText('scheduler.device_time', `내 기기: ${when.deviceText}`, { time: when.deviceText }) : '';
+    const title = when.valid ? `${when.text} (${when.offsetLabel})${deviceText ? ` · ${deviceText}` : ''}` : when.text;
+    const cron = activityText('scheduler.cron_label', `예약식 ${item.cron}`, { cron: item.cron });
+    // 백그라운드 보완 스캔(LAZY_SCAN_CRON)은 서버가 이름을 한국어로만 주므로 대기열과 같은 이름으로 적는다.
+    // 서버가 kind('library_scan' | 'lazy_scan')를 주면 그것으로, 없는 예전 응답이면 서재가 없는 예약으로 알아본다.
+    const isLazyScan = item.kind ? item.kind === 'lazy_scan' : item.library_id == null;
+    const name = isLazyScan ? activityText('queue.type_lazy', item.name || '') : item.name;
+    return `<div class="scan-activity-upcoming-row"><time datetime="${escapeActivityAttribute(item.next_run_at)}" title="${escapeActivityAttribute(title)}">${escapeActivityText(serverText)}${deviceText ? `<small class="scan-activity-device-time">${escapeActivityText(deviceText)}</small>` : ''}</time><div><strong>${escapeActivityText(name)}</strong><small>${escapeActivityText(libraryTypeName(item.db_type))} · ${escapeActivityText(cron)}</small></div></div>`;
+  }).join('') : `<p class="scan-activity-note">${escapeActivityText(activityText('scheduler.no_upcoming', '등록된 다음 예약이 없습니다.'))}</p>`;
+  const html = `<div class="scan-activity-section-heading"><strong>${escapeActivityText(heading)}</strong>${more}</div>${rows}`;
+  // 상태를 2초마다 다시 그린다. 내용이 같으면 그대로 두어 '더 보기' 버튼의 포커스가 빠지지 않게 한다.
+  if (renderedUpcoming.el === el && renderedUpcoming.html === html) return;
+  const hadFocus = el.contains(document.activeElement) && document.activeElement.matches('[data-scan-upcoming-more]');
+  el.innerHTML = html;
+  renderedUpcoming = { el, html };
+  if (hadFocus) el.querySelector('[data-scan-upcoming-more]')?.focus({ preventScroll: true });
 }
 
 const STATUS_POLL_INTERVAL_MS = 2000;
@@ -186,9 +228,10 @@ function getScanActivityTaskInfo(task, isPending = false, isRecent = false) {
   const dbType = kwargs.db_type || state.currentLibraryType || 'general';
   const rawStage = String(task?.stage || '').trim();
   // 예전 서버 버전이 저장한 내부 enum은 사용자에게 그대로 노출하지 않는다.
-  const stage = rawStage === 'book_scan' ? '도서 파일 처리 중' : rawStage;
+  const stage = rawStage === 'book_scan' ? activityText('notify.activity_stage_book_scan', '도서 파일 처리 중') : rawStage;
+  // 작업 이름·진행·대기 문구는 알림 카드와 같은 키(notify.scan.*)를 쓴다. 서버 단계 글(stage)은 그대로 둔다.
   const names = {
-    library_scan: '카테고리 스캔',
+    library_scan: '서재 스캔',
     metadata_auto_collect: '자동 메타데이터 수집',
     folder_watch: '폴더 감시 스캔',
     cover_scan: '표지 스캔',
@@ -196,28 +239,35 @@ function getScanActivityTaskInfo(task, isPending = false, isRecent = false) {
     batch_book_scan: '선택 도서 스캔',
     gdrive_copy: 'Drive 복사',
   };
+  const known = Object.hasOwn(names, taskType);
   const batchCount = Array.isArray(kwargs.book_ids) ? kwargs.book_ids.length : 0;
   const isSingleBookScan = taskType === 'batch_book_scan' && batchCount === 1;
+  const selectedBooks = count => activityText('notify.scan.selected_books', `선택 도서 ${count}권`, { count });
   const singleBookLabel = isRecent && isSingleBookScan && kwargs.book_title
     ? String(kwargs.book_title)
-    : '도서 1권';
+    : activityText('notify.activity_one_book', '도서 1권');
   const title = taskType === 'batch_book_scan'
-    ? `${task?.library_name ? `${task.library_name} · ` : ''}${isSingleBookScan ? singleBookLabel : `선택 도서 ${batchCount}권`}`
+    ? `${task?.library_name ? `${task.library_name} · ` : ''}${isSingleBookScan ? singleBookLabel : selectedBooks(batchCount)}`
     : task?.library_name
-      || (taskType === 'lazy_scan' ? '전체 시스템' : libraryId != null ? `Library ${libraryId} (${dbType})` : '백그라운드 작업');
-  const taskName = isSingleBookScan ? '도서 스캔' : (names[taskType] || '백그라운드 작업');
-  const statusLabel = task?.status === 'failed' ? '실패' : task?.status === 'cancelled' ? '취소' : '완료';
+      || (taskType === 'lazy_scan' ? activityText('notify.scan.whole_system', '전체 시스템')
+        : libraryId != null ? activityText('notify.scan.library_fallback', `서재 #${libraryId} (${dbType})`, { id: libraryId, db_type: libraryTypeName(dbType) })
+          : activityText('notify.scan.background', '백그라운드 작업'));
+  const taskName = isSingleBookScan ? activityText('notify.activity_book_scan', '도서 스캔')
+    : known ? activityText(`notify.scan.task.${taskType}`, names[taskType]) : activityText('notify.scan.background', '백그라운드 작업');
+  const statusKey = task?.status === 'failed' ? 'failed' : task?.status === 'cancelled' ? 'cancelled' : 'completed';
+  const recentDetail = { completed: ['notify.activity_scan_completed', '스캔 완료'], failed: ['notify.activity_scan_failed', '스캔 실패'],
+    cancelled: ['notify.activity_scan_cancelled', '스캔 취소'] }[statusKey];
+  const phase = isPending ? 'pending' : 'running';
+  const phaseFallback = `${taskName} ${isPending ? '대기 중' : '진행 중'}`;
+  const phaseText = isSingleBookScan ? activityText(`notify.activity_book_scan_${phase}`, phaseFallback)
+    : activityText(`notify.scan.${phase}.${known ? taskType : 'default'}`, phaseFallback);
   let detail = isRecent
-    ? (stage || (statusLabel === '완료' ? '스캔 완료' : `스캔 ${statusLabel}`))
-    : isPending ? (stage || `${taskName} 대기 중`) : stage || `${taskName} 진행 중`;
+    ? (stage || activityText(recentDetail[0], recentDetail[1]))
+    : stage || phaseText;
   if (taskType === 'lazy_scan' && !isRecent) {
     const target = String(kwargs.series_name || '').trim()
-      || (Array.isArray(kwargs.book_ids) && kwargs.book_ids.length ? `선택 도서 ${kwargs.book_ids.length}권` : '');
+      || (Array.isArray(kwargs.book_ids) && kwargs.book_ids.length ? selectedBooks(kwargs.book_ids.length) : '');
     if (target && !detail.includes(target)) detail += ` · ${target}`;
-  }
-  if (taskType === 'metadata_auto_collect' && !isRecent && window.currentUser?.role === 'admin') {
-    const currentTitle = String(task?.current_title || '').trim();
-    if (currentTitle) detail += ` · 현재 처리: ${currentTitle}`;
   }
   return { title, detail };
 }
@@ -234,24 +284,26 @@ function formatScanActivityElapsed(task) {
     if (!started) return '';
     elapsedSeconds = Math.max(0, Math.floor((Date.now() - started.getTime()) / 1000));
   }
-  if (elapsedSeconds < 60) return `${elapsedSeconds}초`;
+  if (elapsedSeconds < 60) return activityText('notify.elapsed.seconds', `${elapsedSeconds}초`, { n: elapsedSeconds });
   const minutes = Math.floor(elapsedSeconds / 60);
-  if (minutes < 60) return `${minutes}분`;
-  return `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`;
+  if (minutes < 60) return activityText('notify.elapsed.minutes', `${minutes}분`, { n: minutes });
+  return activityText('notify.elapsed.hours', `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`, { h: Math.floor(minutes / 60), m: minutes % 60 });
 }
 
 function systemWarningItemHtml(warning) {
   const count = Number(warning?.fail_count || 0);
   const since = warning?.last_ok_at
-    ? `마지막 성공 ${formatRelativeTime(warning.last_ok_at)}`
-    : `첫 실패 ${formatRelativeTime(warning?.first_failed_at)}`;
-  const detail = `${since} · 연속 ${count}회 실패 · ${warning?.message || ''}`;
+    ? activityText('notify.system.last_ok', `마지막 성공 ${formatRelativeTime(warning.last_ok_at)}`, { when: formatRelativeTime(warning.last_ok_at) })
+    : activityText('notify.system.first_failed', `첫 실패 ${formatRelativeTime(warning?.first_failed_at)}`, { when: formatRelativeTime(warning?.first_failed_at) });
+  const failures = activityText('notify.system.fail_count', `연속 ${count}회 실패`, { count });
+  const detail = `${since} · ${failures} · ${warning?.message || ''}`;
+  const titleText = activityText('notify.activity_warning_title', `${warning?.label ?? ''} 실패 중`, { label: warning?.label ?? '' });
   return `<div class="scan-activity-item is-failed is-system-warning" data-role="system-warning">
     <span class="scan-activity-item-icon"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i></span>
     <div class="scan-activity-item-copy">
-      <div class="scan-activity-item-title">${escapeActivityText(warning?.label)} 실패 중</div>
+      <div class="scan-activity-item-title">${escapeActivityText(titleText)}</div>
       <div class="scan-activity-item-detail" title="${escapeActivityAttribute(detail)}">${escapeActivityText(detail)}</div>
-    </div><span class="scan-activity-item-time">경고</span></div>`;
+    </div><span class="scan-activity-item-time">${escapeActivityText(activityText('notify.activity_warning', '경고'))}</span></div>`;
 }
 
 // Keep queue history intact; root outages have a dedicated problem card with a grace period.
@@ -259,7 +311,7 @@ function isRootUnavailableFailure(task) {
   return task?.status === 'failed' && String(task.stage || '').includes('[root_unreachable]');
 }
 
-function renderScanActivity(data) {
+function drawScanActivity(data) {
   latestSystemStatus = data;
   const button = document.getElementById('btn-scan-activity');
   const summary = document.getElementById('scan-activity-summary');
@@ -302,7 +354,7 @@ function renderScanActivity(data) {
   }));
   if (tasks.length === 0 && isActive && Array.isArray(data?.tasks)) {
     data.tasks.forEach(detail => tasks.push({
-      task: { type: 'background', library_name: '시스템 유지보수', stage: detail },
+      task: { type: 'background', library_name: activityText('notify.system.maintenance', '시스템 유지보수'), stage: detail },
       pending: false,
     }));
   }
@@ -322,7 +374,8 @@ function renderScanActivity(data) {
   const attention = visible.filter(({task,recent}) => recent && ['failed','cancelled'].includes(task.status));
   const jobs = visible.filter(item => !item.recent);
   const counts = { all: visible.length + warningCount, attention: attention.length + warningCount, jobs: jobs.length };
-  const labels = { all:'전체', attention:'확인 필요', jobs:'작업' };
+  const labels = { all: activityText('notify.activity_tab_all', '전체'), attention: activityText('notify.activity_tab_attention', '확인 필요'),
+    jobs: activityText('notify.activity_tab_jobs', '작업') };
   document.querySelectorAll('[data-scan-tab]').forEach(el => {
     const tab = el.dataset.scanTab;
     el.textContent = `${labels[tab]} ${counts[tab]}`;
@@ -334,26 +387,33 @@ function renderScanActivity(data) {
   if (indicator) { indicator.textContent = counts.attention || jobs.length || ''; indicator.classList.toggle('has-count', Boolean(counts.attention || jobs.length)); }
   button.classList.toggle('has-warning', counts.attention > 0);
   renderUpcomingActivity();
-  button.title = counts.all > 0 ? `스캔 활동 ${counts.all}건` : '스캔 활동';
-  if (counts.attention) button.title += ` · 확인 필요 ${counts.attention}건`;
+  const attentionText = activityText('notify.activity_attention_count', `확인 필요 ${counts.attention}건`, { count: counts.attention });
+  button.title = counts.all > 0
+    ? activityText('notify.activity_button_count', `스캔 활동 ${counts.all}건`, { count: counts.all })
+    : activityText('header.scan_activity', '스캔 활동');
+  if (counts.attention) button.title += ` · ${attentionText}`;
   document.querySelectorAll('[data-role="scan-activity-mirror"]').forEach(el=>el.classList.toggle('has-warning',counts.attention>0));
   const activeMetadataCount = metadataActivities.filter(task => task?.status === 'running').length;
   const recentMetadataCount = metadataActivities.filter(task => task?.status !== 'running').length;
   const failedMetadataCount = metadataActivities.filter(task => task?.status === 'failed').length;
+  const countText = (key, fallback, count) => activityText(key, fallback, { count });
   summary.textContent = running
-    ? `실행 중 · 대기열 ${pending.length}건`
-    : activeMetadataCount ? `자동 메타데이터 수집 ${activeMetadataCount}건`
-    : pending.length ? `대기열 ${pending.length}건`
-      : failedMetadataCount ? `자동 메타데이터 수집 실패 ${failedMetadataCount}건`
-        : recentMetadataCount ? `자동 메타데이터 수집 완료 ${recentMetadataCount}건`
-        : recentLibraryScans.length ? `최근 카테고리 스캔 ${recentLibraryScans.length}건`
-          : recentBookScans.length ? `최근 도서 스캔 ${recentBookScans.length}건`
-            : jobs.length ? '실행 중' : visible.length ? `최근 이력 ${visible.length}건` : '대기 중';
-  if (counts.attention) summary.textContent += ` · 확인 필요 ${counts.attention}건`;
+    ? countText('notify.activity_summary_running', `실행 중 · 대기열 ${pending.length}건`, pending.length)
+    : activeMetadataCount ? countText('notify.activity_summary_metadata', `자동 메타데이터 수집 ${activeMetadataCount}건`, activeMetadataCount)
+    : pending.length ? countText('notify.activity_summary_queue', `대기열 ${pending.length}건`, pending.length)
+      : failedMetadataCount ? countText('notify.activity_summary_metadata_failed', `자동 메타데이터 수집 실패 ${failedMetadataCount}건`, failedMetadataCount)
+        : recentMetadataCount ? countText('notify.activity_summary_metadata_done', `자동 메타데이터 수집 완료 ${recentMetadataCount}건`, recentMetadataCount)
+        : recentLibraryScans.length ? countText('notify.activity_summary_recent_library', `최근 서재 스캔 ${recentLibraryScans.length}건`, recentLibraryScans.length)
+          : recentBookScans.length ? countText('notify.activity_summary_recent_book', `최근 도서 스캔 ${recentBookScans.length}건`, recentBookScans.length)
+            : jobs.length ? activityText('notify.activity_summary_running_only', '실행 중')
+              : visible.length ? countText('notify.activity_summary_history', `최근 이력 ${visible.length}건`, visible.length)
+                : activityText('notify.summary.idle', '대기 중');
+  if (counts.attention) summary.textContent += ` · ${attentionText}`;
   const warningsHtml = activityTab === 'jobs' ? '' : systemWarnings.map(systemWarningItemHtml).join('') + problemCards.map(card => notificationItemHtml({
     id: card.group_key, kind: 'problem', tone: card.severity === 'action_required' ? 'error' : 'notice',
     source: card.source, title_key: card.title_key,
-    raw_detail: `${card.db_type} · 카테고리 ${card.library_id ?? '-'} · ${card.open_count}건`,
+    raw_detail: activityText('notify.activity_problem_detail', `${card.db_type} · 서재 ${card.library_id ?? '-'} · ${card.open_count}건`,
+      { type: libraryTypeName(card.db_type), id: card.library_id ?? '-', count: card.open_count }),
     updated_at: card.last_seen_at, card, actions: card.actions,
   })).join('');
   let filtered = activityTab === 'jobs' ? jobs : activityTab === 'attention' ? attention : visible;
@@ -363,7 +423,9 @@ function renderScanActivity(data) {
     list.innerHTML = warningsHtml || `
       <div class="scan-activity-empty">
         <i class="fa-regular fa-circle-check" aria-hidden="true"></i>
-        <span>${activityTab === 'attention' ? '확인이 필요한 항목이 없습니다.' : activityTab === 'jobs' ? '진행·대기 중인 작업이 없습니다.' : '표시할 스캔 활동이 없습니다.'}</span>
+        <span>${escapeActivityText(activityTab === 'attention' ? activityText('notify.activity_empty_attention', '확인이 필요한 항목이 없습니다.')
+          : activityTab === 'jobs' ? activityText('notify.activity_empty_jobs', '진행·대기 중인 작업이 없습니다.')
+            : activityText('notify.activity_empty_all', '표시할 스캔 활동이 없습니다.'))}</span>
       </div>`;
     restoreCardExpansions(list);
     return;
@@ -386,10 +448,12 @@ function renderScanActivity(data) {
     const duration = Number.isFinite(started) && Number.isFinite(finished) && finished >= started
       ? formatScanActivityElapsed({elapsed_seconds:(finished-started)/1000}) : '';
     const elapsed = isRecent
-      ? `${recentStatus === 'failed' ? '실패' : recentStatus === 'cancelled' ? '중단' : '완료'}${duration ? ` · ${duration}` : ''}`
+      ? `${recentStatus === 'failed' ? activityText('notify.activity_state_failed', '실패')
+        : recentStatus === 'cancelled' ? activityText('notify.activity_state_cancelled', '중단')
+          : activityText('notify.activity_state_completed', '완료')}${duration ? ` · ${duration}` : ''}`
       : isPending ? '' : formatScanActivityElapsed(task);
     const libId=task.kwargs?.library_id,dbType=task.kwargs?.db_type || 'general';
-    const actions = libId != null ? `<div class="scan-activity-item-actions"><button type="button" data-scan-open="${escapeActivityAttribute(libId)}" data-db-type="${escapeActivityAttribute(dbType)}">카테고리 열기</button>${isRecent && recentStatus !== 'completed' && task.type === 'library_scan' && window.currentUser?.role === 'admin' ? `<button type="button" data-notify-action="rescan_library" data-library-id="${escapeActivityAttribute(libId)}" data-db-type="${escapeActivityAttribute(dbType)}">재스캔</button>` : ''}</div>` : '';
+    const actions = libId != null ? `<div class="scan-activity-item-actions"><button type="button" data-scan-open="${escapeActivityAttribute(libId)}" data-db-type="${escapeActivityAttribute(dbType)}">${escapeActivityText(activityText('notify.activity_open_library', '서재 열기'))}</button>${isRecent && recentStatus !== 'completed' && task.type === 'library_scan' && window.currentUser?.role === 'admin' ? `<button type="button" data-notify-action="rescan_library" data-library-id="${escapeActivityAttribute(libId)}" data-db-type="${escapeActivityAttribute(dbType)}">${escapeActivityText(activityText('notify.activity_rescan', '재스캔'))}</button>` : ''}</div>` : '';
     return `
       <div class="scan-activity-item${itemStateClass}">
         <span class="scan-activity-item-icon">
@@ -399,12 +463,12 @@ function renderScanActivity(data) {
           <div class="scan-activity-item-title" title="${escapeActivityAttribute(info.title)}">${escapeActivityText(info.title)}</div>
           <div class="scan-activity-item-detail" title="${escapeActivityAttribute(info.detail)}">${escapeActivityText(info.detail)}</div>
           ${isRecent && task.finished_at ? `<div class="scan-activity-item-date">${escapeActivityText(formatRelativeTime(task.finished_at, {fallback:''}))}</div>` : ''}
-          ${isRecent && ['failed','cancelled'].includes(recentStatus) && failureReason ? `<div class="scan-activity-failure-reason" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:.78rem;color:var(--app-text-secondary)">원인: ${escapeActivityText(failureReason)}</div>` : ''}
+          ${isRecent && ['failed','cancelled'].includes(recentStatus) && failureReason ? `<div class="scan-activity-failure-reason" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:.78rem;color:var(--app-text-secondary)">${escapeActivityText(activityText('notify.activity_cause', `원인: ${failureReason}`, { reason: failureReason }))}</div>` : ''}
           ${actions}
         </div>
-        <span class="scan-activity-item-side"><span class="scan-activity-item-time">${escapeActivityText(elapsed)}</span>${isRecent ? `<button type="button" class="scan-activity-dismiss" data-scan-dismiss="${escapeActivityAttribute(activityIdentity(task))}" aria-label="이 활동 숨기기" title="표시만 숨깁니다. 서버 이력은 유지됩니다.">×</button>` : ''}</span>
+        <span class="scan-activity-item-side"><span class="scan-activity-item-time">${escapeActivityText(elapsed)}</span>${isRecent ? `<button type="button" class="scan-activity-dismiss" data-scan-dismiss="${escapeActivityAttribute(activityIdentity(task))}" aria-label="${escapeActivityAttribute(activityText('notify.activity_dismiss', '이 활동 숨기기'))}" title="${escapeActivityAttribute(activityText('notify.activity_dismiss_title', '표시만 숨깁니다. 서버 이력은 유지됩니다.'))}">×</button>` : ''}</span>
       </div>`;
-  }).join('') + (more ? '<button type="button" class="scan-activity-more" data-scan-history-more>최근 이력 더 보기</button>' : '');
+  }).join('') + (more ? `<button type="button" class="scan-activity-more" data-scan-history-more>${escapeActivityText(activityText('notify.activity_more_history', '최근 이력 더 보기'))}</button>` : '');
   restoreCardExpansions(list);
 }
 
@@ -423,18 +487,115 @@ function positionScanActivityPopover() {
   });
 }
 
-function setScanActivityPopoverOpen(open) {
+// restoreFocus: 팝오버 안에 키보드 초점이 있을 때 닫히면(Esc, 닫기 단추) 연 단추로 돌려준다.
+// 초점이 밖에 있으면(바깥 클릭 등) 옮기지 않는다.
+function setScanActivityPopoverOpen(open, { restoreFocus = false } = {}) {
   const button = document.getElementById('btn-scan-activity');
   const popover = document.getElementById('scan-activity-popover');
   if (!button || !popover) return;
+  const focusInside = !open && !popover.hidden && popover.contains(document.activeElement);
   popover.hidden = !open;
   button.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (restoreFocus && focusInside) button.focus();
   if (open && latestSystemStatus) renderScanActivity(latestSystemStatus);
   if (open) {
     positionScanActivityPopover();
     refreshSystemStatus();
     loadActivityDetails();
   }
+}
+
+const TABBABLE = 'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex]';
+function tabbableIn(root) {
+  return [...root.querySelectorAll(TABBABLE)].filter(el => el.tabIndex >= 0 && !el.disabled
+    && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
+}
+
+// 다시 그린 뒤 '같은 단추'를 찾는 표식: 태그와 data-*·class 속성(문구·시각 같은 바뀌는 글자는 넣지 않는다).
+function focusSignature(el) {
+  return el.tagName + [...el.attributes].filter(a => a.name.startsWith('data-') || a.name === 'class')
+    .map(a => `${a.name}=${a.value}`).sort().join('|');
+}
+
+// 목록은 상태 감시(작업이 진행 중이면 2초마다)와 탭·더 보기·숨기기 때마다 innerHTML로 통째로 다시 그린다.
+// 그 안의 단추에 키보드 초점이 있었으면 다시 그린 뒤 같은 단추로, 없어졌으면 같은 순서 자리로, 그것도 없으면 선택된 탭으로 돌려준다.
+// 그냥 두면 초점이 문서(body)로 빠진다. 초점이 팝오버 밖이면 아무것도 하지 않는다.
+function keepScanActivityFocus(popover, render) {
+  const active = document.activeElement;
+  if (!popover || !active || active === popover || !popover.contains(active)) {
+    render();
+    return;
+  }
+  const before = tabbableIn(popover);
+  const signature = focusSignature(active);
+  const nth = before.filter(el => focusSignature(el) === signature).indexOf(active);
+  const index = before.indexOf(active);
+  render();
+  if (popover.hidden) return;
+  const after = tabbableIn(popover);
+  if (after.includes(active)) return;
+  const same = after.filter(el => focusSignature(el) === signature);
+  const target = (nth >= 0 && same[Math.min(nth, same.length - 1)])
+    || (index >= 0 && after[Math.min(index, after.length - 1)])
+    || popover.querySelector('[data-scan-tab][aria-pressed="true"]');
+  target?.focus();
+}
+
+function renderScanActivity(data) {
+  keepScanActivityFocus(document.getElementById('scan-activity-popover'), () => drawScanActivity(data));
+}
+
+// 팝오버는 머리말 고정 배치 때문에 body 끝으로 옮겨져 있어서, 그대로 두면 키보드로는 페이지 맨 끝에서야 닿는다.
+// 열려 있는 동안 Tab 순서를 단추 바로 뒤로 이어 준다: 단추 → 팝오버 첫 항목 … 마지막 항목 → 단추 다음 항목(팝오버는 닫는다).
+function bridgeScanActivityTabOrder(button, popover) {
+  button.addEventListener('keydown', event => {
+    if (event.key !== 'Tab' || event.shiftKey || popover.hidden) return;
+    const first = tabbableIn(popover)[0];
+    if (!first) return;
+    event.preventDefault();
+    first.focus();
+  });
+  popover.addEventListener('keydown', event => {
+    if (event.key !== 'Tab' || popover.hidden) return;
+    const items = tabbableIn(popover);
+    if (!items.length) return;
+    if (event.shiftKey && document.activeElement === items[0]) {
+      event.preventDefault();
+      button.focus();
+      return;
+    }
+    if (event.shiftKey || document.activeElement !== items[items.length - 1]) return;
+    const page = tabbableIn(document.body).filter(el => !popover.contains(el));
+    const at = page.indexOf(button);
+    const next = at >= 0 ? page[at + 1] : null;
+    if (!next) return;
+    event.preventDefault();
+    setScanActivityPopoverOpen(false);
+    next.focus();
+  });
+}
+
+// 패널의 고정 글자 중 data-i18n으로 바꿀 수 없는 것(닫기 이름, 필터 이름, 횟수가 붙는 탭)과 목록을 화면 언어로 다시 쓴다.
+function relabelScanActivity() {
+  const close = document.getElementById('btn-close-scan-activity');
+  if (close) {
+    const label = activityText('common.close', '닫기');
+    close.setAttribute('aria-label', label);
+    close.title = label;
+  }
+  document.querySelector('#scan-activity-popover .scan-activity-tabs')
+    ?.setAttribute('aria-label', activityText('notify.activity_filter', '스캔 활동 필터'));
+  if (latestSystemStatus) {
+    renderScanActivity(latestSystemStatus);
+    return;
+  }
+  const labels = { all: ['notify.activity_tab_all', '전체'], attention: ['notify.activity_tab_attention', '확인 필요'], jobs: ['notify.activity_tab_jobs', '작업'] };
+  document.querySelectorAll('[data-scan-tab]').forEach((el) => {
+    const label = labels[el.dataset.scanTab];
+    if (label) el.textContent = activityText(label[0], label[1]);
+  });
+  const summary = document.getElementById('scan-activity-summary');
+  if (summary) summary.textContent = activityText('notify.summary.idle', '대기 중');
 }
 
 function initScanActivityPopover() {
@@ -454,7 +615,8 @@ function initScanActivityPopover() {
     event.stopPropagation();
     setScanActivityPopoverOpen(popover.hidden);
   });
-  closeButton.addEventListener('click', () => setScanActivityPopoverOpen(false));
+  closeButton.addEventListener('click', () => setScanActivityPopoverOpen(false, { restoreFocus: true }));
+  bridgeScanActivityTabOrder(button, popover);
   const footer=document.querySelector('.scan-activity-footer');
   if(footer)footer.hidden=window.currentUser?.role !== 'admin';
   popover.addEventListener('click', async event => {
@@ -473,14 +635,16 @@ function initScanActivityPopover() {
     }
     if(event.target.closest('#btn-scan-activity-settings')){
       setScanActivityPopoverOpen(false);
-      window.selectCategory?.('settings');
-      document.querySelector('.settings-tab-btn[data-settings-tab="schedule"]')?.click();
+      window.selectCategory?.('settings', false, {settingsTab: 'schedule'});
     }
   });
   popover.addEventListener('click', event => event.stopPropagation());
+  relabelScanActivity();
+  document.addEventListener('i18nReady', relabelScanActivity);
+  window.addEventListener('bookoasis_language_changed', relabelScanActivity);
   document.addEventListener('click', () => setScanActivityPopoverOpen(false));
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') setScanActivityPopoverOpen(false);
+    if (event.key === 'Escape') setScanActivityPopoverOpen(false, { restoreFocus: true });
   });
 }
 

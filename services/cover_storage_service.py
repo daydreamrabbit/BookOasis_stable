@@ -112,19 +112,24 @@ def start_migration():
     source = DEFAULT_COVERS_DIR
 
     if os.path.abspath(source) == os.path.abspath(dest):
-        return False, '커버 저장 경로가 기본값과 동일합니다 (이관할 대상이 없습니다). 먼저 다른 경로를 설정하세요.'
+        return False, 'cover_migration_same_root'
 
     with _migration_lock:
         if _migration_status['status'] == 'running':
-            return False, '이미 이관이 진행 중입니다.'
+            return False, 'cover_migration_running'
         if not os.path.isdir(source):
-            return False, '기본 커버 디렉토리가 존재하지 않습니다 (이관할 파일이 없습니다).'
+            return False, 'cover_migration_source_missing'
         total = sum(len(files) for _, _, files in os.walk(source))
         _migration_status = {
             'status': 'running', 'moved': 0, 'total': total,
             'error': None, 'source': source, 'dest': dest,
         }
 
-    thread = threading.Thread(target=_run_migration, args=(source, dest), daemon=True)
-    thread.start()
+    try:
+        thread = threading.Thread(target=_run_migration, args=(source, dest), daemon=True)
+        thread.start()
+    except Exception:
+        with _migration_lock:
+            _migration_status.update(status='error', error='cover_migration_start_failed')
+        raise
     return True, None

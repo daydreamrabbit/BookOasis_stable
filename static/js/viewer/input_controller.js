@@ -1,6 +1,7 @@
 // input_controller.js - keyboard/wheel/hotspot/click input handlers for viewer
 import { state } from '../state.js';
 import { getTapDirection } from './tap_direction.js';
+import { isEditingKeyEvent, keyEventOrigin } from '../utils/key_target.js';
 
 let _deps = {
   toggleFullscreenViewer: null,
@@ -109,11 +110,12 @@ function getPannableComicImage() {
 
 function handleViewerKeydown(e) {
   const viewerModal = document.getElementById('media-viewer-modal');
-  if (!viewerModal || viewerModal.style.display !== 'flex') return;
+  if (!viewerModal || viewerModal.style.display !== 'flex' || e.defaultPrevented) return;
 
-  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.target.isContentEditable)) {
-    return;
-  }
+  // 입력칸·글상자·고르기 상자에서 누른 키는 그 칸의 것이다. 듣기 설정처럼 Shadow DOM 안에 있는 칸도
+  // 실제로 키를 받은 요소로 판단한다(utils/key_target.js). 입력기 조합 중인 키도 넘기지 않는다.
+  if (isEditingKeyEvent(e)) return;
+  const origin = keyEventOrigin(e);
 
   // 이미지 그리기 모드에서는 키보드 페이지 넘김을 잠시 멈춘다.
   // Escape는 그리기 모드만 종료하고 뷰어 자체는 닫지 않는다.
@@ -121,150 +123,110 @@ function handleViewerKeydown(e) {
     if (e.key === 'Escape') {
       e.preventDefault();
       window.toggleDrawingMode?.();
-    } else if (!e.target?.closest?.('button')) {
+    } else if (!origin?.closest?.('button')) {
       e.preventDefault();
     }
     return;
   }
-
-  // 커스텀 매핑 키 (기본값 + localStorage 커스텀 지정키)
-  const customNextKeys = (localStorage.getItem('custom_key_next') || 'ArrowRight,Space,PageDown,VolumeDown,ChannelDown,AudioVolumeDown').split(',').map(k => k.trim().toLowerCase());
-  const customPrevKeys = (localStorage.getItem('custom_key_prev') || 'ArrowLeft,PageUp,VolumeUp,ChannelUp,AudioVolumeUp').split(',').map(k => k.trim().toLowerCase());
-  const customCloseKeys = (localStorage.getItem('custom_key_close') || 'Escape').split(',').map(k => k.trim().toLowerCase());
-  const customDashboardKeys = (localStorage.getItem('custom_key_dashboard') || 'Home').split(',').map(k => k.trim().toLowerCase());
 
   const rawKey = (e.key || '').toLowerCase();
   const codeKey = (e.code || '').toLowerCase();
-  // Explicit bindings win over built-in arrows, F/H and Escape. Keep literal Space.
-  if (!e.ctrlKey && !e.altKey && !e.metaKey) {
-    for (const [setting, action] of [['next', 'nextPage'], ['prev', 'prevPage'],
-      ['close', 'closeMediaViewer'], ['dashboard', 'closeMediaViewer']]) {
-      const saved = localStorage.getItem(`custom_key_${setting}`);
-      if (saved !== null && saved.split(',').some(key => {
-        const normalized = key === ' ' ? 'space' : key.trim().toLowerCase();
-        return normalized === rawKey || normalized === codeKey || (normalized === 'space' && rawKey === ' ');
-      })) {
-        e.preventDefault();
-        callDep(action);
-        if (setting === 'dashboard') window.showDashboardView?.();
-        return;
-      }
-    }
+  const isKey = key => rawKey === key || codeKey === key;
+  const isSpaceKey = rawKey === ' ' || isKey('space');
+  const isArrowRight = isKey('arrowright');
+  const isArrowLeft = isKey('arrowleft');
+  const isEnterKey = isKey('enter') || rawKey === 'return';
+  const altHome = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && isKey('home');
+  if (!altHome && (e.ctrlKey || e.altKey || e.metaKey)) return;
+  if ((isSpaceKey || isEnterKey) && viewerModal.contains?.(e.target) && origin?.closest?.('button, a[href], summary, [role="button"]')) return;
+
+  // Older clients stored comma-separated aliases. A newly recorded comma or
+  // space is the complete literal value of a single hardware key.
+  function matchesSaved(setting) {
+    const saved = localStorage.getItem('custom_key_' + setting);
+    if (!saved) return false;
+    const keys = saved === ',' ? [saved] : saved.split(',');
+    return keys.some(value => {
+      const key = value === ' ' ? 'space' : value.trim().toLowerCase();
+      return key && (isKey(key) || (key === 'space' && isSpaceKey));
+    });
   }
-
-  // 스페이스바, 화살표, 페이지키, 엔터 등 이중 교차 검증
-  const isSpaceKey = rawKey === ' ' || rawKey === 'space' || codeKey === 'space';
-  const isArrowRight = rawKey === 'arrowright' || codeKey === 'arrowright';
-  const isArrowLeft = rawKey === 'arrowleft' || codeKey === 'arrowleft';
-  const isPageDown = rawKey === 'pagedown' || codeKey === 'pagedown';
-  const isPageUp = rawKey === 'pageup' || codeKey === 'pageup';
-  const isEscapeKey = rawKey === 'escape' || codeKey === 'escape';
-  const isEnterKey = rawKey === 'enter' || rawKey === 'return' || codeKey === 'enter';
-
-  // [다음 편 이어서 보기 모달] 노출 중 물리키 및 단축키 핸들링
+  const binding = ['next', 'prev', 'close', 'dashboard'].find(matchesSaved);
+  const volumeDown = ['volumedown', 'channeldown', 'audiovolumedown'].some(isKey);
+  const volumeUp = ['volumeup', 'channelup', 'audiovolumeup'].some(isKey);
   const nextModal = document.getElementById('viewer-next-episode-modal');
   if (nextModal && nextModal.style.display !== 'none' && nextModal.style.display !== '') {
-    const confirmBtn = document.getElementById('viewer-next-episode-confirm-btn');
-    const cancelBtn = document.getElementById('viewer-next-episode-cancel-btn');
-
-    if (isEscapeKey || customCloseKeys.includes(rawKey) || customCloseKeys.includes(codeKey)) {
+    // Keep Tab navigation and button activation native while this dialog is open.
+    if (isKey('tab') || e.shiftKey || altHome) return;
+    let button;
+    if (binding === 'close' || (!binding && isKey('escape'))) {
+      button = document.getElementById('viewer-next-episode-cancel-btn');
+    } else if (binding === 'next' || binding === 'prev' || (!binding &&
+        (isEnterKey || isSpaceKey || isArrowRight || isArrowLeft || isKey('pagedown') || isKey('pageup') || volumeDown || volumeUp))) {
+      button = document.getElementById('viewer-next-episode-confirm-btn');
+    }
+    if (button) {
       e.preventDefault();
-      if (cancelBtn) cancelBtn.click();
-      return;
-    }
-
-    const isNavKeyHit = isEnterKey || isSpaceKey || isArrowRight || isArrowLeft || isPageDown || isPageUp ||
-                        customNextKeys.some(k => k === rawKey || k === codeKey || (k === 'space' && isSpaceKey)) ||
-                        customPrevKeys.some(k => k === rawKey || k === codeKey || (k === 'space' && isSpaceKey));
-
-    if (isNavKeyHit && confirmBtn) {
-      e.preventDefault();
-      confirmBtn.click();
-      return;
-    }
-  }
-
-  if (e.key === 'f' || e.key === 'F' || codeKey === 'keyf') {
-    e.preventDefault();
-    callDep('toggleFullscreenViewer');
-    return;
-  }
-
-  // 형광펜 모드 토글 (EPUB/TXT 전용). 브라우저가 예약해 쓰는 조합(Ctrl/Alt+H 등)과 겹치지
-  // 않도록 아무 보조키 없는 단순 'H'만 쓰고, Ctrl/Alt/Meta가 눌려있으면 무시한다.
-  const fmt = (state.currentViewerFormat || '').toLowerCase();
-  if ((fmt === 'epub' || fmt === 'txt') && (e.key === 'h' || e.key === 'H' || codeKey === 'keyh')
-      && !e.ctrlKey && !e.altKey && !e.metaKey) {
-    e.preventDefault();
-    window.toggleHighlightMode?.();
-    return;
-  }
-
-  if (isEscapeKey || customCloseKeys.includes(rawKey) || customCloseKeys.includes(codeKey)) {
-    const inFullscreen = !!(
-      viewerModal.classList.contains('fullscreen-mode') ||
-      (typeof _deps.isViewerInFullscreen === 'function' && _deps.isViewerInFullscreen())
-    );
-    e.preventDefault();
-    if (inFullscreen) {
-      callDep('toggleFullscreenViewer');
-    } else {
-      callDep('closeMediaViewer');
+      button.click();
     }
     return;
   }
 
-  if (customDashboardKeys.includes(rawKey) || customDashboardKeys.includes(codeKey) || (e.altKey && (rawKey === 'home' || codeKey === 'home'))) {
-    e.preventDefault();
-    callDep('closeMediaViewer');
-    if (typeof window.showDashboardView === 'function') window.showDashboardView();
-    return;
-  }
-
-  // Shift + Space/좌우 방향키: 2쪽보기 정렬을 한 장 밀어서 보정 (예: (9,10)(11,12) → (10,11)).
-  // 일반 다음/이전 넘김(같은 키, Shift 없음)보다 먼저 가로채야 한다.
   if (e.shiftKey && (isSpaceKey || isArrowRight || isArrowLeft)) {
     e.preventDefault();
     callDep('shiftSpreadByOne');
     return;
   }
-
-  const isRtl = isViewerRtlFlowActive();
-
-  // 화살표 키는 아래 3번에서 읽는 방향(RTL/LTR)에 따라 별도로 분기 처리하므로,
-  // 커스텀 Next/Prev 키 기본값에 포함된 ArrowRight/ArrowLeft는 여기서 매칭 대상에서 제외한다.
-  // (제외하지 않으면 이 매칭이 먼저 걸려 아래 RTL 분기가 항상 무시됨)
-  const isDirectionalArrowKey = (k) => k === 'arrowright' || k === 'arrowleft';
-
-  // 안드로이드 태블릿/e-ink 리더 기종마다 볼륨·채널 키를 반대 방향으로 매핑해서 보내는 경우가 있어
-  // (제조사 표준이 없음), "내 설정"에서 켤 수 있는 반전 토글로 여기서만 별도 보정한다.
-  // (일반 커스텀 Next/Prev 목록 매칭에서는 제외하고 아래에서 방향을 직접 계산)
-  const VOLUME_DOWN_KEYS = ['volumedown', 'channeldown', 'audiovolumedown'];
-  const VOLUME_UP_KEYS = ['volumeup', 'channelup', 'audiovolumeup'];
-  const isHwVolumeKey = (k) => VOLUME_DOWN_KEYS.includes(k) || VOLUME_UP_KEYS.includes(k);
-  const isVolumeDownKey = VOLUME_DOWN_KEYS.includes(rawKey) || VOLUME_DOWN_KEYS.includes(codeKey);
-  const isVolumeUpKey = VOLUME_UP_KEYS.includes(rawKey) || VOLUME_UP_KEYS.includes(codeKey);
-  const reverseHwNavKeys = localStorage.getItem('viewer_reverse_hw_nav_keys') === '1';
-
-  // 1. 스페이스바, PageDown, 커스텀 Next 키는 읽는 방향에 상관없이 무조건 '다음 스토리 내용(nextPage)'
-  const isForwardAction = isSpaceKey || isPageDown ||
-                          customNextKeys.some(k => !isDirectionalArrowKey(k) && !isHwVolumeKey(k) && (k === rawKey || k === codeKey || (k === 'space' && isSpaceKey))) ||
-                          (reverseHwNavKeys ? isVolumeUpKey : isVolumeDownKey);
-
-  // 2. PageUp, 커스텀 Prev 키는 읽는 방향에 상관없이 무조건 '이전 스토리 내용(prevPage)'
-  const isBackwardAction = isPageUp ||
-                           customPrevKeys.some(k => !isDirectionalArrowKey(k) && !isHwVolumeKey(k) && (k === rawKey || k === codeKey || (k === 'space' && isSpaceKey))) ||
-                           (reverseHwNavKeys ? isVolumeDownKey : isVolumeUpKey);
-
-  if (isForwardAction) {
+  // A shifted printable character (such as "<") is itself a valid physical key.
+  if (e.shiftKey && rawKey.length !== 1) return;
+  function runAction(action) {
+    if (e.isTrusted && (action === 'prevPage' || action === 'nextPage')) {
+      document.dispatchEvent(new CustomEvent('viewer-keyboard-page', { detail: action }));
+    }
+    callDep(action);
+  }
+  if (altHome || binding === 'dashboard' || (!binding && !localStorage.getItem('custom_key_dashboard') && isKey('home'))) {
     e.preventDefault();
-    callDep('nextPage');
+    callDep('closeMediaViewer', false);
+    if (!document.body.classList.contains('kiosk-mode')) {
+      window.selectCategory?.('home', false, { replaceViewerHistory: true });
+    }
+    return;
+  }
+  if (binding) {
+    e.preventDefault();
+    runAction({ next: 'nextPage', prev: 'prevPage', close: 'closeMediaViewer' }[binding]);
+    return;
+  }
+  if (isKey('f') || codeKey === 'keyf') {
+    e.preventDefault();
+    callDep('toggleFullscreenViewer');
+    return;
+  }
+  const fmt = (state.currentViewerFormat || '').toLowerCase();
+  if ((fmt === 'epub' || fmt === 'txt') && (isKey('h') || codeKey === 'keyh')) {
+    e.preventDefault();
+    window.toggleHighlightMode?.();
     return;
   }
 
-  if (isBackwardAction) {
+  if (isKey('escape')) {
+    const inFullscreen = viewerModal.classList.contains('fullscreen-mode') || callDep('isViewerInFullscreen');
     e.preventDefault();
-    callDep('prevPage');
+    callDep(inFullscreen ? 'toggleFullscreenViewer' : 'closeMediaViewer');
+    return;
+  }
+
+  const isRtl = isViewerRtlFlowActive();
+  const reverseHwNavKeys = localStorage.getItem('viewer_reverse_hw_nav_keys') === '1';
+  if (isSpaceKey || isKey('pagedown') || (reverseHwNavKeys ? volumeUp : volumeDown)) {
+    e.preventDefault();
+    runAction('nextPage');
+    return;
+  }
+  if (isKey('pageup') || (reverseHwNavKeys ? volumeDown : volumeUp)) {
+    e.preventDefault();
+    runAction('prevPage');
     return;
   }
 
@@ -272,9 +234,9 @@ function handleViewerKeydown(e) {
   if (isArrowRight) {
     e.preventDefault();
     if (isRtl) {
-      callDep('prevPage'); // RTL(일본만화): 오른쪽 화살표는 이전 내용
+      runAction('prevPage'); // RTL(일본만화): 오른쪽 화살표는 이전 내용
     } else {
-      callDep('nextPage'); // LTR(일반도서): 오른쪽 화살표는 다음 내용
+      runAction('nextPage'); // LTR(일반도서): 오른쪽 화살표는 다음 내용
     }
     return;
   }
@@ -282,26 +244,46 @@ function handleViewerKeydown(e) {
   if (isArrowLeft) {
     e.preventDefault();
     if (isRtl) {
-      callDep('nextPage'); // RTL(일본만화): 왼쪽 화살표는 다음 내용
+      runAction('nextPage'); // RTL(일본만화): 왼쪽 화살표는 다음 내용
     } else {
-      callDep('prevPage'); // LTR(일반도서): 왼쪽 화살표는 이전 내용
+      runAction('prevPage'); // LTR(일반도서): 왼쪽 화살표는 이전 내용
     }
     return;
   }
+}
+
+// A hardware modifier pressed alone is an existing valid mapping. Dispatch on
+// release so using the same key in a browser or reader chord never turns a page.
+function bindViewerKeyboard(doc) {
+  let pendingModifier;
+  doc.addEventListener('keydown', e => {
+    const modifier = ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key);
+    if (!e.repeat) {
+      const count = [e.shiftKey, e.ctrlKey, e.altKey, e.metaKey].filter(Boolean).length;
+      pendingModifier = modifier && count === 1 && document.getElementById('media-viewer-modal')?.style.display === 'flex'
+        ? e.key : null;
+    }
+    if (!modifier) handleViewerKeydown(e);
+  });
+  doc.addEventListener('keyup', e => {
+    if (pendingModifier === e.key) handleViewerKeydown(e);
+    pendingModifier = null;
+  });
+  doc.defaultView?.addEventListener('blur', () => { pendingModifier = null; });
 }
 
 export function initKeyboardListener() {
   if (keyboardListenerInitialized) return;
   keyboardListenerInitialized = true;
 
-  document.addEventListener('keydown', handleViewerKeydown);
+  bindViewerKeyboard(document);
 
   // Attach keydown listener bridge to iframe document (for EPUB etc)
   document.addEventListener('click', () => {
     const iframe = document.querySelector('#epub-render-area iframe');
     if (iframe && iframe.contentDocument && !iframe.contentDocument.__keyboardBridgeInited) {
       iframe.contentDocument.__keyboardBridgeInited = true;
-      iframe.contentDocument.addEventListener('keydown', handleViewerKeydown);
+      bindViewerKeyboard(iframe.contentDocument);
     }
   }, true);
 

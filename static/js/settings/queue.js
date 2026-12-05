@@ -1,7 +1,18 @@
 // settings/queue.js - 스캔 대기열(Queue) 상태 조회 및 관리 모듈
+import { errorReference, stripErrorReference } from '../app_state.js';
 
 window.queueRefreshInterval = null;
 const escapeQueueText = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// 실패 알림: 앞말(queue.*_fail) 뒤에 서버가 번역한 문장을 붙이고, 문의 번호는 한 번만 따로 적는다.
+function queueFailureText(prefixKey, prefixFallback, data) {
+    const t = (key, fallback) => (window.i18n ? window.i18n.t(key, {}, fallback) : fallback);
+    const reference = errorReference(data);
+    const detail = stripErrorReference(String(data?.error || ''), reference);
+    const message = `${t(prefixKey, prefixFallback)}${detail}`;
+    return reference ? `${message}
+${t('common.error_reference_label', '문의 번호')}: ${reference}` : message;
+}
 
 function initQueueDelegation() {
     if (window.__queueDelegationBound) return;
@@ -61,25 +72,25 @@ export async function loadQueueStatus() {
         console.error("Failed to fetch queue status", error);
         const tbody = document.getElementById('queue-table-body');
         if (tbody) {
-            tbody.innerHTML = `<tr data-queue-error="true"><td colspan="5" style="padding: 2rem; text-align: center; color: #ef4444;"><i class="fa-solid fa-triangle-exclamation"></i> ${window.i18n ? window.i18n.t('queue.load_error') : '대기열 정보를 불러오지 못했습니다.'}</td></tr>`;
+            tbody.innerHTML = `<tr role="row" data-queue-error="true"><td role="cell" colspan="5" style="padding: 2rem; text-align: center; color: #ef4444;"><i aria-hidden="true" class="fa-solid fa-triangle-exclamation"></i> ${window.i18n ? window.i18n.t('queue.load_error') : '대기열 정보를 불러오지 못했습니다.'}</td></tr>`;
         }
     }
 }
 window.loadQueueStatus = loadQueueStatus;
 
 function getQueueTaskTypeName(type, t) {
-    if (type === 'library_scan') return `<span style="color: #60a5fa;"><i class="fa-solid fa-folder-tree"></i> ${t('queue.type_lib')}</span>`;
-    if (type === 'cover_scan') return `<span style="color: #4ade80;"><i class="fa-solid fa-image"></i> ${t('queue.type_cover')}</span>`;
-    if (type === 'lazy_scan') return `<span style="color: var(--app-accent-hover);"><i class="fa-solid fa-moon"></i> ${t('queue.type_lazy')}</span>`;
-    if (type === 'batch_book_scan') return `<span style="color: #fbbf24;"><i class="fa-solid fa-book-open"></i> ${t('queue.type_batch_book_scan')}</span>`;
+    if (type === 'library_scan') return `<span style="color: #60a5fa;"><i aria-hidden="true" class="fa-solid fa-folder-tree"></i> ${t('queue.type_lib')}</span>`;
+    if (type === 'cover_scan') return `<span style="color: #4ade80;"><i aria-hidden="true" class="fa-solid fa-image"></i> ${t('queue.type_cover')}</span>`;
+    if (type === 'lazy_scan') return `<span style="color: var(--app-accent-text);"><i aria-hidden="true" class="fa-solid fa-moon"></i> ${t('queue.type_lazy')}</span>`;
+    if (type === 'batch_book_scan') return `<span style="color: #fbbf24;"><i aria-hidden="true" class="fa-solid fa-book-open"></i> ${t('queue.type_batch_book_scan')}</span>`;
     return type;
 }
 
 function getQueueStageBadge(task, t) {
     if (task.role === 'pending') {
         return `
-            <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 4px; background-color: rgba(255, 255, 255, 0.1); color: var(--app-text-muted); font-size: 0.85rem;">
-                <i class="fa-solid fa-hourglass-half"></i> ${t('queue.status_pending')}
+            <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 4px; background-color: rgba(255, 255, 255, 0.1); color: var(--app-text-secondary); font-size: 0.85rem;">
+                <i aria-hidden="true" class="fa-solid fa-hourglass-half"></i> ${t('queue.status_pending')}
             </span>
         `;
     }
@@ -87,7 +98,7 @@ function getQueueStageBadge(task, t) {
     if (task.stage === 'vfs_refresh') {
         return `
             <span style="display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 6px 12px; border-radius: 6px; background-color: rgba(59, 130, 246, 0.15); color: #60a5fa; font-size: 0.82rem; font-weight: 600; line-height: 1.3; text-align: center; width: 100%; box-sizing: border-box;">
-                <span><i class="fa-solid fa-spinner fa-spin"></i> ${t('queue.status_running')}</span>
+                <span><i aria-hidden="true" class="fa-solid fa-spinner fa-spin"></i> ${t('queue.status_running')}</span>
                 <span style="font-size: 0.72rem; opacity: 0.85;">(${t('queue.status_vfs') || 'VFS 갱신'})</span>
             </span>
         `;
@@ -95,8 +106,8 @@ function getQueueStageBadge(task, t) {
 
     if (task.stage === 'book_scan' || task.stage === 'db_scan') {
         return `
-            <span style="display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 6px 12px; border-radius: 6px; background-color: color-mix(in srgb, var(--app-accent) 15%, transparent); color: var(--app-accent-hover); font-size: 0.82rem; font-weight: 600; line-height: 1.3; text-align: center; width: 100%; box-sizing: border-box;">
-                <span><i class="fa-solid fa-spinner fa-spin"></i> ${t('queue.status_running')}</span>
+            <span style="display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 6px 12px; border-radius: 6px; background-color: color-mix(in srgb, var(--app-accent) 15%, transparent); color: var(--app-accent-text); font-size: 0.82rem; font-weight: 600; line-height: 1.3; text-align: center; width: 100%; box-sizing: border-box;">
+                <span><i aria-hidden="true" class="fa-solid fa-spinner fa-spin"></i> ${t('queue.status_running')}</span>
                 <span style="font-size: 0.72rem; opacity: 0.85;">(${t('queue.status_books') || t('queue.status_scan') || '도서 스캔'})</span>
             </span>
         `;
@@ -104,7 +115,7 @@ function getQueueStageBadge(task, t) {
 
     return `
         <span style="display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 6px; background-color: rgba(59, 130, 246, 0.15); color: #60a5fa; font-size: 0.82rem; font-weight: 600; justify-content: center; width: 100%; box-sizing: border-box;">
-            <i class="fa-solid fa-spinner fa-spin"></i> ${t('queue.status_running')}
+            <i aria-hidden="true" class="fa-solid fa-spinner fa-spin"></i> ${t('queue.status_running')}
         </span>
     `;
 }
@@ -115,7 +126,7 @@ function getQueueCancelButton(task, t) {
         const dbType = task.kwargs.db_type || 'general';
         return `
             <button class="action-btn" data-role="queue-cancel-running" data-library-id="${libId}" data-db-type="${dbType}" style="margin-left: 8px; padding: 2px 6px; background-color: rgba(239, 68, 68, 0.2); border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 4px; color: #fca5a5; font-size: 0.75rem; cursor: pointer; transition: all 0.2s; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px;">
-                <i class="fa-solid fa-circle-stop"></i> ${t('queue.btn_cancel') || '취소'}
+                <i aria-hidden="true" class="fa-solid fa-circle-stop"></i> ${t('queue.btn_cancel') || '취소'}
             </button>
         `;
     }
@@ -123,7 +134,7 @@ function getQueueCancelButton(task, t) {
     if (task.role === 'running' && task.type === 'lazy_scan' && task.key) {
         return `
             <button class="action-btn" data-role="queue-cancel-running-task" data-task-id="${String(task.key).replace(/"/g, '&quot;')}" style="margin-left: 8px; padding: 2px 6px; background-color: rgba(239, 68, 68, 0.2); border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 4px; color: #fca5a5; font-size: 0.75rem; cursor: pointer; transition: all 0.2s; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px;">
-                <i class="fa-solid fa-circle-stop"></i> ${t('queue.btn_cancel') || '중지'}
+                <i aria-hidden="true" class="fa-solid fa-circle-stop"></i> ${t('queue.btn_cancel') || '중지'}
             </button>
         `;
     }
@@ -150,29 +161,32 @@ function normalizeQueueRows(queueData) {
     return rows;
 }
 
+// 칸의 순서(순번, 상태, 작업 종류, 대상, 시각)는 좁은 화면 배치(css/settings_operations.css)가 nth-child로 쓴다.
+// role="cell": 좁은 화면에서 행을 카드로 쌓아도 화면 낭독기가 표의 칸으로 읽게 한다. 이 표는 stacked_table.js가
+// 건드리지 않으므로(아래 renderQueueTable이 innerHTML을 비교한다) 여기에 직접 적는다.
 function buildQueueRowInnerHtml(task, index, t) {
     const statusHtml = getQueueStageBadge(task, t);
     const cancelButton = getQueueCancelButton(task, t);
 
     if (task.role === 'running') {
         return `
-            <td style="padding: 1rem; color: var(--app-text-primary);">${index}</td>
-            <td style="padding: 1rem;">${statusHtml}</td>
-            <td style="padding: 1rem; color: var(--app-text-primary);">${getQueueTaskTypeName(task.type, t)}</td>
-            <td style="padding: 1rem; color: var(--app-text-primary); font-weight: 500;">${escapeQueueText(task.library_name || t('queue.system'))}</td>
-            <td style="padding: 1rem; color: var(--app-text-muted); font-size: 0.85rem;"><div class="queue-row-layout queue-row-meta">
-                <span>시작: ${task.started_at || '-'}</span>
+            <td role="cell" style="padding: 1rem; color: var(--app-text-primary);">${index}</td>
+            <td role="cell" style="padding: 1rem;">${statusHtml}</td>
+            <td role="cell" style="padding: 1rem; color: var(--app-text-primary);">${getQueueTaskTypeName(task.type, t)}</td>
+            <td role="cell" style="padding: 1rem; color: var(--app-text-primary); font-weight: 500;">${escapeQueueText(task.library_name || t('queue.system'))}</td>
+            <td role="cell" style="padding: 1rem; color: var(--app-text-secondary); font-size: 0.85rem;"><div class="queue-row-layout queue-row-meta">
+                <span>${escapeQueueText(t('queue.started_at', { time: task.started_at || '-' }, `시작: ${task.started_at || '-'}`))}</span>
                 ${cancelButton}
             </div></td>
         `;
     }
 
     return `
-        <td style="padding: 1rem; color: var(--app-text-muted);">${index}</td>
-        <td style="padding: 1rem;"><div class="queue-row-layout">${statusHtml}${cancelButton}</div></td>
-        <td style="padding: 1rem; color: var(--app-text-primary);">${getQueueTaskTypeName(task.type, t)}</td>
-        <td style="padding: 1rem; color: var(--app-text-primary);">${escapeQueueText(task.library_name || t('queue.system'))}</td>
-        <td style="padding: 1rem; color: var(--app-text-muted); font-size: 0.85rem;">등록: ${task.enqueued_at || '-'}</td>
+        <td role="cell" style="padding: 1rem; color: var(--app-text-secondary);">${index}</td>
+        <td role="cell" style="padding: 1rem;"><div class="queue-row-layout">${statusHtml}${cancelButton}</div></td>
+        <td role="cell" style="padding: 1rem; color: var(--app-text-primary);">${getQueueTaskTypeName(task.type, t)}</td>
+        <td role="cell" style="padding: 1rem; color: var(--app-text-primary);">${escapeQueueText(task.library_name || t('queue.system'))}</td>
+        <td role="cell" style="padding: 1rem; color: var(--app-text-secondary); font-size: 0.85rem;">${escapeQueueText(t('queue.enqueued_at', { time: task.enqueued_at || '-' }, `등록: ${task.enqueued_at || '-'}`))}</td>
     `;
 }
 
@@ -194,7 +208,7 @@ function renderQueueTable(queueData) {
 
     const rows = normalizeQueueRows(queueData);
     if (rows.length === 0) {
-        tbody.innerHTML = `<tr data-queue-empty="true"><td colspan="5" style="padding: 3rem; text-align: center; color: var(--app-text-muted);"><i class="fa-solid fa-check-circle" style="font-size: 2rem; margin-bottom: 1rem; display: block; color: #22c55e;"></i>${t('queue.empty')}</td></tr>`;
+        tbody.innerHTML = `<tr role="row" data-queue-empty="true"><td role="cell" colspan="5" style="padding: 3rem; text-align: center; color: var(--app-text-secondary);"><i aria-hidden="true" class="fa-solid fa-check-circle" style="font-size: 2rem; margin-bottom: 1rem; display: block; color: #22c55e;"></i>${t('queue.empty')}</td></tr>`;
         return;
     }
 
@@ -215,6 +229,7 @@ function renderQueueTable(queueData) {
         let row = existingRows.get(task.domKey);
         if (!row) {
             row = document.createElement('tr');
+            row.setAttribute('role', 'row');
             row.dataset.queueKey = task.domKey;
         }
 
@@ -255,7 +270,7 @@ export async function cancelRunningScan(libraryId, dbType) {
             alert(data.message);
             loadQueueStatus();
         } else {
-            alert((window.i18n ? window.i18n.t('queue.cancel_fail') : "취소 실패: ") + data.error);
+            alert(queueFailureText('queue.cancel_fail', '취소 실패: ', data));
         }
     } catch (error) {
         console.error("Scan cancel error", error);
@@ -275,7 +290,7 @@ export async function cancelWaitingScan(taskId) {
             alert(data.message);
             loadQueueStatus();
         } else {
-            alert((window.i18n ? window.i18n.t('queue.cancel_fail') : "취소 실패: ") + data.error);
+            alert(queueFailureText('queue.cancel_fail', '취소 실패: ', data));
         }
     } catch (error) {
         console.error("Cancel waiting scan error", error);
@@ -295,7 +310,7 @@ export async function cancelRunningTask(taskId) {
             alert(data.message);
             loadQueueStatus();
         } else {
-            alert((window.i18n ? window.i18n.t('queue.cancel_fail') : "취소 실패: ") + data.error);
+            alert(queueFailureText('queue.cancel_fail', '취소 실패: ', data));
         }
     } catch (error) {
         console.error("Cancel running task error", error);
@@ -316,7 +331,7 @@ export async function clearQueue() {
             alert(data.message);
             loadQueueStatus();
         } else {
-            alert((window.i18n ? window.i18n.t('queue.clear_fail') : "삭제 실패: ") + data.error);
+            alert(queueFailureText('queue.clear_fail', '삭제 실패: ', data));
         }
     } catch (error) {
         console.error("Queue clear error", error);

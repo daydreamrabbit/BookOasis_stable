@@ -1,42 +1,86 @@
 import {state} from './state.js';
-import {closeLibrarySearchPreview} from './library_search_preview.js?rev=20260921-search-preview-v1';
+import {closeLibrarySearchPreview} from './library_search_preview.js';
+import {errorReference,stripErrorReference} from './app_state.js';
 
-const names={categories:'카테고리',series:'시리즈명',author:'글 작가',cover_artist:'그림 작가',publisher:'출판사',publication_status:'연재상태',genre:'장르',tags:'태그',rating:'연령등급'};
-const ratings={'0':'전체이용가','15':'15세이상','18':'18세이상(성인)','19':'성인망가·성인라노벨·성인웹소설','19-manga':'성인망가','19-light-novel':'성인라노벨','19-web-novel':'성인웹소설','20':'포르노'};
-const statuses={'0':'연재','1':'휴재','2':'완결','missing':'누락','unknown':'알 수 없음','short':'단편'};
-const empty=()=>({categories:[],exclude_categories:[],series:'',author:'',cover_artist:'',publisher:[],exclude_publisher:[],publication_status:[],exclude_publication_status:[],genre:[],exclude_genre:[],tags:[],exclude_tags:[],rating:[],exclude_rating:[],genre_mode:'and',tags_mode:'and'});
+// 문구는 번역 키로만 둔다(advanced_search, 값 이름은 detail). 고정 문구는 data-i18n을 달아 i18n.translateDOM()이 바꾸고,
+// 개수·값이 섞인 문구(버튼, 조건 칩, 선택 요약, 안내)는 언어가 바뀌면 relabel()이 다시 그린다.
+const t=(key,vars)=>window.i18n?.t?.(key,vars||{})??key;
+const fieldKeys=['categories','series','author','cover_artist','publisher','publication_status','genre','tags','rating'];
+const optionKeys=['publisher','publication_status','genre','tags','rating'];
+const name=key=>t('advanced_search.field_'+key);
+const adultRatings = {
+  '19-manga': 'detail.age_adult_manga',
+  '19-light-novel': 'detail.age_adult_lightnovel',
+  '19-web-novel': 'detail.age_adult_webnovel',
+};
+const ratings={'0':'detail.content_rating_everyone','15':'detail.content_rating_15','18':'detail.content_rating_18',...adultRatings,'20':'detail.age_porn'};
+const statuses={'0':'detail.status_ongoing','1':'detail.status_hiatus','2':'detail.status_completed','missing':'detail.status_missing','unknown':'detail.status_unknown','short':'detail.status_standalone'};
+// 카테고리와 다섯 선택값은 '포함'(categories, genre …)과 '제외'(exclude_categories, exclude_genre …) 두 목록을 둔다.
+// 한 값은 둘 중 한 곳에만 둔다(서버는 같은 값이 둘 다에 있으면 제외를 따른다). 저장된 조건에 exclude_*가 없으면 빈 목록이다.
+const selectionKeys=['categories',...optionKeys];
+const ex=key=>'exclude_'+key;
+const empty=()=>({categories:[],series:'',author:'',cover_artist:'',publisher:[],publication_status:[],genre:[],tags:[],rating:[],genre_mode:'and',tags_mode:'and',...Object.fromEntries(selectionKeys.map(key=>[ex(key),[]]))});
 const copy=value=>JSON.parse(JSON.stringify(value));
-const facetKeys=['publisher','publication_status','genre','tags','rating'];
-let panel,button,form,message,submit,draft=empty(),choices={},request,categoryRequest,serial=0,facetSerial=0,busy=false,categoryBusy=false,facetBusy=false,openedType,optionsTimer;
+let panel,button,form,message,submit,draft=empty(),choices={},request,serial=0,busy=false,openedType,optionsTimer,note=['',{}],fieldStatus={},optionState={},optionScope=0,optionJobs=new Set(),librariesState='',scopePending=false,fieldMode={};
+// 그 항목에서 고른 값(포함·제외)의 수
+const chosen=key=>draft[key].length+draft[ex(key)].length;
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
-function label(key,value){return key==='categories'?(choices.categories||[]).find(v=>v.value===value)?.label||value:key==='rating'?ratings[value]||value:key==='publication_status'?statuses[value]||value:value;}
-async function json(url,signal){const r=await fetch(url,{signal,cache:'no-store'});if(!r.ok||!r.headers.get('content-type')?.includes('application/json'))throw Error('검색 조건을 불러오지 못했습니다. 다시 열어 주세요.');const d=await r.json();if(!d.success)throw Error(d.error||'조회 실패');return d;}
+function tx(tag,key,cls){const n=el(tag,t(key),cls);n.dataset.i18n=key;return n;}
+function label(key,value){return key==='categories'?(choices.categories||[]).find(v=>v.value===value)?.label||value:key==='rating'?(value==='19'?Object.values(adultRatings).map(k=>t(k)).join('·'):ratings[value]?t(ratings[value]):value):key==='publication_status'?(statuses[value]?t(statuses[value]):value):value;}
+// failure: 실패한 응답의 본문. 공통 문구 뒤에 서버 안내(끝의 문의 번호를 뗀 것)와 문의 번호를 붙인다. 서버 문장은 받은 그대로이고,
+// 언어를 바꾸면 공통 문구와 '문의 번호' 라벨만 다시 번역된다. 모두 textContent로만 넣는다.
+function say(key,vars,failure){note=[key,vars||{},failure||null];if(!message)return;let text=key?t(key,vars):'';if(failure){const reference=errorReference(failure);const reason=stripErrorReference(failure.error||'',reference);if(reason&&reason!==text)text=text?`${text} ${reason}`:reason;if(reference)text+=` (${t('common.error_reference_label')}: ${reference})`;}message.textContent=text;}
+// 실패 응답(4xx·5xx)도 JSON이면 본문을 읽어 오류의 data로 싣는다. JSON이 아니면 data 없이 실패로 본다.
+async function json(url,signal){const r=await fetch(url,{signal,cache:'no-store'});const d=r.headers.get('content-type')?.includes('application/json')?await r.json().catch(()=>null):null;if(!r.ok||!d||!d.success){const e=Error(d?.error||'advanced search request failed');e.data=d&&typeof d==='object'?d:null;throw e;}return d;}
 function position(){if(!panel||panel.hidden)return;const r=button.closest('.library-search-box').getBoundingClientRect();if(innerWidth>640){const top=Math.max(8,Math.min(r.bottom+8,innerHeight-200));panel.style.top=top+'px';panel.style.maxHeight=Math.max(120,innerHeight-top-8)+'px';panel.style.left=Math.max(8,Math.min(r.left,innerWidth-Math.min(860,innerWidth-16)-8))+'px';}else{panel.style.top='auto';panel.style.left='8px';panel.style.maxHeight='85dvh';}}
-function syncBusy(){busy=categoryBusy||facetBusy;if(submit)submit.disabled=busy;}
-function close(){if(!panel)return;panel.hidden=true;button.setAttribute('aria-expanded','false');clearTimeout(optionsTimer);request?.abort();categoryRequest?.abort();serial++;facetSerial++;categoryBusy=false;facetBusy=false;syncBusy();button.focus();}
-function openedFacetKeys(){return facetKeys.filter(key=>form.querySelector('[data-field="'+key+'"]')?.open&&!Array.isArray(choices[key]));}
-function scheduleOptionsLoad(){clearTimeout(optionsTimer);const keys=openedFacetKeys();if(!keys.length)return;optionsTimer=setTimeout(()=>loadOptions(keys),200);}
-function categoryScopeChanged(){request?.abort();facetSerial++;facetBusy=false;syncBusy();for(const key of facetKeys){choices[key]=undefined;const field=form.querySelector('[data-field="'+key+'"]');if(field?.open)renderChoices(key,false,'',true);}scheduleOptionsLoad();}
-function renderChoices(key,loading=false,error='',idle=false){
-  const field=form.querySelector(`[data-field="${key}"]`);if(!field)return;
-  field.replaceChildren();const summary=el('summary');field.append(summary);
-  const excludedKey='exclude_'+key;
-  const updateSummary=()=>{const included=draft[key]||[],excluded=draft[excludedKey]||[],count=included.length+excluded.length;summary.replaceChildren(el('span',names[key]+' · '),el('span',count?included.length+'개 포함 · '+excluded.length+'개 제외':'전체','advanced-selection-count'));field.classList.toggle('has-selection',count>0);summary.title=[...included.map(v=>'포함: '+label(key,v)),...excluded.map(v=>'제외: '+label(key,v))].join(', ')||'전체';};updateSummary();
-  const input=el('input');input.type='search';input.placeholder=names[key]+' 값 찾기';input.setAttribute('aria-label',input.placeholder);field.append(input);
+function close(){if(!panel)return;panel.hidden=true;button.setAttribute('aria-expanded','false');clearTimeout(optionsTimer);scopePending=false;request?.abort();abortOptions();serial++;busy=false;if(submit)submit.disabled=false;button.focus();}
+// 선택값은 항목(details)을 처음 펼칠 때 그 항목만 받는다(fields). optionState[항목]: 없음(안 읽음)·'loading'·'loaded'(빈 목록 포함)·'error'.
+// 고른 값이 있는 항목은 패널을 열 때와 카테고리를 바꿀 때 함께 받아 새 범위에 없는 값을 해제한다. 그런 요청이 진행 중일 때만 검색을 막는다.
+function abortOptions(){for(const job of optionJobs)job.controller.abort();optionJobs.clear();}
+function updateBusy(){busy=librariesState==='loading'||[...optionJobs].some(job=>job.prunes)||(scopePending&&optionKeys.some(k=>chosen(k)>0));if(submit)submit.disabled=busy;}
+// 지금 받아야 하는 항목: 펼쳐져 있거나 고른 값이 있는 것.
+function wantedOptions(){return optionKeys.filter(k=>chosen(k)>0||form.querySelector(`[data-field="${k}"]`)?.open);}
+// 읽는 중이거나 읽은 항목은 다시 받지 않는다. 실패한 항목은 다시 펼치면 다시 받는다. 카테고리 목록을 받기 전에는 범위를 모르므로 기다린다.
+function ensureOptions(keys,announce=false){if(librariesState!=='ready')return;keys=keys.filter(k=>!['loading','loaded'].includes(optionState[k]));if(keys.length)return loadOptions(keys,announce);if(announce)say('advanced_search.scope_hint');}
+// 카테고리를 바꾸면 이전 응답과 진행 중 요청을 버리고 모든 항목을 '안 읽음'으로 돌린다. 펼친 항목과 고른 값이 있는 항목만 새 범위로 다시 받는다.
+function scheduleOptionsLoad(){clearTimeout(optionsTimer);abortOptions();optionScope++;optionState={};for(const k of optionKeys){delete choices[k];renderChoices(k,true);}scopePending=true;updateBusy();optionsTimer=setTimeout(()=>{scopePending=false;updateBusy();ensureOptions(wantedOptions(),true);},250);}
+// 항목마다 '포함 / 제외'(라디오 묶음, 기본 포함)를 둔다. 확인란은 지금 고른 쪽의 목록을 바꾸고, 다른 쪽에 있던 값을 고르면 그쪽에서 뺀다.
+// 다른 쪽에 들어 있는 값은 이름 뒤에 '제외됨'·'포함됨'을 붙인다(확인란의 접근 가능한 이름에도 들어간다).
+function renderChoices(key,loading=false,error=''){
+  const field=form.querySelector(`[data-field="${key}"]`);if(!field)return;fieldStatus[key]={loading,error};
+  // summary는 그대로 두고 나머지만 바꾼다. 목록을 다시 그려도 그 위에 있던 키보드 초점이 BODY로 빠지지 않는다.
+  // 포함·제외 선택에 있던 초점은 새로 그린 선택(고른 쪽)으로 옮긴다.
+  const hadFocus=field.contains(document.activeElement);const onMode=hadFocus&&!!document.activeElement.closest('.advanced-choice-mode');const summary=field.querySelector(':scope>summary')||field.appendChild(el('summary'));for(const n of [...field.childNodes])if(n!==summary)n.remove();const restore=()=>{if(onMode)field.querySelector('.advanced-choice-mode input:checked')?.focus();if(hadFocus&&!field.contains(document.activeElement))summary.focus();};
+  // 제외가 없으면 전처럼 'N개 선택', 있으면 'N개 포함 · M개 제외'.
+  const updateSummary=()=>{const kept=draft[key],dropped=draft[ex(key)],names=values=>values.map(v=>label(key,v)).join(', ');
+    const text=dropped.length?[kept.length&&t('advanced_search.included_count',{count:kept.length}),t('advanced_search.excluded_count',{count:dropped.length})].filter(Boolean).join(' · '):kept.length?t('advanced_search.selected_count',{count:kept.length}):t('advanced_search.any');
+    summary.replaceChildren(el('span',name(key)+' · '),el('span',text,'advanced-selection-count'));field.classList.toggle('has-selection',kept.length+dropped.length>0);
+    summary.title=[kept.length&&names(kept),dropped.length&&t('advanced_search.excluded_values',{values:names(dropped)})].filter(Boolean).join(' / ')||t('advanced_search.any');};updateSummary();
+  let draw;const modes=el('div',undefined,'advanced-choice-mode');modes.setAttribute('role','radiogroup');modes.setAttribute('aria-label',t('advanced_search.choice_mode',{field:name(key)}));
+  for(const mode of ['include','exclude']){const row=el('label');const radio=el('input');radio.type='radio';radio.name='advanced-choice-mode-'+key;radio.value=mode;radio.checked=(fieldMode[key]||'include')===mode;radio.addEventListener('change',()=>{if(!radio.checked)return;fieldMode[key]=mode;draw?.();});row.append(radio,el('span',t('advanced_search.choice_'+mode)));modes.append(row);}
+  field.append(modes);
+  const input=el('input');input.type='search';input.placeholder=t('advanced_search.find_value',{field:name(key)});input.setAttribute('aria-label',input.placeholder);field.append(input);
   const list=el('div',undefined,'advanced-choice-list');field.append(list);
-  if(loading){input.disabled=true;list.append(el('p','불러오는 중…'));return;}
-  if(error){input.disabled=true;list.append(el('p',error));return;}
-  if(idle){input.disabled=true;list.append(el('p','항목을 펼치면 선택값을 불러옵니다.'));return;}
-  const draw=()=>{list.replaceChildren();const matches=(choices[key]||[]).filter(v=>v.label.toLocaleLowerCase().includes(input.value.toLocaleLowerCase()));for(const v of matches){const included=(draft[key]||[]).includes(v.value),excluded=(draft[excludedKey]||[]).includes(v.value);let mode=included?'include':excluded?'exclude':'none';const row=el('button',undefined,'advanced-choice');row.type='button';row.dataset.selection=mode;row.setAttribute('aria-pressed',mode==='include'?'true':mode==='exclude'?'mixed':'false');row.setAttribute('aria-label',v.label+(mode==='include'?' 포함됨':mode==='exclude'?' 제외됨':' 미선택'));row.title=mode==='include'?'포함됨 · 다시 누르면 제외':mode==='exclude'?'제외됨 · 다시 누르면 해제':'미선택 · 누르면 포함';row.append(el('span',mode==='include'?'✓':mode==='exclude'?'−':'','advanced-choice-indicator'),el('span',v.label));row.addEventListener('click',()=>{mode=mode==='none'?'include':mode==='include'?'exclude':'none';draft[key]=(draft[key]||[]).filter(x=>x!==v.value);draft[excludedKey]=(draft[excludedKey]||[]).filter(x=>x!==v.value);if(mode==='include')draft[key].push(v.value);if(mode==='exclude')draft[excludedKey].push(v.value);row.dataset.selection=mode;row.setAttribute('aria-pressed',mode==='include'?'true':mode==='exclude'?'mixed':'false');row.setAttribute('aria-label',v.label+(mode==='include'?' 포함됨':mode==='exclude'?' 제외됨':' 미선택'));row.title=mode==='include'?'포함됨 · 다시 누르면 제외':mode==='exclude'?'제외됨 · 다시 누르면 해제':'미선택 · 누르면 포함';row.firstElementChild.textContent=mode==='include'?'✓':mode==='exclude'?'−':'';updateSummary();if(key==='categories')categoryScopeChanged();});list.append(row);}if(!matches.length)list.append(el('p','해당 값이 없습니다.'));};input.addEventListener('input',draw);draw();
+  if(loading){input.disabled=true;list.append(el('p',t('advanced_search.loading_values')));restore();return;}
+  if(error){input.disabled=true;list.append(el('p',t(error)));restore();return;}
+  draw=()=>{const excluding=fieldMode[key]==='exclude',mine=excluding?ex(key):key,other=excluding?key:ex(key);list.classList.toggle('is-exclude',excluding);list.replaceChildren();const matches=(choices[key]||[]).filter(v=>v.label.toLocaleLowerCase().includes(input.value.toLocaleLowerCase()));
+    for(const v of matches){const row=el('label');const check=el('input');check.type='checkbox';check.checked=draft[mine].includes(v.value);const mark=draft[other].includes(v.value)?el('span',t(excluding?'advanced_search.marked_included':'advanced_search.marked_excluded'),'advanced-choice-other'):null;
+      check.addEventListener('change',()=>{draft[mine]=check.checked?[...draft[mine],v.value]:draft[mine].filter(x=>x!==v.value);if(check.checked){draft[other]=draft[other].filter(x=>x!==v.value);mark?.remove();}updateSummary();if(key==='categories')scheduleOptionsLoad();});
+      row.append(check,el('span',v.label));if(mark)row.append(mark);list.append(row);}
+    if(!matches.length)list.append(el('p',t('advanced_search.no_values')));};input.addEventListener('input',draw);draw();restore();
 }
-async function loadOptions(keys=openedFacetKeys()){
-  keys=facetKeys.filter(key=>keys.includes(key));if(!keys.length)return;
-  request?.abort();const controller=new AbortController();request=controller;let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;controller.abort();},30_000);const current=serial,currentFacet=++facetSerial;facetBusy=true;syncBusy();message.textContent='선택한 카테고리의 정보를 불러오는 중…';
-  for(const key of keys)renderChoices(key,true);
-  try{const q=new URLSearchParams({type:openedType,filters:JSON.stringify({categories:draft.categories,exclude_categories:draft.exclude_categories}),fields:keys.join(',')});const data=await json('/api/media/advanced-search/options?'+q,controller.signal);if(current!==serial||currentFacet!==facetSerial||openedType!==state.currentLibraryType)return;
-    let removed=0;for(const key of keys){const values=data.options[key]||[];for(const target of [draft[key],draft['exclude_'+key]]){const prior=target.length;for(let i=target.length-1;i>=0;i--)if(!values.includes(target[i]))target.splice(i,1);removed+=prior-target.length;}choices[key]=values.map(value=>({value,label:label(key,value)}));renderChoices(key);}
-    message.textContent=removed?'새 범위에 없는 선택값 '+removed+'개를 해제했습니다.':'선택값을 불러왔습니다.';facetBusy=false;syncBusy();
-  }catch(e){if(current!==serial||currentFacet!==facetSerial)return;facetBusy=false;syncBusy();if(e.name==='AbortError'&&!timedOut)return;const reason=timedOut?'요청 시간이 초과되었습니다.':'목록을 불러오지 못했습니다.';for(const key of keys)renderChoices(key,false,reason);message.textContent=timedOut?'조건 조회가 오래 걸려 중단했습니다. 닫았다 다시 열어 재시도해 주세요.':'조건 조회에 실패했습니다. 닫았다 다시 열어 재시도해 주세요.';}finally{clearTimeout(timeout);}
+// announce: 패널을 열 때·카테고리를 바꿀 때만 상태 안내를 쓴다. 항목을 펼쳐 읽을 때는 그 항목 안에만 보이고, 실패와 값 해제만 안내한다.
+async function loadOptions(keys,announce){
+  const controller=new AbortController();const job={controller,prunes:keys.some(k=>chosen(k)>0)};optionJobs.add(job);
+  let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;controller.abort();},30_000);const session=serial,scope=optionScope;
+  for(const key of keys){optionState[key]='loading';renderChoices(key,true);}updateBusy();if(announce||job.prunes)say('advanced_search.options_loading');
+  try{const q=new URLSearchParams({type:openedType,filters:JSON.stringify({categories:draft.categories,exclude_categories:draft.exclude_categories}),fields:keys.join(',')});const data=await json('/api/media/advanced-search/options?'+q,controller.signal);if(session!==serial||scope!==optionScope||openedType!==state.currentLibraryType)return;
+    // 요청한 항목에만 적용한다(응답에 다른 항목이 있어도 쓰지 않는다). 고른 값도 읽은 항목에서만 걸러 낸다.
+    let removed=0;for(const key of keys){const values=data.options?.[key]||[];for(const list of [key,ex(key)]){const prior=draft[list].length;draft[list]=draft[list].filter(x=>values.includes(x));removed+=prior-draft[list].length;}choices[key]=values.map(value=>({value,label:label(key,value)}));optionState[key]='loaded';renderChoices(key);}
+    // 실패 안내가 남아 있으면(다시 펼쳐 받은 경우) 지운다.
+    if(removed||announce||job.prunes||['advanced_search.options_failed','advanced_search.options_timeout'].includes(note[0]))say(removed?'advanced_search.removed_values':'advanced_search.scope_hint',{count:removed});
+  }catch(e){if(session!==serial||scope!==optionScope)return;if(e.name==='AbortError'&&!timedOut)return;const reason=timedOut?'advanced_search.timeout_short':'advanced_search.load_failed_short';for(const key of keys){optionState[key]='error';renderChoices(key,false,reason);}say(timedOut?'advanced_search.options_timeout':'advanced_search.options_failed',undefined,timedOut?null:e.data);}
+  finally{clearTimeout(timeout);optionJobs.delete(job);if(session===serial)updateBusy();}
 }
 async function apply(value){
   if(!['general','adult'].includes(state.currentLibraryType))return;
@@ -46,56 +90,79 @@ async function apply(value){
   if(panel&&!panel.hidden)close();renderActive();
 }
 async function resetSearch(){
-  request?.abort();categoryRequest?.abort();serial++;facetSerial++;categoryBusy=false;facetBusy=false;syncBusy();draft=empty();state.advancedSearch=null;
+  request?.abort();abortOptions();clearTimeout(optionsTimer);scopePending=false;serial++;draft=empty();state.advancedSearch=null;
   state.filterGenres=[];state.filterTags=[];state.filterMode='and';state.searchQuery='';
   document.getElementById('library-search').value='';
   if(panel&&!panel.hidden)close();
   await window.selectCategory('all');renderActive();
 }
 function renderActive(){
-  if(!button)return;const active=state.advancedSearch;const bar=document.getElementById('advanced-search-active');bar.replaceChildren();let count=0;
-  if(active){for(const key of Object.keys(names)){const values=Array.isArray(active[key])?active[key]:active[key]?[active[key]]:[];for(const value of values){count++;const chip=el('button',names[key]+': '+label(key,value)+' ×');chip.type='button';chip.addEventListener('click',()=>{const next=copy(state.advancedSearch);next[key]=Array.isArray(next[key])?next[key].filter(v=>v!==value):'';apply(next);});bar.append(chip);}
-      const excluded=Array.isArray(active['exclude_'+key])?active['exclude_'+key]:[];for(const value of excluded){count++;const chip=el('button','\uC81C\uC678 '+names[key]+': '+label(key,value)+' ×');chip.type='button';chip.addEventListener('click',()=>{const next=copy(state.advancedSearch);next['exclude_'+key]=next['exclude_'+key].filter(v=>v!==value);apply(next);});bar.append(chip);}}
-    const reset=el('button','전체 초기화');reset.type='button';reset.addEventListener('click',resetSearch);bar.append(reset);}
-  bar.hidden=!active;button.replaceChildren();const icon=el('i',undefined,'fa-solid fa-sliders');icon.setAttribute('aria-hidden','true');button.append(icon,el('span','상세검색','advanced-trigger-label'));if(count)button.append(el('span',String(count),'advanced-trigger-count'));button.classList.toggle('has-filters',count>0);button.title=active?'상세검색 조건 변경':'상세검색';button.setAttribute('aria-label',count?`상세검색, ${count}개 조건 적용`:'상세검색');
+  if(!button)return;const active=state.advancedSearch;const bar=document.getElementById('advanced-search-active');
+  // 조건 칩을 눌러 지우면 그 칩이 사라진다. 초점은 같은 자리의 칩(없으면 '전체 초기화', 막대가 닫히면 상세검색 버튼)으로 옮긴다.
+  const focusAt=bar.contains(document.activeElement)?[...bar.children].indexOf(document.activeElement):-1;bar.replaceChildren();bar.setAttribute('aria-label',t('advanced_search.active_label'));let count=0;
+  if(active){const values=key=>Array.isArray(active[key])?active[key]:active[key]?[active[key]]:[];
+    const addChip=(store,text,value)=>{count++;const chip=el('button');chip.type='button';const mark=el('span',' ×');mark.setAttribute('aria-hidden','true');chip.append(el('span',text),mark);chip.setAttribute('aria-label',t('advanced_search.remove_condition',{condition:text}));chip.addEventListener('click',()=>{const next=copy(state.advancedSearch);next[store]=Array.isArray(next[store])?next[store].filter(v=>v!==value):'';apply(next);});bar.append(chip);};
+    for(const key of fieldKeys){for(const value of values(key))addChip(key,`${name(key)}: ${label(key,value)}`,value);if(selectionKeys.includes(key))for(const value of values(ex(key)))addChip(ex(key),`${t('advanced_search.excluded_field',{field:name(key)})}: ${label(key,value)}`,value);}
+    const reset=el('button',t('advanced_search.clear_all'));reset.type='button';reset.addEventListener('click',resetSearch);bar.append(reset);}
+  bar.hidden=!active;button.replaceChildren();const icon=el('i',undefined,'fa-solid fa-sliders');icon.setAttribute('aria-hidden','true');button.append(icon,el('span',t('advanced_search.button_label'),'advanced-trigger-label'));if(count)button.append(el('span',String(count),'advanced-trigger-count'));button.classList.toggle('has-filters',count>0);button.title=active?t('advanced_search.button_change'):t('advanced_search.title');button.setAttribute('aria-label',count?t('advanced_search.button_count',{count}):t('advanced_search.title'));
   button.hidden=!['general','adult'].includes(state.currentLibraryType);
+  if(focusAt>=0)((!bar.hidden&&bar.children[Math.min(focusAt,bar.children.length-1)])||(!button.hidden?button:document.getElementById('library-search')))?.focus();
+}
+// 언어를 바꾸면 버튼과 조건 칩을 다시 그리고, 열린 패널은 입력값·선택을 그대로 둔 채 개수·값이 섞인 문구만 다시 쓴다.
+function relabel(){
+  renderActive();if(!panel)return;panel.setAttribute('aria-label',t('advanced_search.title'));if(panel.hidden)return;
+  for(const key of ['publication_status','rating'])if(choices[key])choices[key]=choices[key].map(v=>({value:v.value,label:label(key,v.value)}));
+  for(const [key,s] of Object.entries(fieldStatus))renderChoices(key,s.loading,s.error);
+  for(const select of form.querySelectorAll('.advanced-modes select'))select.setAttribute('aria-label',t('advanced_search.mode_'+select.name));
+  say(...note);
 }
 async function open(){
-  if(!panel.hidden){close();return;}openedType=state.currentLibraryType;if(!['general','adult'].includes(openedType))return;request?.abort();categoryRequest?.abort();serial++;facetSerial++;categoryBusy=true;facetBusy=false;syncBusy();
+  if(!panel.hidden){close();return;}openedType=state.currentLibraryType;if(!['general','adult'].includes(openedType))return;busy=true;
   closeLibrarySearchPreview();draft={...empty(),...copy(state.advancedSearch||{}),series:state.advancedSearch?.series??document.getElementById('library-search').value};
-  // Older saved searches used one combined level-19 value. Preserve its
-  // meaning while exposing separate adult manga and adult light novel facets.
-  draft.rating=[...new Set((Array.isArray(draft.rating)?draft.rating:[]).flatMap(value=>String(value)==='19'?['19-manga','19-light-novel','19-web-novel']:[String(value)]))];
+  // Saved searches can contain the legacy combined level-19 value.
+  for(const key of selectionKeys)if(!Array.isArray(draft[ex(key)]))draft[ex(key)]=[];
+  for(const key of ['rating',ex('rating')]){
+    const savedRatings = Array.isArray(draft[key]) ? draft[key].map(String) : [];
+    draft[key] = [...new Set(savedRatings.flatMap(value => value === '19' ? Object.keys(adultRatings) : [value]))];
+  }
   // Keep explicit advanced scopes (including "all"); otherwise inherit the
   // category currently being browsed, never virtual home/history/favorite IDs.
   if(!state.advancedSearch&&/^[1-9]\d*$/.test(String(state.currentLibraryId))){
     draft.categories=[String(state.currentLibraryId)];
   }
-  choices={};
-  form.replaceChildren();const textRow=el('div',undefined,'advanced-text-fields');for(const key of ['series','author','cover_artist']){const row=el('label',names[key]);const input=el('input');input.type='search';input.value=draft[key];input.maxLength=200;input.name=key;input.placeholder=key==='series'?'시리즈명으로 검색':names[key]+' 입력';input.addEventListener('input',()=>draft[key]=input.value);row.append(input);textRow.append(row);}form.append(textRow);
-  const grid=el('div',undefined,'advanced-fields');for(const key of ['categories','publisher','publication_status','genre','tags','rating']){const field=el('details');field.dataset.field=key;if(key!=='categories')field.addEventListener('toggle',()=>{if(field.open)scheduleOptionsLoad();});grid.append(field);}form.append(grid);
+  // 상세검색 없이 장르·태그 필터 창으로 고른 값과 연결 방식도 이어받는다. 상세검색을 적용하면 이동하면서 그 선택이 비워지므로,
+  // 이어받지 않으면 그 조건이 말없이 사라졌다. 여기서 제외로 옮기면 상세검색이 마지막 선택이다.
+  if(!state.advancedSearch&&((state.filterGenres||[]).length||(state.filterTags||[]).length)){
+    draft.genre=[...(state.filterGenres||[])];draft.tags=[...(state.filterTags||[])];draft.genre_mode=draft.tags_mode=state.filterMode==='or'?'or':'and';
+  }
+  // 제외만 고른 항목은 '제외'로 펼쳐 보인다. 나머지는 '포함'.
+  fieldMode=Object.fromEntries(selectionKeys.map(key=>[key,!draft[key].length&&draft[ex(key)].length?'exclude':'include']));
+  choices={};fieldStatus={};optionState={};optionScope++;librariesState='loading';scopePending=false;clearTimeout(optionsTimer);
+  form.replaceChildren();const textRow=el('div',undefined,'advanced-text-fields');for(const key of ['series','author','cover_artist']){const row=el('label');row.append(tx('span','advanced_search.field_'+key));const input=el('input');input.type='search';input.value=draft[key];input.maxLength=200;input.name=key;input.placeholder=t('advanced_search.placeholder_'+key);input.dataset.i18nPlaceholder='advanced_search.placeholder_'+key;input.addEventListener('input',()=>draft[key]=input.value);row.append(input);textRow.append(row);}form.append(textRow);
+  const grid=el('div',undefined,'advanced-fields');for(const key of ['categories','publisher','publication_status','genre','tags','rating']){const field=el('details');field.dataset.field=key;if(optionKeys.includes(key))field.addEventListener('toggle',()=>{if(field.open)ensureOptions([key]);});grid.append(field);}form.append(grid);
   // An empty <details> displays the browser's default "Details" label.
   // Install stable summaries before revealing the panel, not after network I/O.
-  for(const key of ['categories','publisher','publication_status','genre','tags','rating'])renderChoices(key,key==='categories','',key!=='categories');
-  const help=el('p','\uD55C \uBC88 \uB204\uB974\uBA74 \uD3EC\uD568 \u00B7 \uB2E4\uC2DC \uB204\uB974\uBA74 \uC81C\uC678 \u00B7 \uD55C \uBC88 \uB354 \uB204\uB974\uBA74 \uD574\uC81C','advanced-selection-help');form.append(help);
-  const modes=el('div',undefined,'advanced-modes');for(const key of ['genre','tags']){const row=el('label',names[key]+' 조건 ');const select=el('select');select.setAttribute('aria-label',names[key]+' 조건');for(const [value,text]of [['and','모두 포함 AND'],['or','하나 이상 OR']]){const opt=el('option',text);opt.value=value;select.append(opt);}select.value=draft[key+'_mode'];select.addEventListener('change',()=>draft[key+'_mode']=select.value);row.append(select);modes.append(row);}form.append(modes);
-  message=el('p','','advanced-message');message.setAttribute('role','status');submit=el('button','검색','advanced-submit');submit.type='submit';submit.disabled=true;
-  const actions=el('div',undefined,'advanced-actions');const reset=el('button','초기화','advanced-reset');reset.type='button';reset.addEventListener('click',resetSearch);actions.append(reset,submit);
-  form.append(message,actions);panel.hidden=false;button.setAttribute('aria-expanded','true');position();
-  const current=serial;categoryRequest?.abort();const controller=new AbortController();categoryRequest=controller;let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;controller.abort();},30_000);
-  try{const data=await json('/api/media/libraries?type='+openedType+'&include_counts=0',controller.signal);if(current!==serial)return;choices.categories=(data.libraries||[]).map(l=>({value:String(l.id),label:l.name}));const allowed=new Set(choices.categories.map(v=>v.value));const priorScope=JSON.stringify([draft.categories,draft.exclude_categories]);draft.categories=draft.categories.filter(v=>allowed.has(v));draft.exclude_categories=draft.exclude_categories.filter(v=>allowed.has(v));const scopeChanged=priorScope!==JSON.stringify([draft.categories,draft.exclude_categories]);renderChoices('categories');categoryBusy=false;syncBusy();if(scopeChanged)categoryScopeChanged();if(!facetBusy)message.textContent='필터 항목을 열면 선택값을 불러옵니다.';form.querySelector('input')?.focus();}
-  catch(e){if(current!==serial)return;categoryBusy=false;syncBusy();if(e.name==='AbortError'&&!timedOut)return;renderChoices('categories',false,timedOut?'요청 시간이 초과되었습니다.':'목록을 불러오지 못했습니다.');message.textContent=timedOut?'카테고리 조회가 오래 걸려 중단했습니다. 닫았다 다시 열어 재시도해 주세요.':'카테고리 조회에 실패했습니다. 닫았다 다시 열어 재시도해 주세요.';}
+  for(const key of ['categories','publisher','publication_status','genre','tags','rating'])renderChoices(key,true);
+  const modes=el('div',undefined,'advanced-modes');for(const key of ['genre','tags']){const row=el('label');row.append(tx('span','advanced_search.mode_'+key),' ');const select=el('select');select.name=key;select.setAttribute('aria-label',t('advanced_search.mode_'+key));for(const [value,text]of [['and','advanced_search.mode_and'],['or','advanced_search.mode_or']]){const opt=tx('option',text);opt.value=value;select.append(opt);}select.value=draft[key+'_mode'];select.addEventListener('change',()=>draft[key+'_mode']=select.value);row.append(select);modes.append(row);}form.append(modes);
+  message=el('p','','advanced-message');message.setAttribute('role','status');note=['',{}];submit=tx('button','common.search','advanced-submit');submit.type='submit';submit.disabled=true;
+  const actions=el('div',undefined,'advanced-actions');const reset=tx('button','common.reset','advanced-reset');reset.type='button';reset.addEventListener('click',resetSearch);actions.append(reset,submit);
+  // 패널을 열면 바로 첫 입력칸으로 초점을 옮긴다(목록을 기다리지 않는다). Escape나 닫기는 상세검색 버튼으로 돌려준다.
+  form.append(message,actions);panel.hidden=false;button.setAttribute('aria-expanded','true');position();form.querySelector('input')?.focus();
+  const current=++serial;request?.abort();const controller=new AbortController();request=controller;let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;controller.abort();},30_000);
+  try{const data=await json('/api/media/libraries?type='+openedType,controller.signal);if(current!==serial)return;choices.categories=(data.libraries||[]).map(l=>({value:String(l.id),label:l.name}));const allowed=new Set(choices.categories.map(v=>v.value));for(const key of ['categories',ex('categories')])draft[key]=draft[key].filter(v=>allowed.has(v));renderChoices('categories');librariesState='ready';updateBusy();await ensureOptions(wantedOptions(),true);if(!panel.hidden&&!panel.contains(document.activeElement)&&[document.body,null].includes(document.activeElement))form.querySelector('input')?.focus();}
+  catch(e){if(current!==serial)return;if(e.name==='AbortError'&&!timedOut)return;librariesState='failed';busy=false;submit.disabled=false;for(const key of ['categories','publisher','publication_status','genre','tags','rating'])renderChoices(key,false,timedOut?'advanced_search.timeout_short':'advanced_search.load_failed_short');say(timedOut?'advanced_search.libraries_timeout':'advanced_search.libraries_failed',undefined,timedOut?null:e.data);}
   finally{clearTimeout(timeout);}
 }
 export function initAdvancedSearch(){
   button=document.getElementById('btn-advanced-search');if(!button||button.dataset.bound)return;button.dataset.bound='1';
-  panel=el('section',undefined,'advanced-search-panel');panel.id='advanced-search-panel';panel.hidden=true;panel.setAttribute('role','dialog');panel.setAttribute('aria-label','상세검색');
-  const header=el('header');header.append(el('strong','상세검색'));const dismiss=el('button','닫기');dismiss.type='button';dismiss.addEventListener('click',close);header.append(dismiss);panel.append(header);
+  panel=el('section',undefined,'advanced-search-panel');panel.id='advanced-search-panel';panel.hidden=true;panel.setAttribute('role','dialog');panel.setAttribute('aria-label',t('advanced_search.title'));
+  const header=el('header');header.append(tx('strong','advanced_search.title'));const dismiss=tx('button','common.close');dismiss.type='button';dismiss.addEventListener('click',close);header.append(dismiss);panel.append(header);
   form=el('form');form.addEventListener('submit',e=>{e.preventDefault();if(!busy&&openedType===state.currentLibraryType)apply(draft);});panel.append(form);document.body.append(panel);
   button.addEventListener('click',open);window.addEventListener('resize',position);
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!panel.hidden){e.preventDefault();e.stopPropagation();close();}},true);
   document.addEventListener('pointerdown',e=>{if(!panel.hidden&&!e.composedPath().includes(panel)&&!e.composedPath().includes(button))close();});
   window.addEventListener('bookoasis:advanced-search-changed',()=>{if(!panel.hidden&&openedType!==state.currentLibraryType)close();renderActive();});
+  document.addEventListener('i18nReady',relabel);window.addEventListener('bookoasis_language_changed',relabel);
   renderActive();
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initAdvancedSearch);else initAdvancedSearch();

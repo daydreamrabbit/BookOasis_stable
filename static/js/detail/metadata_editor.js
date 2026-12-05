@@ -2,6 +2,32 @@
 import { state } from '../state.js';
 import * as api from '../api.js';
 
+// 언어 팩 문구. 사전을 아직 못 읽었으면(키가 그대로 오면) 한국어 기본 문구를 쓴다.
+function feedbackText(key, fallback, vars = {}) {
+  const text = window.i18n?.t?.(key, vars);
+  if (text && text !== key) return text;
+  return String(fallback).replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
+}
+
+// 알림 창(alert)에 문의 번호를 한 줄 덧붙인다. 번호 모양이 아니면 붙이지 않는다.
+const REFERENCE_PATTERN = /^[A-Za-z0-9-]{6,64}$/;
+function referenceOf(failure) {
+  const reference = String(failure?.error_id ?? '').trim();
+  return REFERENCE_PATTERN.test(reference) ? reference : '';
+}
+function withReference(message, failure) {
+  const reference = referenceOf(failure);
+  if (!reference) return message;
+  return `${message}\n${feedbackText('common.error_reference_label', '문의 번호')}: ${reference}`;
+}
+// 서버가 준 까닭. 서버 500·503의 까닭은 끝에 같은 "[번호]"를 달고 오므로, 번호를 따로 한 줄로 붙일 때는 그것을 뗀다.
+function failureReason(failure) {
+  const text = String(failure?.error ?? '').trim();
+  const reference = referenceOf(failure);
+  const suffix = `[${reference}]`;
+  return reference && text.endsWith(suffix) ? text.slice(0, -suffix.length).trimEnd() : text;
+}
+
 export function toggleMetaEditMode() {
   const viewEl = document.getElementById('detail-header-meta-view');
   const editEl = document.getElementById('detail-header-meta-edit');
@@ -102,6 +128,12 @@ export async function saveManualMetadata(seriesName) {
   const formData = new FormData();
   formData.append('type', state.currentLibraryType);
   formData.append('series', seriesName);
+  if (state.currentLibraryType === 'general' || state.currentLibraryType === 'adult') {
+    if (/^[1-9]\d*$/.test(String(state.detailLibraryId))) formData.append('library_id', state.detailLibraryId);
+    if (state.detailRepresentativeBookId) formData.append('representative_book_id', state.detailRepresentativeBookId);
+  } else if (state.currentLibraryType === 'audiobook') {
+    formData.append('audiobook_id', state.detailRepresentativeBookId ?? '');
+  }
   formData.append('series_alias', seriesAlias);
   formData.append('author', author);
   formData.append('isbn', isbn);
@@ -128,7 +160,7 @@ export async function saveManualMetadata(seriesName) {
         window.openBookDetail(null, seriesName, state.detailLibraryId || state.currentLibraryId, state.detailRepresentativeBookId, state.detailDisplayTitle);
       }
     } else {
-      alert(i18n.t('modal.update_fail', {error: res.error}));
+      alert(withReference(i18n.t('modal.update_fail', {error: failureReason(res)}), res));
     }
   } catch (err) {
     console.error('수동 메타 수정 오류:', err);
@@ -138,11 +170,11 @@ export async function saveManualMetadata(seriesName) {
 
 export async function handleUnlockMetadataEvent(event, seriesName, libraryId, bookId) {
   if (event) event.stopPropagation();
-  if (!confirm('이 시리즈/도서의 메타데이터 잠금을 해제하시겠습니까?\n해제 후 스캔 시 메타데이터 및 커버가 다시 자동 업데이트됩니다.')) {
+  if (!confirm(feedbackText('detail.unlock_confirm', '이 시리즈·도서의 메타데이터 잠금을 해제할까요?\n해제하면 다음 스캔 때 메타데이터와 표지가 다시 자동으로 바뀝니다.'))) {
     return;
   }
   if (typeof window.showGlobalLoadingSpinner === 'function') {
-    window.showGlobalLoadingSpinner('메타데이터 잠금을 해제하는 중입니다...');
+    window.showGlobalLoadingSpinner(feedbackText('detail.unlock_in_progress', '메타데이터 잠금을 해제하는 중입니다...'));
   }
   try {
     const res = await api.unlockMetadata(state.currentLibraryType, seriesName, libraryId, bookId);
@@ -150,10 +182,11 @@ export async function handleUnlockMetadataEvent(event, seriesName, libraryId, bo
       window.hideGlobalLoadingSpinner();
     }
     if (res && res.success) {
+      const done = feedbackText('detail.unlock_done', '메타데이터 잠금을 해제했습니다.');
       if (typeof window.showToast === 'function') {
-        window.showToast('메타데이터 잠금이 해제되었습니다.');
+        window.showToast(done, 'success');
       } else {
-        alert('메타데이터 잠금이 해제되었습니다.');
+        alert(done);
       }
       if (typeof window.openBookDetail === 'function') {
         window.openBookDetail(null, seriesName, libraryId, state.detailRepresentativeBookId, state.detailDisplayTitle);
@@ -162,13 +195,13 @@ export async function handleUnlockMetadataEvent(event, seriesName, libraryId, bo
         window.loadBooksList(false);
       }
     } else {
-      alert(`잠금 해제 실패: ${res.error || '오류가 발생했습니다.'}`);
+      alert(withReference([feedbackText('detail.unlock_failed', '메타데이터 잠금을 해제하지 못했습니다.'), failureReason(res)].filter(Boolean).join(' '), res));
     }
   } catch (e) {
     if (typeof window.hideGlobalLoadingSpinner === 'function') {
       window.hideGlobalLoadingSpinner();
     }
     console.error('unlockMetadata 에러:', e);
-    alert('잠금 해제 처리 중 오류가 발생했습니다.');
+    alert(feedbackText('modal.server_error', '서버 통신 중 오류가 발생했습니다.'));
   }
 }

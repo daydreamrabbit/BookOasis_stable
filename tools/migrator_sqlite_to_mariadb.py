@@ -11,6 +11,8 @@ import sys
 import time
 import sqlite3
 import argparse
+from pathlib import Path
+from urllib.parse import quote
 
 MEDIA_SERVER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if MEDIA_SERVER_DIR not in sys.path:
@@ -68,6 +70,16 @@ def connect_mariadb(db_name=None):
     )
 
 
+def open_sqlite_source(sqlite_path):
+    """Open the literal filesystem path read-only, including its committed WAL pages."""
+    path = Path(sqlite_path).absolute().as_posix()
+    if not path.startswith('/'):  # Windows drive-letter path
+        path = '/' + path
+    # Keep UNC paths inside the URI path; SQLite only accepts an empty or localhost authority.
+    uri = f"file://{quote(path, safe='/:')}?mode=ro"
+    return sqlite3.connect(uri, uri=True, timeout=30.0)
+
+
 def inspect_sqlite_source(db_type, sqlite_path):
     """SQLite 원본의 존재 여부와 무결성을 변경 없이 검사합니다."""
     if not os.path.isfile(sqlite_path):
@@ -79,7 +91,7 @@ def inspect_sqlite_source(db_type, sqlite_path):
             'table_count': 0,
         }
 
-    conn = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True, timeout=30.0)
+    conn = open_sqlite_source(sqlite_path)
     try:
         integrity_row = conn.execute("PRAGMA integrity_check").fetchone()
         integrity = integrity_row[0] if integrity_row else 'unknown'
@@ -287,7 +299,7 @@ def migrate_single_db(db_type, batch_size=1000, expect_exact_count=False):
     print(f"   MariaDB: {mariadb_db}")
     print(f"==========================================")
 
-    sq_conn = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True, timeout=30.0)
+    sq_conn = open_sqlite_source(sqlite_path)
     sq_conn.row_factory = sqlite3.Row
     sq_cur = sq_conn.cursor()
 

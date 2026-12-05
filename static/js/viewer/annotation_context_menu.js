@@ -9,6 +9,8 @@ import * as api from '../api.js';
 import { positionMenuAtPoint, hideFloatingMenu, isFloatingMenuOpen, enableMenuDrag } from '../context_menu_manager.js';
 import { setAnnotationMarker } from './annotation_anchor.js';
 import { updateAnnotationLocal } from './annotation_state.js';
+import { vt, translateViewerChrome } from './viewer_i18n.js';
+import { errorReference, stripErrorReference } from '../app_state.js';
 
 const MENU_ID = 'annotation-context-menu';
 let currentTarget = null; // 현재 메뉴가 열려 있는 annotation 객체
@@ -45,16 +47,17 @@ function ensureMenu() {
   menu.innerHTML = `
     <div class="context-menu-header">
       <span class="context-menu-header-left">
-        <span class="context-menu-drag-handle" data-role="annotation-context-drag" title="메뉴 위치 이동" aria-hidden="true"><i class="fa-solid fa-grip-lines"></i></span>
-        <span class="context-menu-title">하이라이트 메뉴</span>
+        <span class="context-menu-drag-handle" data-role="annotation-context-drag" data-i18n-title="viewer.highlight.move_menu" title="메뉴 위치 이동" aria-hidden="true"><i aria-hidden="true" class="fa-solid fa-grip-lines"></i></span>
+        <span class="context-menu-title" data-i18n="viewer.highlight.menu_title">하이라이트 메뉴</span>
       </span>
-      <button type="button" class="context-menu-close-btn" data-role="annotation-context-close" aria-label="닫기"><span class="context-menu-close-icon">&times;</span><span class="context-menu-close-text">닫기</span></button>
+      <button type="button" class="context-menu-close-btn" data-role="annotation-context-close" data-i18n-aria-label="common.close" aria-label="닫기"><span class="context-menu-close-icon">&times;</span><span class="context-menu-close-text" data-i18n="common.close">닫기</span></button>
     </div>
     <ul class="context-menu-list">
-      <li class="context-menu-item" data-role="annotation-context-delete"><i class="fa-solid fa-trash" style="color: #f87171;"></i> <span>하이라이트 삭제</span></li>
-      <li class="context-menu-item context-menu-close-item" data-role="annotation-context-close"><i class="fa-solid fa-xmark" style="color: #f87171;"></i> <span>닫기</span></li>
+      <li class="context-menu-item" data-role="annotation-context-delete"><i aria-hidden="true" class="fa-solid fa-trash" style="color: #f87171;"></i> <span data-i18n="viewer.highlight.delete">하이라이트 삭제</span></li>
+      <li class="context-menu-item context-menu-close-item" data-role="annotation-context-close"><i aria-hidden="true" class="fa-solid fa-xmark" style="color: #f87171;"></i> <span data-i18n="common.close">닫기</span></li>
     </ul>
   `;
+  translateViewerChrome(menu);
   getModalRoot().appendChild(menu);
 
   menu.querySelectorAll('[data-role="annotation-context-close"]').forEach((el) => {
@@ -76,6 +79,21 @@ function clearPluginItems() {
   const listEl = menu ? menu.querySelector('.context-menu-list') : null;
   if (!listEl) return;
   listEl.querySelectorAll('.plugin-context-menu-item, .plugin-context-menu-group-title, .plugin-context-menu-separator').forEach((el) => el.remove());
+}
+
+// 플러그인 메뉴 항목의 아이콘과 이름. 서버가 준 값은 HTML로 해석하지 않는다.
+function pluginItemIcon(iconClass) {
+  const icon = document.createElement('i');
+  icon.className = `${iconClass} plugin-context-menu-icon`;
+  icon.setAttribute('aria-hidden', 'true');
+  return icon;
+}
+
+function pluginItemLabel(label) {
+  const text = document.createElement('span');
+  text.className = 'plugin-context-menu-label';
+  text.textContent = label;
+  return text;
 }
 
 function renderPluginItems(items) {
@@ -121,7 +139,8 @@ function renderPluginItems(items) {
       const li = document.createElement('li');
       li.className = 'context-menu-item plugin-context-menu-item';
       li.style.setProperty('--plugin-accent', accentColor);
-      li.innerHTML = `<i class="${iconClass} plugin-context-menu-icon"></i> <span class="plugin-context-menu-label">${label}</span>`;
+      // 플러그인이 정한 이름에는 인용문·도서 제목처럼 꺾쇠·&가 든 글이 올 수 있다. 글자로만 넣는다.
+      li.append(pluginItemIcon(iconClass), ' ', pluginItemLabel(label));
       li.addEventListener('click', () => triggerAnnotationPluginAction(pluginId, actionId));
       listEl.insertBefore(li, closeItem);
     });
@@ -192,6 +211,15 @@ export function isAnnotationContextMenuOpen() {
 // 온 뒤에만 새 탭을 연다 — 아주 느린 플러그인 액션에서는 브라우저 팝업 차단에 걸릴 수 있지만
 // (동일 출처 fetch 응답을 기다리는 짧은 시간 안에는 대부분 문제 없음), 매번 깜빡이는 탭보다는
 // 훨씬 나은 절충이다.
+// 플러그인 작업 실패: 무엇을 못 했는지, 서버 안내(끝의 " [문의 번호]"를 뗀 것), 문의 번호.
+// 연결·시간 초과로 api.js가 던진 오류면 그 번역된 안내를 까닭으로 쓴다.
+function showAnnotationActionFailure(vm, result) {
+  const reference = errorReference(result);
+  const reason = stripErrorReference(result?.error || result?.message || '', reference);
+  const message = [vt('viewer.highlight.plugin_failed', '플러그인 작업 실행에 실패했습니다.'), reason].filter(Boolean).join(' ');
+  vm.showToast(message, 'error', reference ? { reference } : undefined);
+}
+
 async function executeAnnotationAction(pluginId, actionId, target, extraContext) {
   try {
     const context = { ...buildContext(target), ...extraContext };
@@ -199,7 +227,7 @@ async function executeAnnotationAction(pluginId, actionId, target, extraContext)
 
     const vm = await import('../view_manager.js');
     if (!res || !res.success) {
-      vm.showToast(res && res.error ? res.error : '플러그인 작업 실행에 실패했습니다.', 'error');
+      showAnnotationActionFailure(vm, res);
       return;
     }
 
@@ -219,8 +247,18 @@ async function executeAnnotationAction(pluginId, actionId, target, extraContext)
       // 없이 조용히 실패하지 않도록 최소한 에러 토스트로는 알려준다.
       const opened = window.open(res.open_url, '_blank');
       if (!opened) {
-        vm.showToast('팝업이 차단되어 새 탭을 열지 못했습니다. 브라우저의 팝업 차단 설정을 확인해주세요.', 'error');
+        vm.showToast(vt('viewer.highlight.popup_blocked', '팝업이 차단되어 새 탭을 열지 못했습니다. 브라우저의 팝업 차단 설정을 확인해주세요.'), 'error');
       }
+    }
+
+    // 플러그인 작업은 끝났지만 서버가 표시를 저장하지 못했으면(marker_save) 화면에도 그리지 않는다.
+    // 그려 두면 다시 열 때 사라진다. 알림은 한 번에 하나만 보이므로 플러그인 안내와 저장 실패를 한 경고로 묶는다.
+    if (res.marker_save) {
+      const reference = errorReference(res.marker_save);
+      const warning = stripErrorReference(res.marker_save.error || '', reference)
+        || vt('viewer.highlight.marker_save_failed', '플러그인 작업은 끝났지만 하이라이트 표시를 저장하지 못했습니다.');
+      vm.showToast([String(res.message || '').trim(), warning].filter(Boolean).join(' '), 'warning', reference ? { reference } : undefined);
+      return;
     }
 
     // 플러그인이 응답에 'marker' 키를 넣었으면(코어가 이미 DB에 영속화한 뒤이므로)
@@ -233,6 +271,11 @@ async function executeAnnotationAction(pluginId, actionId, target, extraContext)
     if (res.message) vm.showToast(res.message, 'success');
   } catch (e) {
     console.error('[Annotation-ContextMenu] plugin action failed', e);
+    // 요청이 닿지 않았으면(연결·시간 초과) 알린다. 그 밖의 예외 원문은 콘솔에만 남긴다.
+    if (e?.name !== 'AbortError' && e?.error_code) {
+      const vm = await import('../view_manager.js');
+      showAnnotationActionFailure(vm, e);
+    }
   }
 }
 

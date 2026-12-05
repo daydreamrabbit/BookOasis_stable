@@ -676,7 +676,7 @@ def parse_audiobook_folder(folder_path, existing_track_cache=None, remote_fast_p
         cache_hit = bool(
             cache_row and
             int(cache_row.get('file_size', -1)) == int(file_size) and
-            int(float(cache_row.get('file_mtime', -1.0) or -1.0)) == int(file_mtime)
+            float(cache_row.get('file_mtime', -1.0) or -1.0) == file_mtime
         )
         if cache_hit:
             duration = float(cache_row.get('duration', 0.0) or 0.0)
@@ -1105,20 +1105,31 @@ def _keep_renamed_track_ids(repo, audiobook_id, folder_path, track_cache):
     return len(pairs)
 
 
-def _audio_signature(folder_path, extensions=AUDIO_EXTENSIONS):
-    """파일의 {(상대 경로, 크기): 전체 경로}. 기본은 오디오, 영상도 목록 정보만 비교한다."""
-    sig = {}
+def _media_file_stats(folder_path, extensions):
     base = os.path.normpath(folder_path)
     for root, _, files in os.walk(base):
         for name in files:
             if not name.lower().endswith(extensions):
                 continue
-            full = os.path.normpath(os.path.join(root, name))
+            path = os.path.normpath(os.path.join(root, name))
             try:
-                sig[(os.path.relpath(full, base), int(os.path.getsize(full)))] = full
+                info = os.stat(path)
             except OSError:
                 continue
-    return sig
+            yield (os.path.relpath(path, base), info.st_size), path, info
+
+
+def _audio_signature(folder_path, extensions=AUDIO_EXTENSIONS):
+    """이동 비교에 사용하는 {(상대 경로, 크기): 전체 경로}."""
+    return {key: path for key, path, _ in _media_file_stats(folder_path, extensions)}
+
+
+def _track_signature_changed(folder_path, stored):
+    current = {key: info.st_mtime for key, _, info in _media_file_stats(folder_path, AUDIO_EXTENSIONS)}
+    # Old track rows without a stored timestamp can still be compared by path and size.
+    return current.keys() != stored.keys() or any(
+        mtime is not None and current[key] != mtime for key, mtime in stored.items()
+    )
 
 
 class _MovedAudiobookFinder:
@@ -1220,8 +1231,7 @@ def scan_audiobook_library(library_path, library_id=None, force=False, cancel_ev
     moved_finder = _MovedAudiobookFinder(library_path, folder_rows)
     moved = 0
     changed = 0
-    # 일반 스캔도 등록된 폴더의 파일 목록(상대 경로+크기)만 DB 트랙과 비교해, 달라진 폴더(파일 이름 변경·
-    # 회차 추가/삭제)만 다시 처리한다. 목록 정보만 보므로 원격에서도 다운로드가 없다.
+    # 기존 경로·크기·수정 시각을 파일 정보와 비교한다. 원격 파일도 내용을 내려받지 않는다.
     track_signatures = AudiobookRepository.get_track_signatures(library_id) if skip_existing else {}
     music = CategoryService.is_music_library(library_id)
 
@@ -1250,20 +1260,21 @@ def scan_audiobook_library(library_path, library_id=None, force=False, cancel_ev
         is_multi_disc_album = music and not has_audio_files and any(is_disc_dir(d) for d in dirs)
 
         if has_audio_json or has_audio_files or is_multi_disc_album:
-            if skip_existing and os.path.normpath(root) in existing_folder_paths and                     set(_audio_signature(root)) != track_signatures.get(os.path.normpath(root), set()):
+            normalized_root = os.path.normpath(root)
+            was_new_folder = normalized_root not in existing_folder_paths
+            if skip_existing and not was_new_folder:
+                if not _track_signature_changed(normalized_root, track_signatures.get(normalized_root, {})):
+                    skipped += 1
+                    print(
+                        "[AudiobookScanner][SKIP_EXISTING] "
+                        f"library_id={library_id} "
+                        f"reason=already_exists_default_skip "
+                        f"folder_path={normalized_root}"
+                    )
+                    dirs.clear()
+                    continue
                 changed += 1
-                print(f"[AudiobookScanner][CHANGED] library_id={library_id} reason=file_list_changed folder_path={os.path.normpath(root)}")
-            elif skip_existing and os.path.normpath(root) in existing_folder_paths:
-                skipped += 1
-                print(
-                    "[AudiobookScanner][SKIP_EXISTING] "
-                    f"library_id={library_id} "
-                    f"reason=already_exists_default_skip "
-                    f"folder_path={os.path.normpath(root)}"
-                )
-                dirs.clear()
-                continue
-            was_new_folder = os.path.normpath(root) not in existing_folder_paths
+                print(f"[AudiobookScanner][CHANGED] library_id={library_id} reason=track_signature_changed folder_path={normalized_root}")
             if was_new_folder:
                 match = moved_finder.find(root)
                 if match:

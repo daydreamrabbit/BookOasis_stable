@@ -37,6 +37,12 @@ MAX_PROFILE_AVATAR_FRAMES = 300
 MAX_PROFILE_AVATAR_ANIMATION_PIXELS = 120_000_000
 
 
+class ProfileInputError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def _profile_avatar_dir(base_dir=None):
     if base_dir is not None:
         return Path(base_dir)
@@ -66,9 +72,9 @@ def custom_avatar_url(user_id, base_dir=None):
 def save_custom_avatar_image(user_id, stream, base_dir=None):
     raw = stream.read(MAX_PROFILE_AVATAR_BYTES + 1)
     if not raw:
-        raise ValueError('이미지 파일을 선택해 주세요.')
+        raise ProfileInputError('avatar_missing', '이미지 파일을 선택해 주세요.')
     if len(raw) > MAX_PROFILE_AVATAR_BYTES:
-        raise ValueError('프로필 이미지는 5MB 이하만 사용할 수 있습니다.')
+        raise ProfileInputError('avatar_too_large', '프로필 이미지는 5MB 이하만 사용할 수 있습니다.')
 
     try:
         with Image.open(io.BytesIO(raw)) as source:
@@ -105,7 +111,7 @@ def save_custom_avatar_image(user_id, stream, base_dir=None):
                     centering=(0.5, 0.5),
                 )
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
-        raise ValueError('지원하지 않거나 손상된 이미지입니다.') from exc
+        raise ProfileInputError('image_invalid', '지원하지 않거나 손상된 이미지입니다.') from exc
 
     avatar_dir = _profile_avatar_dir(base_dir)
     suffix = '.gif' if is_animated_gif else '.webp'
@@ -157,23 +163,30 @@ def normalize_profile_appearance(value=None):
     if value is None:
         value = {}
     if not isinstance(value, dict):
-        raise ValueError('프로필 꾸미기 설정이 올바르지 않습니다.')
+        raise ProfileInputError('appearance_invalid', '프로필 꾸미기 설정이 올바르지 않습니다.')
     bio = value.get('bio', '')
     banner = value.get('banner_url', '')
     accent = value.get('accent', '#4f8ef0')
     if not isinstance(bio, str) or len(bio) > 20000:
-        raise ValueError('소개는 20,000자 이하로 입력해 주세요.')
-    if len(bio.encode('utf-8')) > 60000:
-        raise ValueError('소개 내용은 UTF-8 기준 60KB 이하로 입력해 주세요.')
+        raise ProfileInputError('bio_too_long', '소개는 20,000자 이하로 입력해 주세요.')
+    try:
+        bio_size = len(bio.encode('utf-8'))
+    except UnicodeEncodeError as error:
+        raise ProfileInputError('bio_invalid_encoding', '소개 내용에 올바르지 않은 문자가 있습니다.') from error
+    if bio_size > 60000:
+        raise ProfileInputError('bio_too_many_bytes', '소개 내용은 UTF-8 기준 60KB 이하로 입력해 주세요.')
     if not isinstance(accent, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', accent):
-        raise ValueError('강조색 형식이 올바르지 않습니다.')
+        raise ProfileInputError('accent_invalid', '강조색 형식이 올바르지 않습니다.')
     if not isinstance(banner, str) or len(banner) > 480 or re.search(r'[\s\\]', banner):
-        raise ValueError('배너 이미지 주소를 확인해 주세요.')
+        raise ProfileInputError('banner_invalid', '배너 이미지 주소를 확인해 주세요.')
     if banner:
-        url = urlsplit(banner)
+        try:
+            url = urlsplit(banner)
+        except ValueError as error:
+            raise ProfileInputError('banner_invalid', '배너 이미지 주소를 확인해 주세요.') from error
         local = banner.startswith('/') and not banner.startswith('//')
         if (not local and not (url.scheme == 'https' and url.hostname)) or url.username or url.password:
-            raise ValueError('배너는 https:// 또는 /로 시작하는 이미지 주소를 사용해 주세요.')
+            raise ProfileInputError('banner_scheme_invalid', '배너는 https:// 또는 /로 시작하는 이미지 주소를 사용해 주세요.')
     return {'bio': bio, 'banner_url': banner, 'accent': accent.lower()}
 
 

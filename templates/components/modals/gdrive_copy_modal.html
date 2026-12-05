@@ -4,47 +4,45 @@
 <div id="gdrive-copy-modal" class="library-modal" style="display: none;">
     <div class="library-modal-content">
         <div class="library-modal-header">
-            <h3>Drive에서 복사해오기 (실험적)</h3>
+            <h3 data-i18n="modal.gdrive_copy_title">Drive에서 복사해오기 (실험적)</h3>
             <span class="library-modal-close" data-role="gdrive-copy-modal-close">&times;</span>
         </div>
         <form id="gdrive-copy-form">
-            <div style="margin-bottom: 0.8rem; padding: 0.6rem 0.8rem; background: rgba(59, 130, 246, 0.08); border-left: 3px solid #60a5fa; border-radius: 4px; color: var(--app-text-muted); font-size: 0.82rem;">
-                복사는 카테고리와 무관하게 바로 실행됩니다. 복사가 끝난 뒤, 저장한 폴더를 가리키는 일반 카테고리를 만들면(또는 이미 있다면 재스캔하면) 평소처럼 목록에 나타납니다.
-            </div>
+            <div style="margin-bottom: 0.8rem; padding: 0.6rem 0.8rem; background: rgba(59, 130, 246, 0.08); border-left: 3px solid #60a5fa; border-radius: 4px; color: var(--app-text-muted); font-size: 0.82rem;" data-i18n="modal.gdrive_copy_intro">복사는 서재와 상관없이 바로 시작됩니다. 복사가 끝난 뒤 저장한 폴더를 가리키는 서재를 만들면(이미 있으면 다시 스캔하면) 평소처럼 목록에 나타납니다.</div>
             <div class="library-form-group">
-                <label for="gdrive-copy-form-remote">연결할 내 구글 드라이브 리모트</label>
+                <label for="gdrive-copy-form-remote" data-i18n="modal.gdrive_copy_remote_connect">연결할 내 구글 드라이브 리모트</label>
                 <select id="gdrive-copy-form-remote" name="remote" required>
-                    <option value="">사용 안 함</option>
+                    <option value="" data-i18n="modal.gdrive_copy_remote_none">사용 안 함</option>
                 </select>
-                <div id="gdrive-copy-form-remote-empty" style="display: none; margin-top: 0.4rem; color: var(--app-text-muted); font-size: 0.85rem;">쓰기 가능한 rclone Drive 리모트를 찾지 못했습니다.</div>
+                <div id="gdrive-copy-form-remote-empty" style="display: none; margin-top: 0.4rem; color: var(--app-text-muted); font-size: 0.85rem;" data-i18n="modal.gdrive_copy_remote_empty">쓰기 가능한 rclone Drive 리모트를 찾지 못했습니다.</div>
             </div>
             <div class="library-form-group">
-                <label for="gdrive-copy-form-rclone-url">Rclone RC API 주소 (마운트 루트 자동 감지용)</label>
-                <input type="text" id="gdrive-copy-form-rclone-url" name="rclone_rc_url" placeholder="예: http://localhost:5572">
+                <label for="gdrive-copy-form-rclone-url" data-i18n="modal.gdrive_copy_rc_label">Rclone RC API 주소 (마운트 루트 자동 감지용)</label>
+                <input type="text" id="gdrive-copy-form-rclone-url" name="rclone_rc_url" placeholder="예: http://localhost:5572" data-i18n-placeholder="modal.rclone_url_placeholder">
             </div>
             <div class="library-form-group">
-                <label for="gdrive-copy-form-dest-path">저장할 로컬 폴더 경로 (이 리모트가 마운트된 서버 내 경로)</label>
+                <label for="gdrive-copy-form-dest-path" data-i18n="modal.gdrive_copy_dest_label">저장할 로컬 폴더 경로 (이 리모트가 마운트된 서버 내 경로)</label>
                 <div style="display: flex; gap: 0.5rem;">
-                    <input type="text" id="gdrive-copy-form-dest-path" name="dest_local_path" required maxlength="1024" placeholder="예: /mnt/gdrive/my_backup/library" style="flex: 1;">
-                    <button type="button" data-role="gdrive-copy-detect-mount-root" style="padding: 0.5rem 1rem; background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.5); color: #60a5fa; border-radius: 4px; cursor: pointer; font-weight: 600; white-space: nowrap;" title="rclone RC/OS 마운트 테이블로 이 리모트의 마운트 루트 확인">
-                        <i class="fa-solid fa-magnifying-glass"></i> 마운트 루트 확인
+                    <input type="text" id="gdrive-copy-form-dest-path" name="dest_local_path" required maxlength="1024" placeholder="예: /mnt/gdrive/my_backup/library" data-i18n-placeholder="modal.gdrive_copy_dest_placeholder" aria-describedby="gdrive-copy-form-dest-path-hint" style="flex: 1;">
+                    <button type="button" data-role="gdrive-copy-detect-mount-root" style="padding: 0.5rem 1rem; background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.5); color: #60a5fa; border-radius: 4px; cursor: pointer; font-weight: 600; white-space: nowrap;" title="rclone RC/OS 마운트 테이블로 이 리모트의 마운트 루트 확인" data-i18n-title="modal.gdrive_copy_check_root_title">
+                        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> <span data-i18n="modal.gdrive_copy_check_root">마운트 루트 확인</span>
                     </button>
                 </div>
-                <div id="gdrive-copy-form-dest-path-hint" style="margin-top: 0.3rem; color: var(--app-text-muted); font-size: 0.8rem;">폴더가 아직 없어도 괜찮습니다 — Drive 쪽 목적지 폴더는 이 경로에서 마운트 루트를 뺀 나머지로 자동 생성됩니다.</div>
+                <div id="gdrive-copy-form-dest-path-hint" style="margin-top: 0.3rem; color: var(--app-text-muted); font-size: 0.8rem;" data-i18n="modal.gdrive_copy_dest_hint">폴더가 아직 없어도 괜찮습니다. Drive 쪽 목적지 폴더는 이 경로에서 마운트 루트를 뺀 나머지로 자동 생성됩니다.</div>
                 <div id="gdrive-copy-form-mount-root-override-group" style="display: none; margin-top: 0.6rem;">
-                    <label for="gdrive-copy-form-mount-root-override" style="font-size: 0.85rem;">마운트 루트 직접 입력 (자동 감지 실패 시)</label>
-                    <input type="text" id="gdrive-copy-form-mount-root-override" name="mount_root_override" maxlength="1024" placeholder="예: /mnt/guiman">
-                    <div style="margin-top: 0.3rem; color: var(--app-text-muted); font-size: 0.8rem;">도커 컨테이너로 실행 중이면 이 서버(BookOasis)와 rclone RC 서버가 서로 다른 경로 관점을 가질 수 있어 자동 감지가 원천적으로 안 될 수 있습니다. 이 리모트가 실제로 마운트된 로컬 경로(위 저장 경로의 접두사)를 직접 입력하면 자동 감지 없이 그대로 사용됩니다.</div>
+                    <label for="gdrive-copy-form-mount-root-override" style="font-size: 0.85rem;" data-i18n="modal.gdrive_copy_override_label">마운트 루트 직접 입력 (자동 감지 실패 시)</label>
+                    <input type="text" id="gdrive-copy-form-mount-root-override" name="mount_root_override" maxlength="1024" placeholder="예: /mnt/guiman" data-i18n-placeholder="modal.gdrive_copy_override_placeholder" aria-describedby="gdrive-copy-form-mount-root-override-help">
+                    <div id="gdrive-copy-form-mount-root-override-help" style="margin-top: 0.3rem; color: var(--app-text-muted); font-size: 0.8rem;" data-i18n="modal.gdrive_copy_override_help">도커 컨테이너로 실행 중이면 이 서버(BookOasis)와 rclone RC 서버가 서로 다른 경로 관점을 가질 수 있어 자동 감지가 원천적으로 안 될 수 있습니다. 이 리모트가 실제로 마운트된 로컬 경로(위 저장 경로의 접두사)를 직접 입력하면 자동 감지 없이 그대로 사용됩니다.</div>
                 </div>
             </div>
             <div class="library-form-group">
-                <label for="gdrive-copy-form-links">구글 드라이브 공유 폴더 링크 (엔터로 여러 개 입력 가능)</label>
-                <textarea id="gdrive-copy-form-links" name="source_links" required rows="3" maxlength="8192" placeholder="예: https://drive.google.com/drive/folders/1A2B3C4D5E6F7G8H9I"></textarea>
+                <label for="gdrive-copy-form-links" data-i18n="modal.gdrive_copy_links_label">구글 드라이브 공유 폴더 링크 (엔터로 여러 개 입력 가능)</label>
+                <textarea id="gdrive-copy-form-links" name="source_links" required rows="3" maxlength="8192" placeholder="예: https://drive.google.com/drive/folders/1A2B3C4D5E6F7G8H9I" data-i18n-placeholder="modal.gdrive_path_placeholder"></textarea>
             </div>
 
             <div class="library-modal-footer">
-                <button type="button" class="btn-cancel" data-role="gdrive-copy-modal-close">취소</button>
-                <button type="submit" class="btn-submit" data-role="gdrive-copy-submit">복사 시작</button>
+                <button type="button" class="btn-cancel" data-role="gdrive-copy-modal-close" data-i18n="common.cancel">취소</button>
+                <button type="submit" class="btn-submit" data-role="gdrive-copy-submit" data-i18n="modal.gdrive_copy_start">복사 시작</button>
             </div>
         </form>
     </div>

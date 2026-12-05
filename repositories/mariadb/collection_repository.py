@@ -3,6 +3,17 @@
 collection_repository.py – MariaDB 전용 컬렉션(collections, collection_items) 데이터 액세스 레이어
 """
 import database
+from utils.collection_errors import CollectionError
+
+
+def _lock_collection(cursor, collection_id, user_id):
+    cursor.execute(
+        'SELECT id FROM collections WHERE id = %s AND user_id = %s FOR UPDATE',
+        (collection_id, user_id),
+    )
+    if not cursor.fetchone():
+        raise CollectionError('not_found')
+
 
 class CollectionRepository:
     @staticmethod
@@ -32,15 +43,7 @@ class CollectionRepository:
         cursor = conn.cursor()
         try:
             cursor.execute(
-                """
-                SELECT c.id, c.user_id, c.name, c.description, c.color, c.cover_image, c.created_at, c.updated_at,
-                       COUNT(ci.id) AS item_count
-                FROM collections c
-                LEFT JOIN collection_items ci ON ci.collection_id = c.id
-                WHERE c.user_id = %s
-                GROUP BY c.id, c.user_id, c.name, c.description, c.color, c.cover_image, c.created_at, c.updated_at
-                ORDER BY c.created_at DESC
-                """,
+                "SELECT c.* FROM collections c WHERE c.user_id = %s ORDER BY c.created_at DESC",
                 (user_id,)
             )
             rows = cursor.fetchall()
@@ -53,10 +56,7 @@ class CollectionRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
-            if user_id:
-                cursor.execute("SELECT * FROM collections WHERE id = %s AND user_id = %s", (collection_id, user_id))
-            else:
-                cursor.execute("SELECT * FROM collections WHERE id = %s", (collection_id,))
+            cursor.execute("SELECT * FROM collections WHERE id = %s AND user_id = %s", (collection_id, user_id))
             row = cursor.fetchone()
             return dict(row) if row else None
         finally:
@@ -75,8 +75,16 @@ class CollectionRepository:
                 """,
                 (name, description, color, cover_image, collection_id, user_id)
             )
+            matched = cursor.rowcount > 0
+            if not matched:
+                # MariaDB reports changed rows. A repeated PUT can match the same collection.
+                cursor.execute(
+                    "SELECT 1 FROM collections WHERE id = %s AND user_id = %s FOR UPDATE",
+                    (collection_id, user_id),
+                )
+                matched = cursor.fetchone() is not None
             conn.commit()
-            return cursor.rowcount > 0
+            return matched
         except Exception as e:
             conn.rollback()
             raise e
@@ -88,7 +96,12 @@ class CollectionRepository:
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
-            cursor.execute("DELETE FROM collection_items WHERE collection_id = %s", (collection_id,))
+            _lock_collection(cursor, collection_id, user_id)
+            cursor.execute(
+                "DELETE FROM collection_items WHERE collection_id = %s AND EXISTS "
+                "(SELECT 1 FROM collections WHERE id = %s AND user_id = %s)",
+                (collection_id, collection_id, user_id),
+            )
             cursor.execute("DELETE FROM collections WHERE id = %s AND user_id = %s", (collection_id, user_id))
             conn.commit()
             return cursor.rowcount > 0
@@ -99,22 +112,23 @@ class CollectionRepository:
             conn.close()
 
     @staticmethod
-    def add_item_to_collection(db_type, collection_id, book_id=None, series_name=None, audiobook_id=None, video_id=None):
+    def add_item_to_collection(db_type, collection_id, book_id=None, series_name=None, audiobook_id=None, video_id=None, *, user_id):
+        refs = (('book_id', book_id), ('series_name', series_name), ('audiobook_id', audiobook_id), ('video_id', video_id))
+        match = next(((key, value) for key, value in refs if value is not None), None)
+        if match is None:
+            return None
+        key, value = match
+
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
-            if book_id is not None:
-                cursor.execute("SELECT id FROM collection_items WHERE collection_id = %s AND book_id = %s", (collection_id, book_id))
-            elif series_name is not None:
-                cursor.execute("SELECT id FROM collection_items WHERE collection_id = %s AND series_name = %s", (collection_id, series_name))
-            elif audiobook_id is not None:
-                cursor.execute("SELECT id FROM collection_items WHERE collection_id = %s AND audiobook_id = %s", (collection_id, audiobook_id))
-            elif video_id is not None:
-                cursor.execute("SELECT id FROM collection_items WHERE collection_id = %s AND video_id = %s", (collection_id, video_id))
-            else:
-                return None
-
+            _lock_collection(cursor, collection_id, user_id)
+            cursor.execute(
+                f"SELECT id FROM collection_items WHERE collection_id = %s AND {key} = %s FOR UPDATE",
+                (collection_id, value),
+            )
             if cursor.fetchone():
+                conn.commit()
                 return None
 
             cursor.execute(
@@ -122,14 +136,14 @@ class CollectionRepository:
                 INSERT INTO collection_items (collection_id, book_id, series_name, audiobook_id, video_id)
                 VALUES (%s, %s, %s, %s, %s)
                 """,
-                (collection_id, book_id, series_name, audiobook_id, video_id)
+                (collection_id, book_id, series_name, audiobook_id, video_id),
             )
             item_id = cursor.lastrowid
             conn.commit()
             return item_id
-        except Exception as e:
+        except Exception:
             conn.rollback()
-            raise e
+            raise
         finally:
             conn.close()
 
@@ -144,30 +158,5 @@ class CollectionRepository:
         except Exception as e:
             conn.rollback()
             raise e
-        finally:
-            conn.close()
-
-    @staticmethod
-    def get_collection_items(db_type, collection_id):
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                """
-                SELECT ci.*,
-                       b.title AS book_title, b.cover_image AS book_cover, b.series_name AS book_series, b.file_format AS book_format,
-                       ab.title AS audiobook_title, ab.folder_name AS audiobook_folder,
-                       v.title AS video_title, v.folder_name AS video_folder
-                FROM collection_items ci
-                LEFT JOIN books b ON b.id = ci.book_id
-                LEFT JOIN audiobooks ab ON ab.id = ci.audiobook_id
-                LEFT JOIN videos v ON v.id = ci.video_id
-                WHERE ci.collection_id = %s
-                ORDER BY ci.sort_order ASC, ci.created_at ASC
-                """,
-                (collection_id,)
-            )
-            rows = cursor.fetchall()
-            return [dict(r) for r in rows] if rows else []
         finally:
             conn.close()
