@@ -3,6 +3,7 @@
 
 import argparse
 import datetime
+import difflib
 import errno
 import fcntl
 import hashlib
@@ -30,6 +31,9 @@ MAX_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_ARCHIVE_FILES = 100_000
 MAX_CHANGED_FILES = 300
 MAX_CHANGED_BYTES = 512 * 1024 * 1024
+MAX_AUTO_MERGE_FILE_BYTES = 8 * 1024 * 1024
+MAX_AUTO_MERGE_TOTAL_BYTES = 64 * 1024 * 1024
+MAX_AUTO_MERGE_LINES = 20_000
 HOST_DATA_PATHS = {'db', 'covers', 'cache', 'plugins', 'rclone', 'logs', 'custom_fonts'}
 
 
@@ -183,6 +187,143 @@ def validate_version_file(path, expected_version):
     return version
 
 
+def _text_file_parts(data):
+    if len(data) > MAX_AUTO_MERGE_FILE_BYTES or b'\x00' in data:
+        return None
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+    has_bom = text.startswith('\ufeff')
+    if has_bom:
+        text = text[1:]
+    normalized = text.replace('\r\n', '\n').replace('\r', '\n')
+    has_final_newline = normalized.endswith('\n')
+    if has_final_newline:
+        normalized = normalized[:-1]
+    lines = normalized.split('\n') if normalized else []
+    if len(lines) > MAX_AUTO_MERGE_LINES:
+        return None
+    if b'\r\n' in data:
+        newline = '\r\n'
+    elif b'\r' in data:
+        newline = '\r'
+    else:
+        newline = '\n'
+    return lines, has_bom, has_final_newline, newline
+
+
+def _line_edits(base, changed):
+    matcher = difflib.SequenceMatcher(None, base, changed)
+    return [(start, end, tuple(changed[replacement_start:replacement_end]))
+            for tag, start, end, replacement_start, replacement_end in matcher.get_opcodes()
+            if tag != 'equal']
+
+
+def _line_edits_overlap(left, right):
+    left_start, left_end, left_replacement = left
+    right_start, right_end, right_replacement = right
+    if left == right:
+        return False
+    if left_start == left_end and right_start == right_end:
+        return left_start == right_start
+    if left_start == left_end:
+        return right_start <= left_start < right_end
+    if right_start == right_end:
+        return left_start <= right_start < left_end
+    return max(left_start, right_start) < min(left_end, right_end)
+
+
+def _dashboard_version(line):
+    match = re.fullmatch(r'\s*"dashboard"\s*:\s*"(\d+)\.(\d+)\.(\d+)(?:\.([a-z]))?"\s*,?\s*', line, re.I)
+    if not match:
+        return None
+    major, minor, patch, suffix = match.groups()
+    return (int(major), int(minor), int(patch), ord(suffix.lower()) if suffix else 0)
+
+
+def _contains_lines(container, candidate):
+    if not candidate:
+        return True
+    return any(tuple(container[index:index + len(candidate)]) == candidate
+               for index in range(len(container) - len(candidate) + 1))
+
+
+def merge_text_three_way(base_bytes, local_bytes, remote_bytes):
+    """Merge independent UTF-8 line edits, returning None on overlap or binary data."""
+    base = _text_file_parts(base_bytes)
+    local = _text_file_parts(local_bytes)
+    remote = _text_file_parts(remote_bytes)
+    if base is None or local is None or remote is None:
+        return None
+    base_lines, base_bom, base_final, base_newline = base
+    local_lines, local_bom, local_final, local_newline = local
+    remote_lines, remote_bom, remote_final, remote_newline = remote
+
+    local_edits = _line_edits(base_lines, local_lines)
+    remote_edits = _line_edits(base_lines, remote_lines)
+    skip_local = set()
+    skip_remote = set()
+    for left in local_edits:
+        for right in remote_edits:
+            if left == right:
+                continue
+            left_start, left_end, left_replacement = left
+            right_start, right_end, right_replacement = right
+            if left_start == left_end == right_start == right_end:
+                if _contains_lines(right_replacement, left_replacement):
+                    skip_local.add(left)
+                    continue
+                if _contains_lines(left_replacement, right_replacement):
+                    skip_remote.add(right)
+                    continue
+            if (left_start == right_start and left_end == right_end
+                    and left_end - left_start == 1
+                    and len(left_replacement) == len(right_replacement) == 1):
+                base_version = _dashboard_version(base_lines[left_start])
+                local_version = _dashboard_version(left_replacement[0])
+                remote_version = _dashboard_version(right_replacement[0])
+                if (base_version is not None and local_version is not None
+                        and remote_version is not None and remote_version >= local_version
+                        and remote_version >= base_version):
+                    skip_local.add(left)
+                    continue
+            if _line_edits_overlap(left, right):
+                return None
+
+    merged_edits = sorted(set([edit for edit in local_edits if edit not in skip_local]
+                              + [edit for edit in remote_edits if edit not in skip_remote]),
+                          key=lambda item: (item[0], item[1]))
+    merged_lines = []
+    cursor = 0
+    for start, end, replacement in merged_edits:
+        if start < cursor:
+            return None
+        merged_lines.extend(base_lines[cursor:start])
+        merged_lines.extend(replacement)
+        cursor = end
+    merged_lines.extend(base_lines[cursor:])
+
+    def merge_flag(base_value, local_value, remote_value):
+        if local_value == base_value:
+            return remote_value
+        if remote_value == base_value or local_value == remote_value:
+            return local_value
+        return None
+
+    has_bom = merge_flag(base_bom, local_bom, remote_bom)
+    has_final_newline = merge_flag(base_final, local_final, remote_final)
+    if has_bom is None or has_final_newline is None:
+        return None
+    newline = remote_newline if local_newline == base_newline else local_newline
+    text = newline.join(merged_lines)
+    if has_final_newline:
+        text += newline
+    if has_bom:
+        text = '\ufeff' + text
+    return text.encode('utf-8')
+
+
 def safe_extract_github_tarball(archive_path, destination):
     destination = pathlib.Path(destination).resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -312,7 +453,7 @@ class HostUpdater:
             raise UpdateError('GitHub 소스 아카이브가 비어 있습니다.')
         return archive_path
 
-    def ensure_server_files_match_base(self, base_source, changes):
+    def ensure_server_files_match_base(self, base_source, target_source, changes, stage):
         paths = sorted({item['path'] for item in changes})
         code = '''import hashlib,json,pathlib,sys
 root=pathlib.Path('/app').resolve()
@@ -336,7 +477,7 @@ for value in paths:
    unsafe.append(value)
    continue
   if target.is_file():
-   result[value]=hashlib.sha256(target.read_bytes()).hexdigest()
+   result[value]={'sha256':hashlib.sha256(target.read_bytes()).hexdigest(),'mode':target.stat().st_mode & 0o777}
   elif not target.exists():
    result[value]=None
   else:
@@ -353,19 +494,57 @@ print(json.dumps({'files':result,'unsafe':unsafe}))
             raise UpdateError('서버 변경 파일 경로가 안전하지 않아 자동 업데이트를 중단했습니다.')
 
         conflicts = []
-        for item in changes:
+        merged = {}
+        merged_bytes = 0
+        live_dir = pathlib.Path(stage) / 'live-files'
+        live_dir.mkdir(parents=True, exist_ok=True)
+        for file_index, item in enumerate(changes):
             path = item['path']
-            base_file = pathlib.Path(base_source).joinpath(*pathlib.PurePosixPath(path).parts)
-            if base_file.is_file() and not base_file.is_symlink():
-                expected = hashlib.sha256(base_file.read_bytes()).hexdigest()
-            else:
-                expected = None
-            if actual.get(path) != expected:
+            relative_parts = pathlib.PurePosixPath(path).parts
+            base_file = pathlib.Path(base_source).joinpath(*relative_parts)
+            target_file = pathlib.Path(target_source).joinpath(*relative_parts)
+            base_bytes = base_file.read_bytes() if base_file.is_file() and not base_file.is_symlink() else None
+            target_bytes = target_file.read_bytes() if target_file.is_file() and not target_file.is_symlink() else None
+            expected = hashlib.sha256(base_bytes).hexdigest() if base_bytes is not None else None
+            target_hash = hashlib.sha256(target_bytes).hexdigest() if target_bytes is not None else None
+            current = actual.get(path)
+            current_hash = current.get('sha256') if isinstance(current, dict) else current
+            if current_hash == expected or current_hash == target_hash:
+                continue
+            if not isinstance(current, dict) or current_hash == 'unsupported':
                 conflicts.append(path)
+                continue
+
+            live_file = live_dir / f'{file_index:05d}.bin'
+            command(['docker', 'cp', f'bookoasis:/app/{path}', str(live_file)], timeout=60)
+            try:
+                local_bytes = live_file.read_bytes()
+            except OSError:
+                conflicts.append(path)
+                continue
+
+            if target_bytes is None:
+                # Preserve a local file when GitHub removes or renames it.
+                merged_content = local_bytes
+                merged_mode = int(current.get('mode') or 0o644)
+            else:
+                merged_content = merge_text_three_way(base_bytes or b'', local_bytes, target_bytes)
+                if merged_content is None:
+                    conflicts.append(path)
+                    continue
+                if merged_content == target_bytes:
+                    continue
+                merged_mode = (target_file.stat().st_mode & 0o777) if target_file.is_file() else int(current.get('mode') or 0o644)
+
+            merged_bytes += len(merged_content)
+            if merged_bytes > MAX_AUTO_MERGE_TOTAL_BYTES:
+                raise UpdateError('서버 커스텀 변경 병합 크기가 제한을 넘어 업데이트를 중단했습니다.')
+            merged[path] = {'content': merged_content, 'mode': merged_mode}
         if conflicts:
             shown = ', '.join(conflicts[:8])
             suffix = f' 외 {len(conflicts) - 8}개' if len(conflicts) > 8 else ''
-            raise UpdateError(f'서버에서 별도로 수정된 파일이 있어 덮어쓰기를 중단했습니다: {shown}{suffix}')
+            raise UpdateError(f'서버 변경과 GitHub 변경이 겹쳤거나 자동 병합을 지원하지 않습니다: {shown}{suffix}. 겹친 파일은 보존했습니다.')
+        return merged
 
     def installed_commit(self):
         marker = self.logs / 'bookoasis-update-installed.json'
@@ -378,31 +557,45 @@ print(json.dumps({'files':result,'unsafe':unsafe}))
             raise UpdateError('현재 설치 커밋 기록이 올바르지 않습니다. 호스트 업데이트 설정을 확인해 주세요.')
         return commit
 
-    def build_candidate(self, source, commit, changes, base_image, stage):
+    def build_candidate(self, source, commit, changes, base_image, stage, merged_overrides=None):
         tag = f'bookoasis:github-update-{commit[:12]}'
         context = stage / 'image-patch'
         payload_root = context / 'payload'
         payload_root.mkdir(parents=True, exist_ok=True)
         (payload_root / '.patch-placeholder').write_text('', encoding='utf-8')
+        merged_overrides = merged_overrides or {}
         changed_bytes = 0
         requirements_changed = False
+        effective_changes = []
         for change in changes:
             rel = pathlib.PurePosixPath(change['path'])
-            if rel.as_posix() == 'requirements.txt' and change['status'] != 'removed':
+            override = merged_overrides.get(rel.as_posix())
+            effective_change = dict(change)
+            if override is not None:
+                effective_change['status'] = 'modified'
+            effective_changes.append(effective_change)
+            if rel.as_posix() == 'requirements.txt' and effective_change['status'] != 'removed':
                 requirements_changed = True
-            if change['status'] == 'removed':
+            if effective_change['status'] == 'removed':
                 continue
-            source_file = (source.joinpath(*rel.parts)).resolve()
-            if not is_within(source_file, source.resolve()) or not source_file.is_file() or source_file.is_symlink():
-                raise UpdateError(f'GitHub에서 변경된 파일을 안전하게 찾지 못했습니다: {rel.as_posix()}')
-            changed_bytes += source_file.stat().st_size
+            if override is not None:
+                content = override['content']
+                mode = int(override.get('mode') or 0o644)
+            else:
+                source_file = (source.joinpath(*rel.parts)).resolve()
+                if not is_within(source_file, source.resolve()) or not source_file.is_file() or source_file.is_symlink():
+                    raise UpdateError(f'GitHub에서 변경된 파일을 안전하게 찾지 못했습니다: {rel.as_posix()}')
+                content = source_file.read_bytes()
+                mode = source_file.stat().st_mode & 0o777
+            changed_bytes += len(content)
             if changed_bytes > MAX_CHANGED_BYTES:
                 raise UpdateError('변경 파일 크기가 허용 범위를 넘어 자동 업데이트를 중단했습니다.')
             target = payload_root.joinpath(*rel.parts)
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source_file, target)
+            target.write_bytes(content)
+            os.chmod(target, mode)
 
-        (context / 'changes.json').write_text(json.dumps(changes), encoding='utf-8')
+        (context / 'changes.json').write_text(json.dumps(effective_changes), encoding='utf-8')
         apply_patch_script = '''import json,pathlib,shutil,sys
 root=pathlib.Path('/app').resolve()
 payload=pathlib.Path('/tmp/bookoasis-update/payload').resolve()
@@ -571,14 +764,22 @@ for item in changes:
                 safe_extract_github_tarball(archive, source)
                 validate_version_file(source / 'VERSION', version)
                 self.status(request_id, 'checking', '서버의 별도 수정 파일을 확인하고 있습니다.', version=version)
-                self.ensure_server_files_match_base(base_source, changes)
+                merged_overrides = self.ensure_server_files_match_base(
+                    base_source, source, changes, stage)
+                self.status(
+                    request_id, 'checking',
+                    f'서버 변경 파일 {len(merged_overrides)}개를 보존해 GitHub 변경과 병합했습니다.'
+                    if merged_overrides else '서버 파일이 GitHub 업데이트와 일치합니다.',
+                    version=version, merged_files=sorted(merged_overrides),
+                )
 
                 compose_hash = command(['docker', 'compose', 'config', '--hash', 'bookoasis'], cwd=self.root).stdout.strip()
                 old_image = self.image_id()
                 rollback_tag = f'bookoasis:rollback-{datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ").lower()}'
                 command(['docker', 'tag', old_image, rollback_tag], timeout=30)
                 self.status(request_id, 'building', '새 서버 이미지를 만들고 검사하고 있습니다.', version=version)
-                candidate_image = self.build_candidate(source, commit, changes, rollback_tag, stage)
+                candidate_image = self.build_candidate(
+                    source, commit, changes, rollback_tag, stage, merged_overrides)
                 self.validate_candidate(candidate_image, version)
 
                 self.wait_for_idle(request_id)
