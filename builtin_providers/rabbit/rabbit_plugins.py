@@ -3188,6 +3188,10 @@ def _metadata_book_type(content_kind, title='', file_path=''):
             return 'single'
         return 'webtoon'
     if kind == 'novel':
+        if volume_file or '단행본' in text or 'e북' in text:
+            return 'single'
+        if episode_file or '연재' in text:
+            return 'series'
         return 'novel'
     if kind == 'manga':
         # Ridi distinguishes 만화 e북 and 만화 연재.  The scanner's title may

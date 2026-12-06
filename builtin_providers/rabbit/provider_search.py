@@ -332,7 +332,7 @@ class SearchAdapter:
                     release_date=merged.get("start_sale_dt") or "",
                     publication_start_date=merged.get("start_sale_dt") or "",
                     publication_end_date=merged.get("last_slide_added_dt") if completed else "",
-                    total_chapters=merged.get("on_sale_count") or 0,
+                    total_chapters=self._kakaopage_total_chapters(merged),
                     books_lv={0: "everyone", 15: "ma15+", 19: "adult only"}.get(merged.get("age_grade"), ""),
                     **status,
                 )
@@ -363,6 +363,21 @@ class SearchAdapter:
         if status == "N":
             return {"publication_status": "2"}
         return {}
+
+    @staticmethod
+    def _kakaopage_total_chapters(item):
+        """Exclude episode zero when Kakao exposes a separate prologue."""
+        try:
+            total = int(item.get("on_sale_count") or item.get("episode_count") or 0)
+        except (TypeError, ValueError):
+            return 0
+        if total <= 0:
+            return 0
+        markers = [str(item.get(key) or "").strip() for key in (
+            "first_episode_no", "min_episode_no", "minEpisodeNo", "firstEpisodeNo")]
+        text = " ".join(str(item.get(key) or "") for key in (
+            "title", "sub_title", "episode_title", "first_episode_title", "description"))
+        return max(0, total - 1) if any(value in {"0", "0.0"} for value in markers) or "프롤로그" in text else total
 
     @staticmethod
     def _novelpia_status(item):

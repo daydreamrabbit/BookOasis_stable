@@ -184,7 +184,13 @@
     // 권별 Title을 그대로 표시합니다. 권·화 그룹 이름과 정렬 번호는
     // 별도로 파일명에서 구하므로 부제에 숫자가 없어도 순서를 유지합니다.
     if (options.unit !== 'volume' && [book?.title_alias, book?.metadata_title]
-      .some((value) => String(value || '').trim())) return title(book);
+      .some((value) => String(value || '').trim())) {
+      const format = String(book?.file_format || '').toLocaleLowerCase();
+      const fileName = String(book?.file_path || '').replace(/\\/g, '/').split('/').pop() || '';
+      const range = fileName.replace(/\.(?:txt|epub|epub3)$/iu, '').match(/\b\d{1,7}\s*[-~～–—−]\s*\d{1,7}(?:\s*(?:화|회))?(?:\s*(?:\([^)]*\)|\[[^\]]*\]|【[^】]*】))*\s*$/u);
+      if (format === 'txt' && range?.[0]) return title(book) + ' ' + range[0].trim();
+      return title(book);
+    }
     const candidates = [book?.file_path, book?.title_alias, book?.title]
       .map((value) => String(value || '').replace(/\\/g, '/').split('/').pop() || '')
       .filter(Boolean);
@@ -1692,6 +1698,7 @@
     const holdingsCount = isWebNovelKind() && webNovelHoldingsCount != null
       ? webNovelHoldingsCount
       : hasVolumesAndChapters ? groups.length : media ? (count > 0 ? count : books.length) : books.length;
+    const hasTextAndEpub = formats.includes('TXT') && formats.includes('EPUB');
     const pureVolumes = !media && !onlyChapters && !hasVolumesAndChapters;
     const explicitStatus = String(meta.publication_status_label || '').trim();
     const hasExplicitStatus = explicitStatus && explicitStatus !== '알 수 없음';
@@ -1704,6 +1711,10 @@
     if (books.length < 2) rows.push(['파일포맷', formats.join(' / ') || '—']);
     if ((isWebNovelKind() || !onlyChapters) && (media || !isStandalone() || isWebNovelKind())) {
       rows.push([countLabel, String(holdingsCount)]);
+    }
+    if (hasTextAndEpub && !media && !onlyChapters) {
+      rows.push(['보유 회차', String(books.length)]);
+      if (countLabel !== '보유 권수') rows.push(['보유 권수', String(holdingsCount)]);
     }
     const chapters = Number(meta.manual_chapter_count || (['완결', '연재중단'].includes(explicitStatus) ? meta.publication_coverage?.total : 0) || 0);
     if (Number.isInteger(chapters) && chapters > 0) {
