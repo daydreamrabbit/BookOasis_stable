@@ -19,7 +19,7 @@ function initQueueDelegation() {
 
     document.addEventListener('click', (event) => {
         const target = event && event.target && typeof event.target.closest === 'function'
-            ? event.target.closest('[data-role="queue-clear"], [data-role="queue-refresh"], [data-role="queue-cancel-running"], [data-role="queue-cancel-waiting"], [data-role="queue-cancel-running-task"]')
+            ? event.target.closest('[data-role="queue-clear"], [data-role="queue-refresh"], [data-role="queue-cancel-running"], [data-role="queue-cancel-waiting"], [data-role="queue-cancel-running-task"], [data-role="queue-retry-category"]')
             : null;
         if (!target) return;
 
@@ -50,6 +50,12 @@ function initQueueDelegation() {
             const taskId = String(target.getAttribute('data-task-id') || '').trim();
             if (!taskId) return;
             cancelRunningTask(taskId);
+            return;
+        }
+        if (role === 'queue-retry-category') {
+            const taskKey = String(target.getAttribute('data-task-id') || '').trim();
+            if (!taskKey) return;
+            retryCategoryOperation(taskKey);
         }
     }, true);
 
@@ -79,6 +85,8 @@ export async function loadQueueStatus() {
 window.loadQueueStatus = loadQueueStatus;
 
 function getQueueTaskTypeName(type, t) {
+    if (type === 'library_delete') return '<span>카테고리 삭제</span>';
+    if (type === 'library_transfer') return '<span>카테고리 이동 · 컬렉션 포함</span>';
     if (type === 'library_scan') return `<span style="color: #60a5fa;"><i aria-hidden="true" class="fa-solid fa-folder-tree"></i> ${t('queue.type_lib')}</span>`;
     if (type === 'cover_scan') return `<span style="color: #4ade80;"><i aria-hidden="true" class="fa-solid fa-image"></i> ${t('queue.type_cover')}</span>`;
     if (type === 'lazy_scan') return `<span style="color: var(--app-accent-text);"><i aria-hidden="true" class="fa-solid fa-moon"></i> ${t('queue.type_lazy')}</span>`;
@@ -87,6 +95,7 @@ function getQueueTaskTypeName(type, t) {
 }
 
 function getQueueStageBadge(task, t) {
+    if (task.role === 'failed') return `<span style="color:var(--notify-error,#ef4444); min-width:0; overflow-wrap:anywhere;">중단됨 · ${escapeQueueText(task.stage || '다시 시도해 주세요.')}</span>`;
     if (task.role === 'pending') {
         return `
             <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 4px; background-color: rgba(255, 255, 255, 0.1); color: var(--app-text-secondary); font-size: 0.85rem;">
@@ -121,6 +130,11 @@ function getQueueStageBadge(task, t) {
 }
 
 function getQueueCancelButton(task, t) {
+    if (['library_delete', 'library_transfer'].includes(task.type)) {
+        return task.role === 'failed'
+            ? `<button type="button" class="action-btn" data-role="queue-retry-category" data-task-id="${escapeQueueText(task.key)}" style="padding: 4px 9px; border: 1px solid rgba(59,130,246,.4); border-radius: 6px; background: rgba(59,130,246,.2); color: #93c5fd; font: inherit; font-size: .78rem; font-weight: 600; cursor: pointer; white-space: nowrap;">다시 시도</button>`
+            : '';
+    }
     if (task.role === 'running' && task.type === 'library_scan' && task.kwargs && task.kwargs.library_id) {
         const libId = task.kwargs.library_id;
         const dbType = task.kwargs.db_type || 'general';
@@ -157,6 +171,9 @@ function normalizeQueueRows(queueData) {
     }
     (queueData.pending || []).forEach((task, idx) => {
         rows.push({ ...task, role: 'pending', domKey: `pending:${task.key || idx}` });
+    });
+    (queueData.failed_category_operations || []).forEach(task => {
+        rows.push({ ...task, role: 'failed', domKey: `failed:${task.key}` });
     });
     return rows;
 }
@@ -318,6 +335,26 @@ export async function cancelRunningTask(taskId) {
     }
 }
 window.cancelRunningTask = cancelRunningTask;
+
+async function retryCategoryOperation(taskKey) {
+    try {
+        const response = await fetch('/api/media/libraries/operations/retry', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ task_key: taskKey }),
+        });
+        const data = await response.json();
+        if (response.ok && data.success) {
+            alert('카테고리 작업을 대기열에 다시 등록했습니다.');
+            await loadQueueStatus();
+        } else {
+            alert(queueFailureText('queue.retry_fail', '다시 시도하지 못했습니다: ', data));
+        }
+    } catch (error) {
+        console.error('Category operation retry error', error);
+        alert(window.i18n ? window.i18n.t('queue.cancel_error') : '다시 시도 요청 중 오류가 발생했습니다.');
+    }
+}
 
 export async function clearQueue() {
     const msg = window.i18n ? window.i18n.t('queue.clear_confirm') : "대기 중인 모든 스캔 작업을 삭제하시겠습니까?\n(현재 실행 중인 작업은 중단되지 않습니다.)";

@@ -581,7 +581,9 @@ export async function triggerDeleteLibrary() {
       if (typeof window.hideGlobalLoadingSpinner === 'function') {
         window.hideGlobalLoadingSpinner();
       }
-      notify(tr('category.delete_done', `'${libraryName}' 서재를 삭제했습니다.`, { name: libraryName }), 'success');
+      notify(data.queued
+        ? tr('category.delete_queued', '서재 삭제 작업을 대기열에 등록했습니다.')
+        : tr('category.delete_done', `'${libraryName}' 서재를 삭제했습니다.`, { name: libraryName }), 'success');
       // Deletion is a navigation boundary, including details opened from Home
       // or search where currentLibraryId is not the deleted library's ID.
       const { goBackToList } = await import('../detail/index.js');
@@ -914,51 +916,38 @@ export async function triggerMoveLibrary() {
   const libraryId = form?.elements.namedItem('id')?.value;
   if (!libraryId) return;
   const fromType = form.dataset.libraryType || state.currentLibraryType;
-  const originPage = state.currentLibraryId;
+  if (!['general', 'adult'].includes(fromType)) return;
   const toType = (fromType === 'general') ? 'adult' : 'general';
   
   const targetLabel = (toType === 'general')
     ? tr('header.general_books', '일반 도서')
     : tr('header.adult_books', '성인 도서');
   const confirmMsg = tr('category.move_confirm',
-    `이 서재를 [${targetLabel}] 보관함으로 옮길까요?\n데이터베이스를 옮기는 동안 화면 전체가 잠시 잠깁니다.`,
+    `이 서재를 [${targetLabel}] 보관함으로 옮길까요?\n작업은 대기열에 등록되며 완료 후 대상 보관함에 표시됩니다.`,
     { target: targetLabel });
   if (!confirm(confirmMsg)) return;
   
   closeLibraryModal();
-  
-  const dimmer = document.getElementById('migration-dimmer-modal');
-  if (dimmer) dimmer.style.display = 'flex';
-  
   const formData = new FormData();
   formData.append('id', libraryId);
   formData.append('from_type', fromType);
   formData.append('to_type', toType);
   
-  const preventClose = (e) => {
-    e.preventDefault();
-    e.returnValue = '';
-  };
-  window.addEventListener('beforeunload', preventClose);
-  
   try {
-    const response = await fetch('/api/media/libraries/move', {
+    const response = await fetch('/api/media/libraries/transfer', {
       method: 'POST',
       body: formData
     });
-    const data = await response.json();
+    let data;
+    try { data = await response.json(); }
+    catch { data = { success: false, error: `HTTP ${response.status} ${response.statusText}` }; }
     
-    if (data.success) {
-      notify(tr('category.move_done', '서재를 옮겼습니다.'), 'success');
-      
-      const currentType = state.currentLibraryType;
-      if (currentType === fromType && state.currentLibraryId === originPage && window.canAccessLibraryType(toType)) {
-        await window.switchLibraryType(toType);
-      } else if (currentType === fromType || currentType === toType) {
-        // Keep a later navigation or a restricted destination on its current screen.
-        window.dispatchEvent(new CustomEvent('bookoasis:libraries-changed', { detail: { type: currentType } }));
-        await reloadLibrarySidebar();
+    if (response.ok && data.success) {
+      notify(tr('category.move_queued', '서재 이동 작업을 대기열에 등록했습니다.'), 'success');
+      if (String(state.currentLibraryId) === String(libraryId) && state.currentLibraryType === fromType) {
+        await selectCategory('home');
       }
+      await reloadLibrarySidebar();
     } else if (data.error) {
       const failure = failureParts(data, 'category.request_failed', '요청을 처리하지 못했습니다.');
       alert(withReference(tr('category.move_failed', `서재를 옮기지 못했습니다: ${failure.message}`, { error: failure.message }), failure.reference));
@@ -968,9 +957,6 @@ export async function triggerMoveLibrary() {
   } catch (e) {
     console.error('이관 API 오류:', e);
     alert(tr('category.move_network_failed', '서버와 통신하지 못했거나 시간이 초과되었습니다.'));
-  } finally {
-    window.removeEventListener('beforeunload', preventClose);
-    if (dimmer) dimmer.style.display = 'none';
   }
 }
 

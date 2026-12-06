@@ -145,6 +145,26 @@
                                         </select>
                                     </div>
 
+                                    <div class="library-form-group" style="background: rgba(var(--app-panel-rgb), 0.3); padding: 1rem; border-radius: 6px; border: 1px dashed rgba(var(--app-panel-border-rgb), 0.25); margin-top: 1rem;">
+                                        <label for="client-diag-hours" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
+                                            <i aria-hidden="true" class="fa-solid fa-stethoscope" style="margin-right: 0.3rem;"></i>
+                                            <span data-i18n="settings.gen_client_diag_label">뷰어 진단 로그</span>
+                                        </label>
+                                        <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center;">
+                                            <select id="client-diag-hours" style="background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.5rem 0.7rem; border-radius: 6px;">
+                                                <option value="1" data-i18n="settings.gen_client_diag_1h">1시간</option>
+                                                <option value="24" selected data-i18n="settings.gen_client_diag_24h">24시간</option>
+                                                <option value="168" data-i18n="settings.gen_client_diag_7d">7일</option>
+                                            </select>
+                                            <button type="button" class="btn-secondary" data-role="client-diag-on" data-i18n="settings.gen_client_diag_on_btn">켜기</button>
+                                            <button type="button" class="btn-secondary" data-role="client-diag-off" data-i18n="settings.gen_client_diag_off_btn">지금 끄기</button>
+                                            <span id="client-diag-status" style="font-size: 0.82rem; color: var(--app-text-secondary);"></span>
+                                        </div>
+                                        <p style="font-size: 0.78rem; color: var(--app-text-secondary); margin: 0.6rem 0 0; line-height: 1.5;" data-i18n="settings.gen_client_diag_desc">
+                                            켜 둔 동안 뷰어 상태를 별도 로그에 기록합니다. 책 본문·제목·번호는 기록하지 않습니다. 시간이 지나면 자동으로 꺼집니다.
+                                        </p>
+                                    </div>
+
                                     <!-- 스캔 제외 패턴 설정 (Scan Ignore Patterns) -->
                                     <div class="library-form-group">
                                         <label for="setting-scan-ignore-patterns" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">

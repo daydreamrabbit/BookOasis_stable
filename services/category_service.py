@@ -53,6 +53,28 @@ MUSIC_LIBRARY_KIND = 'music'
 COVER_ASPECT_RATIOS = ('4:3', '16:9', '1:1')
 
 
+def _task_targets_library(item, kind, library_id):
+    if not item:
+        return False
+    options = item.get('kwargs') or {}
+    if item.get('type') == 'lazy_scan' and not options.get('library_id') and not options.get('book_ids'):
+        return True
+    if options.get('db_type', 'general') != kind:
+        return False
+    if options.get('library_id') is not None:
+        return str(options['library_id']) == str(library_id)
+    ids = options.get('book_ids') or []
+    if ids:
+        with database.connection(kind) as conn:
+            q = conn.cursor()
+            for start in range(0, len(ids), 300):
+                chunk = ids[start:start+300]
+                q.execute(f'SELECT id FROM books WHERE library_id=? AND id IN ({",".join("?" for _ in chunk)}) LIMIT 1', [library_id]+list(chunk))
+                if q.fetchone():
+                    return True
+    return False
+
+
 class CategoryService:
     # 설치 직후 항상 제공되는 기본 작품 유형. 사용자 정의 유형과 기존 설치의
     # 레거시 유형은 아래 목록에 없더라도 library_kinds에 등록돼 있으면 허용한다.
@@ -400,7 +422,12 @@ class CategoryService:
         # content_kind를 넘기지 않으면(None) 기존 속성을 유지한다.
         content_kind = CategoryService._normalize_content_kind(db_type, content_kind, keep_when_missing=True)
         use_folder_cover = 1 if str(use_folder_cover).strip().lower() in ('1', 'true', 'on', 'yes') else 0
-        CategoryRepository.edit_library(db_type, library_id, name, physical_path, is_remote, rclone_rc_url, icon, color, hide_cover, group_id, gdrive_copy_remote, gdrive_view_local_mirror_path, cover_aspect_ratio, hide_title, content_kind, use_folder_cover=use_folder_cover)
+        from utils.category_operation_lock import operation_guard
+        with operation_guard():
+            current = CategoryRepository.get_library_by_id(db_type, library_id)
+            if not current or int(current.get('pending_delete') or 0):
+                raise ValueError('삭제·이동 중이거나 존재하지 않는 카테고리는 수정할 수 없습니다.')
+            CategoryRepository.edit_library(db_type, library_id, name, physical_path, is_remote, rclone_rc_url, icon, color, hide_cover, group_id, gdrive_copy_remote, gdrive_view_local_mirror_path, cover_aspect_ratio, hide_title, content_kind, use_folder_cover=use_folder_cover)
 
     @staticmethod
     def delete_library(db_type, library_id):
@@ -413,18 +440,7 @@ class CategoryService:
         q_status = scanner_queue.get_queue_status() or {}
 
         def _is_target_scan_task(task_item):
-            if not task_item:
-                return False
-            if task_item.get('type') not in ('library_scan', 'cover_scan'):
-                return False
-            kwargs = task_item.get('kwargs', {}) or {}
-            try:
-                return (
-                    kwargs.get('db_type') == db_type and
-                    int(kwargs.get('library_id', 0)) == int(library_id)
-                )
-            except (TypeError, ValueError):
-                return False
+            return _task_targets_library(task_item, db_type, library_id)
 
         running = q_status.get('running')
         has_running_scan = _is_target_scan_task(running)
@@ -450,78 +466,35 @@ class CategoryService:
         if has_pending_scan:
             raise ValueError("현재 카테고리에 대한 스캔 작업이 대기열에 존재합니다. 스캔 완료 또는 취소 후 다시 시도해 주세요.")
 
-        gate_token = None
-        try:
-            from utils.redis_helper import redis_acquire_lock
-            gate_token = redis_acquire_lock(f"lock:db_write:{db_type}", ttl=120, wait_timeout=10.0)
-        except Exception:
-            gate_token = None
-
-        try:
-            try:
-                from utils.report_helper import delete_all_reports
-                delete_all_reports(library_id, db_type)
-            except Exception as e:
-                print(f"[CategoryService ERROR] Bulk report file removal failed: {e}")
-
-            CategoryRepository.delete_library(db_type, library_id)
-            from services.problem_service import ProblemService
-            ProblemService.on_library_deleted(db_type, library_id)
-            try:
-                from utils.redis_helper import redis_del
-                redis_del(f"status:scan:stage:library_scan_{db_type}_{library_id}")
-            except Exception:
-                pass
-        finally:
-            if gate_token:
-                try:
-                    from utils.redis_helper import redis_release_lock
-                    redis_release_lock(f"lock:db_write:{db_type}", gate_token)
-                except Exception:
-                    pass
-
-            _refresh_series_summaries(db_type)
-
-        # Run only after successful deletion; failed reference checks preserve files.
-        try:
-            from services.generated_media_service import cleanup_library_images
-            cleanup_library_images(library_id, deleted_category=True, min_age=0)
-        except Exception as cleanup_error:
-            print(f'[CategoryService] Image cleanup deferred: {cleanup_error}')
-
-        import threading
-        t = threading.Thread(target=database.optimize_database, args=(db_type,))
-        t.daemon = True
-        t.start()
+        from repositories.category_lifecycle import mark_delete
+        mark_delete(db_type, library_id)
+        from services.series_service import SeriesService
+        SeriesService.invalidate_all_books_cache(db_type)
+        queued = scanner_queue.enqueue('library_delete', db_type=db_type, library_id=int(library_id), library_name=lib['name'])
+        # A durable marker survives even if queue insertion temporarily fails.
+        if not queued:
+            print(f'[CategoryService] Delete marker saved; queue recovery will retry: {db_type}/{library_id}')
+        return True
 
     @staticmethod
     def move_library(from_type, to_type, library_id):
         """한 DB(from_type)의 카테고리를 다른 DB(to_type)로 데이터 무결성을 보존하며 완전히 이전합니다."""
-        if from_type == to_type:
-            raise ValueError("동일한 라이브러리 타입 간에는 이동할 수 없습니다.")
+        if {from_type, to_type} != {'general', 'adult'}:
+            raise ValueError('일반·성인 보관함 사이에서만 이동할 수 있습니다.')
             
         # 1. 원본 카테고리 정보 조회
         lib = CategoryRepository.get_library_by_id(from_type, library_id)
         if not lib:
             raise ValueError("이전할 원본 카테고리를 찾을 수 없습니다.")
+        if int(lib.get('pending_delete') or 0):
+            raise ValueError('이미 삭제·이동 중인 카테고리입니다.')
             
         # [제약 조건] 스캐너 큐 상태 검증: 현재 카테고리 스캔 작업이 실행/대기 중인 경우 이전 차단
         from services.scanner_queue import scanner_queue
         q_status = scanner_queue.get_queue_status()
 
         def _is_target_scan_task(task_item):
-            if not task_item:
-                return False
-            if task_item.get('type') not in ('library_scan', 'cover_scan'):
-                return False
-            kwargs = task_item.get('kwargs', {}) or {}
-            try:
-                return (
-                    kwargs.get('db_type') == from_type and
-                    int(kwargs.get('library_id', 0)) == int(library_id)
-                )
-            except (TypeError, ValueError):
-                return False
+            return _task_targets_library(task_item, from_type, library_id)
 
         running = q_status.get('running')
         has_running_scan = _is_target_scan_task(running)
@@ -556,22 +529,80 @@ class CategoryService:
             source_names = {kind['code']: kind['name'] for kind in CategoryRepository.get_library_kinds(from_type)}
             lib['content_kind'] = CategoryService.ensure_library_kind(to_type, source_kind, source_names.get(source_kind))
 
-        # 3. 이관을 위한 소스 DB 도서 데이터 수집
-        books = CategoryRepository.get_books_by_library_raw(from_type, library_id)
-        
-        # 4. 트랜잭션 수행
-        CategoryRepository.move_library_transaction(from_type, to_type, library_id, lib["name"], lib, books)
-        from services.problem_service import ProblemService
-        ProblemService.on_library_deleted(from_type, library_id)
-        _refresh_series_summaries(from_type, to_type)
-        
-        # 5. 이관 후 구 DB의 디스크 공간 회수를 위해 백그라운드로 튜닝 구동
-        import threading
-        t = threading.Thread(target=database.optimize_database, args=(from_type,))
-        t.daemon = True
-        t.start()
-        
+        from repositories.category_lifecycle import prepare_transfer
+        from utils.category_operation_lock import operation_guard
+        with operation_guard():
+            from services.reading_progress_service import ReadingProgressService
+            ReadingProgressService.flush_progress_cache(require_complete=True)
+            target_id = prepare_transfer(from_type, to_type, library_id)
+        from services.series_service import SeriesService
+        SeriesService.invalidate_all_books_cache(from_type)
+        SeriesService.invalidate_all_books_cache(to_type)
+        scanner_queue.enqueue('library_transfer', db_type=from_type, to_type=to_type,
+                              library_id=int(library_id), target_library_id=int(target_id), library_name=lib['name'])
         return True
+
+    @staticmethod
+    def run_category_operation(task_type, db_type, library_id, to_type=None, target_library_id=None, report_stage=None):
+        from repositories import category_lifecycle as lifecycle
+        total = 0
+        if task_type == 'library_transfer':
+            lib = CategoryRepository.get_library_by_id(db_type, library_id)
+            if lib:
+                target_library_id = lifecycle.prepare_transfer(db_type, to_type, library_id)
+                from services.reading_progress_service import ReadingProgressService
+                ReadingProgressService.flush_progress_cache(require_complete=True)
+                while True:
+                    try:
+                        count = lifecycle.transfer_chunk(db_type, to_type, library_id, target_library_id)
+                    except ValueError:
+                        lifecycle.rollback_empty_transfer(db_type, to_type, library_id, target_library_id)
+                        _refresh_series_summaries(db_type, to_type)
+                        raise
+                    if not count:
+                        break
+                    total += count
+                    if report_stage:
+                        report_stage(f'카테고리 이동 중 · {total:,}권 (컬렉션 포함)')
+                    from services.scanner_queue import stop_requested
+                    if stop_requested:
+                        raise RuntimeError('카테고리 이동을 안전하게 중단했습니다. 재시작 후 이어서 처리합니다.')
+                # General/adult categories must not silently discard media of
+                # an unexpected type during a transfer.
+                lifecycle.finalize_delete(db_type, library_id)
+            if not target_library_id:
+                raise ValueError('복구할 이동 대상이 없습니다.')
+            lifecycle.finish_transfer(to_type, target_library_id, library_id)
+            from services.scheduler_service import SchedulerService
+            SchedulerService.reload_all_jobs()
+            _refresh_series_summaries(db_type, to_type)
+        else:
+            while True:
+                count = lifecycle.delete_chunk(db_type, library_id)
+                if not count:
+                    break
+                total += count
+                if report_stage:
+                    report_stage(f'카테고리 삭제 중 · {total:,}개 정리')
+                from services.scanner_queue import stop_requested
+                if stop_requested:
+                    raise RuntimeError('카테고리 삭제를 안전하게 중단했습니다. 재시작 후 이어서 처리합니다.')
+            lifecycle.finalize_delete(db_type, library_id)
+            _refresh_series_summaries(db_type)
+            try:
+                from utils.report_helper import delete_all_reports
+                delete_all_reports(library_id, db_type)
+            except Exception as report_error:
+                print(f'[CategoryService] Report cleanup deferred: {report_error}')
+            # Run only after successful deletion; failed reference checks preserve files.
+            try:
+                from services.generated_media_service import cleanup_library_images
+                cleanup_library_images(library_id, deleted_category=True, min_age=0)
+            except Exception as cleanup_error:
+                print(f'[CategoryService] Image cleanup deferred: {cleanup_error}')
+        from services.problem_service import ProblemService
+        ProblemService.on_library_deleted(db_type, library_id)
+        return {'processed': total}
 
     @staticmethod
     def check_duplicate_path_warnings():

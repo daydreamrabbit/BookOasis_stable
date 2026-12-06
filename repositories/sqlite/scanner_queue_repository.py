@@ -390,7 +390,7 @@ class ScannerQueueRepository:
         cursor = conn.cursor()
         try:
             cursor.execute(
-                "UPDATE scanner_tasks SET status = 'cancelled', finished_at = ? WHERE status = 'pending'",
+                "UPDATE scanner_tasks SET status = 'cancelled', finished_at = ? WHERE status = 'pending' AND task_type NOT IN ('library_delete','library_transfer')",
                 (now_str,)
             )
             count = cursor.rowcount
@@ -680,7 +680,10 @@ class ScannerQueueRepository:
                     row['task_type'], row['task_key'], status, row['kwargs'],
                     row['enqueue_at'], row['started_at'], finished_str, error_message
                 )
-                if archived:
+                resumable_category_failure = (
+                    status == 'failed' and row['task_type'] in ('library_delete', 'library_transfer')
+                )
+                if archived and not resumable_category_failure:
                     ScannerQueueRepository._delete_terminal_task(cursor, task_id, status, finished_str, row['kwargs'])
 
             conn.commit()

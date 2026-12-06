@@ -7,7 +7,7 @@ import re
 import mimetypes
 import urllib.parse
 from pathlib import Path
-from flask import Blueprint, request, Response, jsonify, send_file, session
+from flask import Blueprint, request, Response, jsonify, send_file, session, g
 from werkzeug.exceptions import RequestedRangeNotSatisfiable
 from services.reading_progress_service import ReadingProgressService
 from services.stream_service import StreamService
@@ -21,6 +21,42 @@ import database
 import hashlib
 
 stream_bp = Blueprint('media_stream', __name__)
+
+
+@stream_bp.before_app_request
+def _guard_progress_mutations():
+    """Serialize progress writes with category moves and deletion cleanup."""
+    if request.method != 'POST' or 'user_id' not in session:
+        return
+    blueprint = (request.blueprint or '').rsplit('.', 1)[-1]
+    handler = (request.endpoint or '').rsplit('.', 1)[-1]
+    media_handlers = {
+        'save_viewer_progress', 'mark_book_as_read',
+        'mark_book_as_unread', 'mark_series_as_completed',
+    }
+    audiovisual = {
+        ('audiobook_api', 'audiobook_progress_api'),
+        ('video_api', 'video_progress_api'),
+    }
+    if not ((blueprint == 'media_stream' and handler in media_handlers)
+            or (blueprint, handler) in audiovisual):
+        return
+
+    from utils.category_operation_lock import operation_guard
+    guard = operation_guard()
+    try:
+        guard.__enter__()
+    except TimeoutError:
+        return jsonify(success=False, error='카테고리 정리 작업 중입니다. 잠시 후 다시 시도해 주세요.'), 503
+    g.category_progress_guard = guard
+
+
+@stream_bp.teardown_app_request
+def _release_progress_mutation_guard(error):
+    guard = g.pop('category_progress_guard', None)
+    if guard is not None:
+        guard.__exit__(type(error) if error else None, error,
+                       error.__traceback__ if error else None)
 
 
 BASE_DIR  = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

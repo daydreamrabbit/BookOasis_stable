@@ -97,7 +97,7 @@ class ScannerQueue:
                 target_hash = hashlib.sha256(f'{db_type}:{normalized_ids}'.encode('utf-8')).hexdigest()[:16]
                 return f'lazy_scan_books_{target_hash}'
             return 'lazy_scan'
-        elif task_type in ('library_scan', 'cover_scan'):
+        elif task_type in ('library_scan', 'cover_scan', 'library_delete', 'library_transfer'):
             db_type = kwargs.get('db_type', 'general')
             library_id = kwargs.get('library_id')
             return f"{task_type}_{db_type}_{library_id}"
@@ -121,6 +121,7 @@ class ScannerQueue:
     def enqueue(self, task_type, *, raise_on_error=False, **kwargs):
         task_key = self._get_task_key(task_type, kwargs)
         force_requeue = kwargs.pop('force_requeue', False)
+        kwargs.pop('ensure_worker', None)
         active_states = ('pending', 'running', 'exit_pending')
         try:
             from repositories.scanner_queue_repository import ScannerQueueRepository
@@ -284,6 +285,14 @@ class ScannerQueue:
                     'stage': row.get('stage'),
                     'status': row['status'],
                 })
+            from repositories.category_lifecycle import failed_operations
+            status['failed_category_operations'] = failed_operations()
+            category_tasks = ([status['running']] if status['running'] else []) + status['pending']
+            for task in category_tasks:
+                if task.get('type') in ('library_delete', 'library_transfer'):
+                    task['library_name'] = (task.get('kwargs') or {}).get('library_name') or (
+                        f"카테고리 #{(task.get('kwargs') or {}).get('library_id')}"
+                    )
         except Exception as e:
             if raise_on_error:
                 raise
@@ -320,6 +329,8 @@ class ScannerQueue:
         """대기열에 있는 특정 작업 1건을 취소(cancelled) 처리합니다."""
         if not task_key:
             return False
+        if str(task_key).startswith(('library_delete_', 'library_transfer_')):
+            return False
         try:
             from repositories.scanner_queue_repository import ScannerQueueRepository
             now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -347,6 +358,8 @@ class ScannerQueue:
         """
         if not task_key:
             return False
+        if str(task_key).startswith(('library_delete_', 'library_transfer_')):
+            return False
         try:
             from repositories.scanner_queue_repository import ScannerQueueRepository
             success = ScannerQueueRepository.request_cancel_running_task(task_key)
@@ -359,6 +372,42 @@ class ScannerQueue:
                 raise
             self.log(f"Failed to request cancel for running task: {e}")
             return False
+
+
+def _recover_category_operations(sq, startup=False):
+    """Recreate resumable jobs from durable library markers."""
+    try:
+        from repositories.category_lifecycle import pending_operations, transaction
+        from repositories.scanner_queue_repository import ScannerQueueRepository
+        operations = pending_operations()
+        for target in ('general', 'adult'):
+            source = 'adult' if target == 'general' else 'general'
+            with transaction(target, write=False) as conn:
+                q = conn.cursor()
+                q.execute('SELECT id,transfer_target_id FROM libraries WHERE pending_delete=3')
+                receivers = [dict(row) for row in q.fetchall()]
+            for row in receivers:
+                with transaction(source, write=False) as conn:
+                    q = conn.cursor()
+                    q.execute('SELECT id FROM libraries WHERE id=?', (row['transfer_target_id'],))
+                    exists = q.fetchone()
+                if not exists:
+                    operations.append({'db_type': source, 'id': row['transfer_target_id'],
+                                       'pending_delete': 2, 'transfer_target_id': row['id']})
+        for row in operations:
+            kind = row['db_type']
+            task_type = 'library_delete' if int(row['pending_delete']) == 1 else 'library_transfer'
+            kwargs = dict(db_type=kind, library_id=int(row['id']))
+            if task_type == 'library_transfer':
+                kwargs.update(to_type='adult' if kind == 'general' else 'general',
+                              target_library_id=row['transfer_target_id'])
+            task_key = sq._get_task_key(task_type, kwargs)
+            existing = ScannerQueueRepository.get_task_by_key(task_key)
+            if existing and (not startup or existing['status'] in ('pending', 'running', 'exit_pending')):
+                continue
+            sq.enqueue(task_type, **kwargs)
+    except Exception as error:
+        sq.log(f'카테고리 작업 복구 확인 실패: {error}')
 
 
 def run_scanner_worker_loop():
@@ -386,6 +435,8 @@ def run_scanner_worker_loop():
     except Exception as c_err:
         sq.log(f"Stale task cleanup warning: {c_err}")
 
+    _recover_category_operations(sq, startup=True)
+
     if stop_requested:
         return
     from services.scan_delivery import running_dispatcher
@@ -396,6 +447,7 @@ def run_scanner_worker_loop():
 def _consume_scanner_tasks(sq, ScannerQueueRepository):
     global stop_requested
     last_stale_check = time.time()
+    last_category_recovery = 0.0
 
     while True:
         if stop_requested:
@@ -404,6 +456,9 @@ def _consume_scanner_tasks(sq, ScannerQueueRepository):
 
         # 5분 간격 주기적 고착 작업 자동 정화 (OS 프로세스 소멸 검사)
         now_ts = time.time()
+        if now_ts - last_category_recovery > 60:
+            _recover_category_operations(sq)
+            last_category_recovery = now_ts
         if now_ts - last_stale_check > 300:
             try:
                 ScannerQueueRepository.cleanup_stale_tasks()
@@ -494,6 +549,14 @@ def _consume_scanner_tasks(sq, ScannerQueueRepository):
                         _process_cover_scan(sq, **kwargs)
                     elif task_type == 'gdrive_copy':
                         _process_gdrive_copy(sq, task_id, **kwargs)
+                    elif task_type in ('library_delete', 'library_transfer'):
+                        from services.category_service import CategoryService
+                        CategoryService.run_category_operation(
+                            task_type, kwargs['db_type'], int(kwargs['library_id']),
+                            to_type=kwargs.get('to_type'),
+                            target_library_id=kwargs.get('target_library_id'),
+                            report_stage=lambda stage: ScannerQueueRepository.update_task_stage(task_id, stage),
+                        )
                     else:
                         error_message = f"Unknown task type: {task_type}"
                         sq.log(error_message)
@@ -552,6 +615,8 @@ def _consume_scanner_tasks(sq, ScannerQueueRepository):
                     from utils.redis_helper import redis_delete_pattern
                     target_db = kwargs.get('db_type', 'general')
                     recent_added_db_types = ['general', 'adult', 'audiobook', 'video'] if task_type == 'lazy_scan' else [target_db]
+                    if task_type == 'library_transfer':
+                        recent_added_db_types = [target_db, kwargs['to_type']]
                     for recent_added_db_type in recent_added_db_types:
                         redis_delete_pattern(f"cache:recent_added*:{recent_added_db_type}:*")
                     from services.system_health_service import SystemHealthService

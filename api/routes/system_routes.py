@@ -744,13 +744,25 @@ def client_log():
 
     if not request.is_json:
         return reply(False, 415, 'expected_json')
-    request.max_content_length = min(request.max_content_length or 4096, 4096)
+    request.max_content_length = min(request.max_content_length or (32 * 1024), 32 * 1024)
     try:
         data = request.get_json(silent=True)
     except RequestEntityTooLarge:
         return reply(False, 413, 'diagnostic_too_large')
     except RecursionError:
         return reply(False, 400, 'invalid_diagnostic')
+    if isinstance(data, dict) and isinstance(data.get('lines'), list):
+        # Preserve the server's temporary, rate-limited viewer layout diagnostics.
+        from utils import client_diag_log
+        if not client_diag_log.is_enabled():
+            return reply()
+        items = [line for line in data['lines'][:20] if isinstance(line, dict)]
+        user_id = session.get('user_id', 'unknown')
+        written = sum(
+            1 for item in items
+            if client_diag_log.write(user_id, item.get('tag', 'client'), item.get('message', ''))
+        )
+        return jsonify(success=True, written=written)
     if not isinstance(data, dict) or not isinstance(data.get('tag'), str):
         return reply(False, 400, 'invalid_diagnostic')
 
@@ -783,6 +795,36 @@ def client_log():
         fields['action'] = values['action']
     print(f'[CLIENT-LOG:{tag}] {json.dumps(fields, sort_keys=True)}')
     return reply()
+
+
+@system_bp.route('/api/client-log/state', methods=['GET'])
+@login_required
+def client_log_state():
+    from utils import client_diag_log
+    status = client_diag_log.state()
+    response = jsonify(success=True, enabled=status['enabled'], remaining_sec=status['remaining_sec'])
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@system_bp.route('/api/admin/client-diag', methods=['GET', 'POST'])
+@admin_required
+def admin_client_diag():
+    from utils import client_diag_log
+    try:
+        if request.method == 'GET':
+            return jsonify(success=True, **client_diag_log.state(force=True))
+        data = request.get_json(silent=True) or {}
+        if data.get('off'):
+            status = client_diag_log.disable()
+        else:
+            try:
+                status = client_diag_log.enable(data.get('hours', 24))
+            except ValueError as error:
+                return jsonify(success=False, error=str(error)), 400
+        return jsonify(success=True, **status)
+    except Exception as error:
+        return failure_response(error, 500, 'client_diag_failed', 'api.err_internal')
 
 
 @system_bp.route('/api/webhook/scan', methods=['GET', 'POST'])

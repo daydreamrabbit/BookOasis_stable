@@ -130,8 +130,10 @@ def _still_current(client, key, expected):
     return stored == expected or stored == expected.encode()
 
 
-def flush(client, repository, chunk_size):
+def flush(client, repository, chunk_size, *, require_complete=False):
     if not client:
+        if require_complete:
+            raise RuntimeError('읽기 진행도 대기열을 확인할 수 없어 카테고리 이동을 보류했습니다.')
         return 0
     pending_key = make_key(PENDING)
     members = client.smembers(pending_key)
@@ -141,6 +143,8 @@ def flush(client, repository, chunk_size):
         parts = member.split(':')
         if len(parts) == 3 and parts[0] in ('general', 'adult', 'audiobook', 'video') and all(x.isdigit() for x in parts[1:]):
             groups.setdefault(parts[0], []).append(member)
+        elif require_complete:
+            raise RuntimeError('대기 중인 읽기 진행도 키를 해석하지 못해 카테고리 이동을 보류했습니다.')
     total = 0
     for kind, group in groups.items():
         group.sort()
@@ -167,11 +171,17 @@ def flush(client, repository, chunk_size):
                 # An unsuccessful transaction never acknowledges any member.
                 try:
                     total += repository.batch_flush_progress_items(kind, items)
-                except Exception:
+                except Exception as error:
                     logger.exception('Progress transaction deferred for %s entries', len(items))
+                    if require_complete:
+                        raise RuntimeError('읽기 진행도를 DB에 완전히 반영하지 못해 카테고리 이동을 보류했습니다.') from error
                     continue
                 with client.pipeline(transaction=False) as pipe:
                     for member, raw in pairs:
                         pipe.eval(ACK, 2, cache_key(member), pending_key, member, raw)
                     pipe.execute()
+    if require_complete:
+        remaining = [member for member in members if client.sismember(pending_key, member)]
+        if remaining:
+            raise RuntimeError(f'읽기 진행도 {len(remaining)}건이 아직 저장 대기 중이라 카테고리 이동을 보류했습니다.')
     return total

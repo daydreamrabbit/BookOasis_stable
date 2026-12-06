@@ -25,10 +25,15 @@ import datetime
 import database
 from tools.scanner.cover import get_series_cover_fallback, COVER_THUMB_MAX_W, COVER_THUMB_MAX_H, save_as_thumbnail_webp
 from utils.lazy_scan_progress import advance_lazy_scan_progress_state
+from utils.db_retry import run_write_with_retry
 
 # 우아한 종료 시그널 감지 플래그
 stop_requested = False
 _progress_update_warning_logged = False
+
+
+class _LazyDbWriteError(Exception):
+    """Distinguish database failures from actual cover extraction failures."""
 
 
 def _update_lazy_scan_stage(task_id, stage):
@@ -847,13 +852,16 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                                 and book['cover_image'] != folder_batch_cover
                                 and not int(book['metadata_locked'] or 0)
                             ):
-                                cursor.execute("""
-                                    UPDATE books SET cover_image = ?, cover_updated_at = CURRENT_TIMESTAMP
-                                    WHERE id = ? AND COALESCE(metadata_locked, 0) = 0
-                                      AND file_path = ? AND COALESCE(cover_image, '') = ?
-                                """, (folder_batch_cover, book_id, file_path, book['cover_image'] or ''))
+                                try:
+                                    run_write_with_retry(conn, lambda _c: cursor.execute("""
+                                        UPDATE books SET cover_image = ?, cover_updated_at = CURRENT_TIMESTAMP
+                                        WHERE id = ? AND COALESCE(metadata_locked, 0) = 0
+                                          AND file_path = ? AND COALESCE(cover_image, '') = ?
+                                    """, (folder_batch_cover, book_id, file_path, book['cover_image'] or '')),
+                                    f'lazy-folder-cover:{book_id}')
+                                except Exception as write_error:
+                                    raise _LazyDbWriteError(f'folder cover DB update failed: {write_error}') from write_error
                                 if cursor.rowcount > 0:
-                                    conn.commit()
                                     print(f"[Lazy-Scanner] 폴더 공통 표지 적용 완료: {filename}")
                             if target_book_ids is None:
                                 if _is_remote:
@@ -894,16 +902,22 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
 
                         if comicinfo_meta and not int(book['metadata_locked'] or 0):
                             from utils.book_identifiers import save_book_uci
-                            save_book_uci(cursor, book_id, comicinfo_meta.get('uci'))
-                            conn.commit()
+                            try:
+                                run_write_with_retry(
+                                    conn, lambda _c: save_book_uci(cursor, book_id, comicinfo_meta.get('uci')),
+                                    f'lazy-uci:{book_id}')
+                            except Exception as write_error:
+                                raise _LazyDbWriteError(f'identifier DB update failed: {write_error}') from write_error
                             from utils.isbn import normalize_isbn
                             isbn = normalize_isbn(comicinfo_meta.get('isbn'))
                             if isbn:
-                                cursor.execute(
-                                    "UPDATE books SET isbn=? WHERE id=? AND file_path=? "
-                                    "AND COALESCE(metadata_locked,0)=0 AND COALESCE(isbn,'')=''",
-                                    (isbn, book_id, file_path))
-                                conn.commit()
+                                try:
+                                    run_write_with_retry(conn, lambda _c: cursor.execute(
+                                        "UPDATE books SET isbn=? WHERE id=? AND file_path=? "
+                                        "AND COALESCE(metadata_locked,0)=0 AND COALESCE(isbn,'')=''",
+                                        (isbn, book_id, file_path)), f'lazy-isbn:{book_id}')
+                                except Exception as write_error:
+                                    raise _LazyDbWriteError(f'ISBN DB update failed: {write_error}') from write_error
 
                         if force_document_metadata:
                             try:
@@ -928,25 +942,32 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                             if (folder_cover_enabled or is_series or is_json_only) and not shared_cover:
                                 shared_cover = cover_image_path
 
-                            cursor.execute("""
-                                UPDATE books SET
-                                    cover_image = CASE WHEN COALESCE(metadata_locked, 0) = 0 THEN ? ELSE cover_image END,
-                                    cover_updated_at = CASE WHEN COALESCE(metadata_locked, 0) = 0 THEN CURRENT_TIMESTAMP ELSE cover_updated_at END
-                                WHERE id = ? AND COALESCE(metadata_locked, 0) = 0
-                                  AND file_path = ? AND COALESCE(cover_image, '') = ?
-                            """, (cover_image_path, book_id, file_path, book['cover_image'] or ''))
-                            cover_updated = cursor.rowcount > 0
-                            if (document_cover_results is not None and force_document_metadata and not cover_updated
-                                    and book['cover_image'] == cover_image_path):
-                                # MariaDB may report zero changed rows for two identical updates in one second.
-                                cursor.execute("SELECT 1 FROM books WHERE id=? AND file_path=? AND cover_image=? "
-                                               "AND COALESCE(metadata_locked, 0)=0", (book_id, file_path, cover_image_path))
-                                cover_updated = cursor.fetchone() is not None
-                            if (db_type in ('general', 'adult') and document_cover_results is not None
-                                    and force_document_metadata and cover_updated and _has_valid_cover_file(cover_image_path)):
-                                from services.scan_delivery import record_document
-                                record_document(cursor, db_type, book_id)
-                            conn.commit()
+                            def _write_cover(_conn):
+                                cursor.execute("""
+                                    UPDATE books SET
+                                        cover_image = CASE WHEN COALESCE(metadata_locked, 0) = 0 THEN ? ELSE cover_image END,
+                                        cover_updated_at = CASE WHEN COALESCE(metadata_locked, 0) = 0 THEN CURRENT_TIMESTAMP ELSE cover_updated_at END
+                                    WHERE id = ? AND COALESCE(metadata_locked, 0) = 0
+                                      AND file_path = ? AND COALESCE(cover_image, '') = ?
+                                """, (cover_image_path, book_id, file_path, book['cover_image'] or ''))
+                                updated = cursor.rowcount > 0
+                                if (document_cover_results is not None and force_document_metadata and not updated
+                                        and book['cover_image'] == cover_image_path):
+                                    # MariaDB may report zero changed rows for two identical updates in one second.
+                                    cursor.execute("SELECT 1 FROM books WHERE id=? AND file_path=? AND cover_image=? "
+                                                   "AND COALESCE(metadata_locked, 0)=0", (book_id, file_path, cover_image_path))
+                                    updated = cursor.fetchone() is not None
+                                if (db_type in ('general', 'adult') and document_cover_results is not None
+                                        and force_document_metadata and updated and _has_valid_cover_file(cover_image_path)):
+                                    from services.scan_delivery import record_document
+                                    record_document(cursor, db_type, book_id)
+                                return updated
+
+                            try:
+                                cover_updated = run_write_with_retry(
+                                    conn, _write_cover, f'lazy-cover:{book_id}')
+                            except Exception as write_error:
+                                raise _LazyDbWriteError(f'cover DB update failed: {write_error}') from write_error
                             if cover_updated:
                                 print(f"[Lazy-Scanner] 표지 추출 및 DB 업데이트 완료: {cover_image_path}")
                             else:
@@ -956,10 +977,11 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                             if offsets_data:
                                 try:
                                     from tools.scanner.db_writer import save_book_offsets
-                                    save_book_offsets(cursor, book_id, filename, offsets_data)
-                                    conn.commit()
-                                except Exception as oe:
-                                    print(f"[Lazy-Scanner] 오프셋 저장 중 예외 무시: {oe}")
+                                    run_write_with_retry(
+                                        conn, lambda _c: save_book_offsets(cursor, book_id, filename, offsets_data),
+                                        f'lazy-offsets:{book_id}')
+                                except Exception as write_error:
+                                    raise _LazyDbWriteError(f'offset DB update failed: {write_error}') from write_error
                             if document_cover_results is not None and force_document_metadata and cover_updated:
                                 document_cover_results[book_id] = cover_image_path
                                 if document_cover_result_path is not None:
@@ -969,11 +991,12 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                             # 커버 추출 실패해도 오프셋만 단독 저장 (total_pages 복구 목적)
                             try:
                                 from tools.scanner.db_writer import save_book_offsets
-                                save_book_offsets(cursor, book_id, filename, offsets_data)
-                                conn.commit()
+                                run_write_with_retry(
+                                    conn, lambda _c: save_book_offsets(cursor, book_id, filename, offsets_data),
+                                    f'lazy-offsets:{book_id}')
                                 print(f"[Lazy-Scanner] 커버 없이 오프셋 단독 저장 완료: {filename}")
-                            except Exception as oe:
-                                print("[Lazy-Scanner] 표지 없이 오프셋 단독 저장 완료: " + filename)
+                            except Exception as write_error:
+                                raise _LazyDbWriteError(f'offset DB update failed: {write_error}') from write_error
                         else:
                             raise ValueError("표지 이미지를 추출할 수 없거나 파일 포맷이 무효합니다.")
 
@@ -987,7 +1010,11 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
 
                     except Exception as e:
                         err_msg = str(e)
-                        if offset_only:
+                        if isinstance(e, _LazyDbWriteError):
+                            print(f"[Lazy-Scanner ERROR] DB 기록 실패 ({filename}): {err_msg}")
+                            error_type = "DbWriteFailed"
+                            report_message = f"ERR_LAZY_DB_WRITE_FAIL: {err_msg}"
+                        elif offset_only:
                             print(f"[Lazy-Scanner ERROR] 오프셋 전용 처리 실패 ({filename}, {type(e).__name__}): {err_msg}")
                             error_type = "OffsetIndexError"
                             report_message = f"ERR_LAZY_OFFSET_FAIL: {err_msg}"
@@ -1012,18 +1039,20 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                             # 분리했으므로 이미 정상인 커버 상태는 건드리지 않는다.
                             # 강제 재추출(--force-document-covers)처럼 이미 정상 표지가 있던 도서는
                             # 이 실패 한 번으로 표지를 잃으면 안 되므로 NO_COVER로 덮어쓰지 않는다.
-                            if _has_valid_cover_file(book['cover_image']):
+                            if isinstance(e, _LazyDbWriteError):
+                                # The archive/cover succeeded; a failed DB write is not NO_COVER.
+                                pass
+                            elif _has_valid_cover_file(book['cover_image']):
                                 print(f"[Lazy-Scanner] 기존 정상 표지를 유지합니다(재추출 실패는 NO_COVER로 기록하지 않음): {filename}")
                             else:
                                 try:
-                                    cursor.execute("""
+                                    run_write_with_retry(conn, lambda _c: cursor.execute("""
                                         UPDATE books SET
                                             cover_image = 'NO_COVER',
                                             cover_updated_at = CURRENT_TIMESTAMP,
                                             has_offsets = CASE WHEN (COALESCE(total_pages, 0) = 0 OR COALESCE(has_offsets, 0) = 0) THEN -1 ELSE has_offsets END
                                         WHERE id = ?
-                                    """, (book_id,))
-                                    conn.commit()
+                                    """, (book_id,)), f'lazy-no-cover:{book_id}')
                                 except Exception as db_mark_err:
                                     print(f"[Lazy-Scanner WARNING] 실패 상태 마킹 중 무시된 에러: {db_mark_err}")
 
@@ -1373,11 +1402,14 @@ def run_lazy_video_duration_backfill():
 
                 needs_transcode = 0 if is_browser_compatible(file_path, vcodec, acodec, format_name) else 1
 
-                cursor.execute(
-                    "UPDATE video_episodes SET duration = ?, width = ?, height = ?, needs_transcode = ? WHERE id = ?",
-                    (duration, width, height, needs_transcode, episode_id)
-                )
-                conn.commit()
+                try:
+                    run_write_with_retry(conn, lambda _c: cursor.execute(
+                        "UPDATE video_episodes SET duration = ?, width = ?, height = ?, needs_transcode = ? WHERE id = ?",
+                        (duration, width, height, needs_transcode, episode_id)),
+                        f'lazy-video-episode:{episode_id}')
+                except Exception as write_error:
+                    print(f"[Lazy-Scanner] ({done}/{total}) 영상 분석 결과 저장 실패(이 항목은 다음 실행에서 재시도): {os.path.basename(file_path)}: {write_error}")
+                    continue
                 updated_count += 1
                 touched_video_ids.add(video_id)
 
@@ -1385,11 +1417,17 @@ def run_lazy_video_duration_backfill():
                 print("[Lazy-Scanner] ⚠️ 중단 요청(SIGTERM/SIGINT) 감지. 진행 중이던 ffprobe 작업 완료 후 영상 백필을 마감합니다.")
 
         for video_id in touched_video_ids:
-            cursor.execute("SELECT COALESCE(SUM(duration), 0) AS total FROM video_episodes WHERE video_id = ?", (video_id,))
-            total_row = cursor.fetchone()
-            total = total_row['total'] if total_row else 0
-            cursor.execute("UPDATE videos SET total_duration = ? WHERE id = ?", (total, video_id))
-        conn.commit()
+            def _recalculate_total(_conn):
+                cursor.execute("SELECT COALESCE(SUM(duration), 0) AS total FROM video_episodes WHERE video_id = ?",
+                               (video_id,))
+                total_row = cursor.fetchone()
+                total = total_row['total'] if total_row else 0
+                cursor.execute("UPDATE videos SET total_duration = ? WHERE id = ?", (total, video_id))
+
+            try:
+                run_write_with_retry(conn, _recalculate_total, f'lazy-video-total:{video_id}')
+            except Exception as write_error:
+                print(f"[Lazy-Scanner] 영상 재생시간 합계 저장 실패(video_id={video_id}): {write_error}")
 
         print(f"[Lazy-Scanner] 🎬 영상 에피소드 백필 완료: {updated_count}건 업데이트, 강좌 {len(touched_video_ids)}건 total_duration 재계산")
     except Exception as e:

@@ -492,12 +492,17 @@ def scan_video_library(library_path, library_id=None, force=False, cancel_event=
     errors = 0
     skip_existing = not force
     library_started_at = time.perf_counter()
+    walk_errors = []
 
     from repositories.video_repository import VideoRepository
     from services.audiobook_scanner import _audio_signature
-    raw_paths = VideoRepository.get_folder_paths(library_id)
-    existing_folder_paths = {os.path.normpath(str(p)) for p in raw_paths if p}
+    folder_rows = VideoRepository.get_folder_rows(library_id)
+    existing_folder_paths = {
+        os.path.normpath(str(row['folder_path'])) for row in folder_rows
+        if row.get('folder_path') and not row.get('is_deleted')
+    }
     episode_signatures = VideoRepository.get_episode_signatures(library_id) if skip_existing else {}
+    moved_finder = _MovedVideoFinder(library_path, folder_rows)
 
     def cancellation_requested():
         if cancel_event is None:
@@ -509,6 +514,10 @@ def scan_video_library(library_path, library_id=None, force=False, cancel_event=
             print(f"[VideoScanner][CANCEL_CHECK_WARNING] {cancel_error}")
             return False
 
+    def on_walk_error(error):
+        walk_errors.append(error)
+        print(f"[VideoScanner][WALK_ERROR] library_id={library_id} path={getattr(error, 'filename', '')}: {error}")
+
     print(
         "[VideoScanner][LIBRARY_SCAN_START] "
         f"library_id={library_id} "
@@ -517,7 +526,7 @@ def scan_video_library(library_path, library_id=None, force=False, cancel_event=
         f"library_path={library_path}"
     )
 
-    for root, dirs, files in os.walk(library_path):
+    for root, dirs, files in os.walk(library_path, onerror=on_walk_error):
         if cancellation_requested():
             print(
                 "[VideoScanner][CANCELLED] "
@@ -527,6 +536,16 @@ def scan_video_library(library_path, library_id=None, force=False, cancel_event=
         has_video_files = any(f.lower().endswith(VIDEO_EXTENSIONS) for f in files)
 
         if has_video_files:
+            normalized_root = os.path.normpath(root)
+            if normalized_root not in existing_folder_paths:
+                moved = moved_finder.find(normalized_root)
+                if moved:
+                    old_row, episode_paths = moved
+                    VideoRepository.relocate_video(
+                        old_row['id'], normalized_root, os.path.basename(normalized_root), episode_paths)
+                    moved_finder.moved_ids.add(old_row['id'])
+                    print(f"[VideoScanner][MOVED] video_id={old_row['id']} from={old_row['folder_path']} to={normalized_root}; watch history retained")
+
             has_sidecar = any(name.casefold() in COURSE_SIDECARS or
                               name.casefold().endswith(POSTER_EXTENSIONS) for name in files)
             if (skip_existing and not has_sidecar and os.path.normpath(root) in existing_folder_paths
@@ -537,10 +556,19 @@ def scan_video_library(library_path, library_id=None, force=False, cancel_event=
 
             vid = scan_and_save_video_folder(root, library_id=library_id)
             if vid:
+                VideoRepository.set_deleted(vid, False)
                 count += 1
                 dirs.clear()
             else:
                 errors += 1
+
+    hidden = 0
+    if cancellation_requested():
+        print(f"[VideoScanner][MISSING_HELD] library_id={library_id} reason=cancelled")
+    elif walk_errors:
+        print(f"[VideoScanner][MISSING_HELD] library_id={library_id} reason=walk_error count={len(walk_errors)}")
+    else:
+        hidden = _hide_unmatched_missing(moved_finder, library_path, library_id)
 
     library_elapsed_ms = int((time.perf_counter() - library_started_at) * 1000)
     print(
@@ -549,8 +577,91 @@ def scan_video_library(library_path, library_id=None, force=False, cancel_event=
         f"processed={count} "
         f"skipped={skipped} "
         f"errors={errors} "
+        f"hidden={hidden} "
         f"force={force} "
         f"elapsed_ms={library_elapsed_ms} "
         f"library_path={library_path}"
     )
     return count
+
+
+class _MovedVideoFinder:
+    """Match only one vanished course with the same complete relative episode set."""
+
+    def __init__(self, library_path, rows):
+        root = os.path.normpath(library_path)
+        self.rows = [row for row in rows if not row.get('is_deleted') and
+                     (os.path.normpath(row['folder_path']) == root or
+                      os.path.normpath(row['folder_path']).startswith(root + os.sep))]
+        self._missing = None
+        self.moved_ids = set()
+
+    def missing(self):
+        if self._missing is None:
+            self._missing = [row for row in self.rows if not os.path.isdir(row['folder_path'])]
+        return self._missing
+
+    def unmatched_missing(self):
+        return [row for row in self.missing() if row['id'] not in self.moved_ids]
+
+    def find(self, new_folder):
+        from repositories.video_repository import VideoRepository
+        from services.audiobook_scanner import _audio_signature
+
+        candidates = [row for row in self.missing() if row['id'] not in self.moved_ids]
+        if not candidates:
+            return None
+        new_signature = _audio_signature(new_folder, VIDEO_EXTENSIONS)
+        matches = []
+        for row in candidates:
+            old_folder = os.path.normpath(row['folder_path'])
+            episodes = VideoRepository.get_video_episodes(row['id'])
+            old_signature = {}
+            for episode in episodes:
+                old_path = episode.get('file_path')
+                if not old_path:
+                    continue
+                key = (os.path.relpath(os.path.normpath(old_path), old_folder),
+                       int(episode.get('file_size') or 0))
+                if key in old_signature:
+                    old_signature[key] = None
+                else:
+                    old_signature[key] = int(episode['id'])
+            if old_signature and all(old_signature.values()) and set(old_signature).issubset(new_signature):
+                matches.append((row, [(episode_id, new_signature[key])
+                                      for key, episode_id in old_signature.items()]))
+        return matches[0] if len(matches) == 1 else None
+
+
+def _hide_unmatched_missing(finder, library_path, library_id):
+    """Hide missing courses only after a complete, reachable scan."""
+    from repositories.video_repository import VideoRepository
+
+    missing = finder.unmatched_missing()
+    if not missing:
+        return 0
+    try:
+        if not os.path.isdir(library_path):
+            raise OSError('library root is not a directory')
+        with os.scandir(library_path) as entries:
+            if next(entries, None) is None:
+                print(f"[VideoScanner][MISSING_HELD] library_id={library_id} reason=empty_or_unavailable_root missing={len(missing)}")
+                return 0
+    except OSError as error:
+        print(f"[VideoScanner][MISSING_HELD] library_id={library_id} reason=library_unreachable missing={len(missing)} error={error}")
+        return 0
+
+    from services.scan_problem_service import is_mass_missing
+    if is_mass_missing('video', library_id, len(missing), len(finder.rows)):
+        print(f"[VideoScanner][MISSING_HELD] library_id={library_id} reason=mass_missing missing={len(missing)} total={len(finder.rows)}")
+        return 0
+
+    hidden = 0
+    for row in missing:
+        try:
+            if VideoRepository.set_deleted(row['id'], True):
+                hidden += 1
+                print(f"[VideoScanner][MISSING_HIDDEN] video_id={row['id']} folder_path={row['folder_path']}")
+        except Exception as error:
+            print(f"[VideoScanner][MISSING_HIDE_ERROR] video_id={row['id']} folder_path={row['folder_path']}: {error}")
+    return hidden

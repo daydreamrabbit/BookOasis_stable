@@ -227,7 +227,7 @@ class CategoryRepository:
     def get_all_libraries(db_type):
         with database.connection(db_type) as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM libraries ORDER BY sort_order ASC, name ASC")
+            cursor.execute("SELECT * FROM libraries WHERE COALESCE(pending_delete,0)=0 ORDER BY sort_order ASC, name ASC")
             rows = cursor.fetchall()
         return [dict(row) for row in rows]
 
@@ -239,7 +239,7 @@ class CategoryRepository:
                 """
                 SELECT l.* FROM libraries l
                 JOIN user_category_permissions p ON l.id = p.library_id
-                WHERE p.user_id = %s AND p.has_access = 1
+                WHERE p.user_id = %s AND p.has_access = 1 AND COALESCE(l.pending_delete,0)=0
                 ORDER BY l.sort_order ASC, l.name ASC
                 """,
                 (user_id,)

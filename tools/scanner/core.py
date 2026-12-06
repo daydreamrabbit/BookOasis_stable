@@ -271,6 +271,7 @@ def scan_library_path(
     allow_missing=True,
     gdrive_listing=None,
     moves_reconciled=False,
+    emit_plugin_hook=True,
 ):
     """Scan a single book/series subfolder within a library and register just those books
     (used by the 'add one book/series then scan it in' API, as opposed to a full periodic scan)."""
@@ -311,7 +312,7 @@ def scan_library_path(
         from services.audiobook_scanner import scan_audiobook_library
         scan_audiobook_library(target_path, library_id=library_id, force=force)
         print(f"[Scanner-Audiobook] 🎧 Audiobook single-path scan completed for library_id={library_id}")
-        if force:
+        if force and emit_plugin_hook:
             from tools.scanner.engine import _queue_scan_completed_plugin_hook
             _queue_scan_completed_plugin_hook(db_type, {
                 'db_type': db_type,
@@ -328,7 +329,7 @@ def scan_library_path(
         from services.video_scanner import scan_video_library
         scan_video_library(target_path, library_id=library_id, force=force)
         print(f"[Scanner-Video] 🎬 Video single-path scan completed for library_id={library_id}")
-        if force:
+        if force and emit_plugin_hook:
             from tools.scanner.engine import _queue_scan_completed_plugin_hook
             _queue_scan_completed_plugin_hook(db_type, {
                 'db_type': db_type,
@@ -356,6 +357,7 @@ def scan_library_path(
                 allow_missing=allow_missing,
                 gdrive_listing=gdrive_listing,
                 moves_reconciled=moves_reconciled,
+                emit_plugin_hook=emit_plugin_hook,
                 result_summary=result_summary,
             )
     finally:

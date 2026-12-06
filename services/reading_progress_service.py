@@ -11,6 +11,7 @@ from services.webhook_dispatcher import (
 )
 from utils.redis_helper import get_redis_client, make_key
 from services import progress_queue
+from utils.category_operation_lock import operation_guard
 
 logger = logging.getLogger("bookoasis")
 
@@ -466,9 +467,11 @@ class ReadingProgressService:
         return 1
 
     @staticmethod
-    def flush_progress_cache():
+    @operation_guard()
+    def flush_progress_cache(require_complete=False):
         chunk_size = max(1, int(os.environ.get('PROGRESS_FLUSH_CHUNK_SIZE', '200') or '200'))
-        return progress_queue.flush(get_redis_client(), ReadingProgressRepository, chunk_size)
+        return progress_queue.flush(get_redis_client(), ReadingProgressRepository, chunk_size,
+                                    require_complete=bool(require_complete))
 
 
 def _flush_on_exit():

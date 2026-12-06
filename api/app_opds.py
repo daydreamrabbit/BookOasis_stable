@@ -128,11 +128,20 @@ def reader_book(view):
             book_id = integer(book_id if book_id is not None else data.get('book_id'))
         except ReaderInput:
             return jsonify(success=False, error=_t('api.err_book_id_required')), 400
-        account, _, error = authorize_book(kind, book_id, _unauthorized)
-        if error is not None:
-            return error
         try:
+            if request.method == 'POST':
+                from utils.category_operation_lock import operation_guard
+                with operation_guard():
+                    account, _, error = authorize_book(kind, book_id, _unauthorized)
+                    if error is not None:
+                        return error
+                    return view(kind, book_id, account, data)
+            account, _, error = authorize_book(kind, book_id, _unauthorized)
+            if error is not None:
+                return error
             return view(kind, book_id, account, data)
+        except TimeoutError:
+            return jsonify(success=False, error='카테고리 정리 작업 중입니다. 잠시 후 다시 시도해 주세요.'), 503
         except ReaderInput as error:
             return error.response()
         except HTTPException:

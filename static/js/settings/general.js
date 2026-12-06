@@ -15,6 +15,7 @@ import { beginPersonalSave } from './my_settings_feedback.js';
 import './shortcut_recorder.js';
 import { runVaapiCheck, triggerLazyScanNow } from './system_actions.js';
 import { loadHomeDashboardLayout } from '../dashboard.js';
+import { initClientDiagDelegation, loadClientDiagState } from './client_diag_settings.js';
 
 // 메타데이터 기능 사용 여부나 상세 화면 선택이 바뀌면 화면이 쓰는 시스템 설정을 다시 읽는다.
 window.addEventListener('bookoasis:metadata-settings-saved', event => {
@@ -334,6 +335,8 @@ let generalLoadVersion = 0;
 
 export async function loadGeneralSettings() {
   initGeneralDelegation();
+  initClientDiagDelegation();
+  loadClientDiagState();
   const panel = document.getElementById('settings-general-form');
   if (!panel || !isAdminUser()) return;
   const version = ++generalLoadVersion;

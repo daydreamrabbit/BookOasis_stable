@@ -181,6 +181,62 @@ class VideoRepository:
         return [r['folder_path'] for r in rows if r and r['folder_path']]
 
     @staticmethod
+    def get_folder_rows(library_id=None):
+        """Return active and hidden course folders for safe move reconciliation."""
+        with database.connection('video') as conn:
+            cursor = conn.cursor()
+            sql = "SELECT id, folder_path, COALESCE(is_deleted,0) AS is_deleted FROM videos"
+            if library_id is not None:
+                cursor.execute(sql + " WHERE library_id = ?", (library_id,))
+            else:
+                cursor.execute(sql)
+            return [dict(row) for row in cursor.fetchall() if row and row['folder_path']]
+
+    @staticmethod
+    def relocate_video(video_id, folder_path, folder_name, episode_paths):
+        """Keep course and episode IDs so watch progress survives a folder move."""
+        conn = database.get_connection('video')
+        cursor = conn.cursor()
+        try:
+            for episode_id, new_path in episode_paths:
+                cursor.execute(
+                    "UPDATE video_episodes SET file_path = ?, filename = ? WHERE id = ?",
+                    (new_path, os.path.basename(new_path), int(episode_id)),
+                )
+            cursor.execute(
+                "UPDATE videos SET folder_path = ?, folder_name = ?, is_deleted = 0, "
+                "deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (folder_path, folder_name, int(video_id)),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @staticmethod
+    def set_deleted(video_id, deleted):
+        conn = database.get_connection('video')
+        cursor = conn.cursor()
+        try:
+            if deleted:
+                cursor.execute(
+                    "UPDATE videos SET is_deleted = 1, deleted_at = CURRENT_TIMESTAMP "
+                    "WHERE id = ? AND COALESCE(is_deleted,0) = 0", (int(video_id),))
+            else:
+                cursor.execute(
+                    "UPDATE videos SET is_deleted = 0, deleted_at = NULL "
+                    "WHERE id = ? AND COALESCE(is_deleted,0) = 1", (int(video_id),))
+            conn.commit()
+            return cursor.rowcount > 0
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @staticmethod
     def get_episode_signatures(library_id=None):
         """Relative episode paths/sizes without reading video contents."""
         with database.connection('video') as conn:

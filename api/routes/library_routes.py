@@ -473,9 +473,45 @@ def delete_media_library():
     try:
         CategoryService.delete_library(db_type, library_id)
         SchedulerService.remove_job(db_type, library_id)
-        return jsonify({'success': True, 'message': _t('api.msg_library_deleted')})
+        return jsonify({'success': True, 'queued': True})
     except Exception as error:
         return _library_write_failure(error, 'delete')
+
+
+@library_bp.route('/api/media/libraries/operations/retry', methods=['POST'])
+@admin_required
+def retry_category_operation():
+    try:
+        from repositories.category_lifecycle import retry_operation
+        payload = request.get_json(silent=True) or {}
+        key = payload.get('task_key')
+        if not isinstance(key, str) or not key.startswith(('library_delete_', 'library_transfer_')):
+            raise ValueError('카테고리 작업 키가 올바르지 않습니다.')
+        queued = retry_operation(key)
+        return jsonify({'success': bool(queued), 'queued': bool(queued)})
+    except ValueError as error:
+        return jsonify({'success': False, 'error': str(error)}), 400
+    except Exception as error:
+        return failure_response(error, 500, 'category_operation_retry_failed', 'api.library_operation.retry_failed')
+
+
+@library_bp.route('/api/media/libraries/transfer', methods=['POST'])
+@admin_required
+def transfer_media_library():
+    library_id = request.form.get('id')
+    from_type = request.form.get('from_type', 'general')
+    to_type = request.form.get('to_type', 'adult')
+    if not library_id:
+        return jsonify({'success': False, 'error': '필수 매개변수(id)가 누락되었습니다.'}), 400
+    try:
+        CategoryService.move_library(from_type, to_type, int(library_id))
+        SchedulerService.remove_job(from_type, int(library_id))
+        SchedulerService.reload_all_jobs()
+        return jsonify({'success': True, 'queued': True})
+    except ValueError as error:
+        return jsonify({'success': False, 'error': str(error)}), 400
+    except Exception as error:
+        return failure_response(error, 500, 'library_transfer_failed', 'api.err_library_transfer_unavailable')
 
 @library_bp.route('/api/media/libraries/schedules', methods=['GET'])
 @admin_required

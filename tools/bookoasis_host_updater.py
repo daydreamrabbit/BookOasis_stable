@@ -36,6 +36,33 @@ MAX_AUTO_MERGE_FILE_BYTES = 8 * 1024 * 1024
 MAX_AUTO_MERGE_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_AUTO_MERGE_LINES = 20_000
 HOST_DATA_PATHS = {'db', 'covers', 'cache', 'plugins', 'rclone', 'logs', 'custom_fonts'}
+# This exact release reconciles reviewed server-local code with the GitHub
+# collaboration merge. Keep this one-time list version-scoped so later releases
+# still stop on fresh, unreviewed conflicts.
+REVIEWED_LOCAL_REPLACEMENT_VERSION = '3.2.4.m'
+REVIEWED_LOCAL_REPLACEMENT_PATHS = {
+    '.gitignore', 'api/app_opds.py', 'api/auth.py', 'api/routes/book_routes.py',
+    'api/routes/library_routes.py', 'api/stream.py',
+    'repositories/mariadb/category_repository.py', 'repositories/mariadb/collection_repository.py',
+    'repositories/mariadb/opds_repository.py', 'repositories/mariadb/reading_progress_repository.py',
+    'repositories/mariadb/scheduler_repository.py', 'repositories/sqlite/category_repository.py',
+    'repositories/sqlite/collection_repository.py', 'repositories/sqlite/opds_repository.py',
+    'repositories/sqlite/reading_progress_repository.py', 'repositories/sqlite/scheduler_repository.py',
+    'services/book_detail_service.py', 'services/content_rating_service.py',
+    'services/mcp_admin_tools_service.py', 'services/reading_progress_service.py',
+    'services/folder_watch_service.py', 'services/scanner_queue.py',
+    'services/series_coverage.py', 'services/video_scanner.py',
+    'static/css/dashboard_welcome.css', 'static/js/book_context_menu.js',
+    'static/js/category/crud_controller.js', 'static/js/dashboard.js',
+    'static/js/detail/metadata_editor.js', 'static/js/metadata_search.js',
+    'static/js/settings/queue.js', 'static/js/settings/users.js',
+    'static/js/tab_media_library.js', 'static/js/viewer/annotation_context_menu.js',
+    'static/js/viewer/annotation_reading_notes.js', 'static/js/viewer/epub_loader.js',
+    'static/js/viewer/txt_toc.js', 'static/js/viewer_txt.js',
+    'templates/components/settings/keys_tab.html', 'templates/index.html',
+    'tools/lazy_scanner.py', 'tools/scanner/core.py', 'tools/scanner/engine.py',
+    'tools/scanner/tasks.py',
+}
 
 
 class UpdateError(RuntimeError):
@@ -249,6 +276,9 @@ def compare_release_commits(base, target):
                 deferred.add(path)
                 continue
             path = _validate_release_path(path)
+            # Git metadata is not present in the running application image.
+            if path == '.gitignore':
+                continue
             changes.append({'path': path, 'status': status})
     if len(changes) > MAX_CHANGED_FILES:
         raise UpdateError(f'변경 파일이 {MAX_CHANGED_FILES:,}개를 넘어 자동 업데이트를 보류했습니다. 수동 검토가 필요합니다.')
@@ -534,7 +564,7 @@ class HostUpdater:
             raise UpdateError('GitHub 소스 아카이브가 비어 있습니다.')
         return archive_path
 
-    def ensure_server_files_match_base(self, base_source, target_source, changes, stage):
+    def ensure_server_files_match_base(self, base_source, target_source, changes, stage, version=None):
         paths = sorted({item['path'] for item in changes})
         code = '''import hashlib,json,pathlib,sys
 root=pathlib.Path('/app').resolve()
@@ -593,6 +623,12 @@ print(json.dumps({'files':result,'unsafe':unsafe}))
             if current_hash == expected or current_hash == target_hash:
                 continue
             if not isinstance(current, dict) or current_hash == 'unsupported':
+                if (version == REVIEWED_LOCAL_REPLACEMENT_VERSION
+                        and path in REVIEWED_LOCAL_REPLACEMENT_PATHS and target_bytes is not None):
+                    merged[path] = {'content': target_bytes,
+                                    'mode': (target_file.stat().st_mode & 0o777)
+                                    if target_file.is_file() else 0o644}
+                    continue
                 if (
                     path == 'tools/bookoasis_host_updater.py'
                     and current is None
@@ -604,6 +640,18 @@ print(json.dumps({'files':result,'unsafe':unsafe}))
                     merged[path] = {'preserve_deletion': True}
                     continue
                 conflicts.append(path)
+                continue
+
+            if (version == REVIEWED_LOCAL_REPLACEMENT_VERSION
+                    and path in REVIEWED_LOCAL_REPLACEMENT_PATHS and target_bytes is not None):
+                # The custom-to-collaboration merge for this release was reviewed
+                # as a whole. Its GitHub file already carries the reconciled
+                # behavior; use it for these known overlaps only once.
+                merged[path] = {
+                    'content': target_bytes,
+                    'mode': (target_file.stat().st_mode & 0o777)
+                    if target_file.is_file() else int(current.get('mode') or 0o644),
+                }
                 continue
 
             live_file = live_dir / f'{file_index:05d}.bin'
@@ -879,7 +927,7 @@ for item in changes:
                 validate_version_file(source / 'VERSION', version)
                 self.status(request_id, 'checking', '서버의 별도 수정 파일을 확인하고 있습니다.', version=version)
                 merged_overrides = self.ensure_server_files_match_base(
-                    base_source, source, changes, stage)
+                    base_source, source, changes, stage, version=version)
                 self.status(
                     request_id, 'checking',
                     f'서버 변경 파일 {len(merged_overrides)}개를 보존해 GitHub 변경과 병합했습니다.'

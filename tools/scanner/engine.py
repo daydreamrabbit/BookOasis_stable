@@ -36,6 +36,7 @@ from utils.library_scan_progress import LibraryScanProgress, count_scan_units
 from tools.scanner.folder_image import clear_folder_listing_cache
 from tools.scanner.sync_detector import detect_and_handle_book_movement, handle_deleted_books
 from tools.scanner.cover import cleanup_unreferenced_generated_banners
+from repositories.category_lifecycle import assert_library_writable
 
 MAX_SCANNER_THREADS = 4
 DB_DIR = os.path.join(MEDIA_SERVER_DIR, 'db')
@@ -418,6 +419,7 @@ def _scan_library_internal(
     allow_missing=True,
     gdrive_listing=None,
     moves_reconciled=False,
+    emit_plugin_hook=True,
     result_summary=None,
 ):
     # Every scanner entry (including direct path scans) must preserve identity
@@ -778,6 +780,7 @@ def _scan_library_internal(
     file_lock = threading.Lock()
 
     def process_batch(cur, ins_list, upd_list):
+        assert_library_writable(cur, library_id)
         existing = _existing_book_ids(cur, library_id, [d['full_path'] for d in upd_list], lock=True)
         recovered = [d for d in upd_list if canonical_path(d['full_path']) not in existing]
         # Cover/offset-only work has no complete metadata payload; report a
@@ -1001,6 +1004,9 @@ def _scan_library_internal(
                 # End MariaDB REPEATABLE READ's old snapshot before deciding
                 # whether an UPDATE target still exists.
                 conn.commit()
+                # Serialize scanner writes with durable category operations,
+                # including flushes that only record folder checkpoints.
+                assert_library_writable(cursor, library_id)
                 # 1. DB Bulk Update
                 if pending_inserts or pending_updates:
                     process_batch(cursor, pending_inserts, pending_updates)
@@ -1710,7 +1716,8 @@ def _scan_library_internal(
             db_books[path] for path in found_file_paths if path in db_books)
     if run is not None:
         completion_payload['_rabbit_durable_delivery'] = True
-    _queue_scan_completed_plugin_hook(db_type, completion_payload)
+    if emit_plugin_hook:
+        _queue_scan_completed_plugin_hook(db_type, completion_payload)
 
 
 def _scan_library_covers_only_internal(conn, db_path, library_id, physical_path, target_paths, db_type):
@@ -1767,6 +1774,7 @@ def _scan_library_covers_only_internal(conn, db_path, library_id, physical_path,
                 all_results.extend(res)
                 
     print(f"[Scanner-Covers] Extraction completed. Bulk updating DB covers and timestamps...")
+    assert_library_writable(cursor, library_id)
     processed_count = 0
     for book_id, cover_image in all_results:
         if cover_image:
