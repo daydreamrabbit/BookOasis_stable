@@ -976,6 +976,19 @@ for item in changes:
                 shutil.rmtree(stage, ignore_errors=True)
                 return True
             except Exception as error:
+                if container_switched:
+                    try:
+                        candidate_logs = command(
+                            ['docker', 'logs', '--timestamps', '--tail', '250', 'bookoasis'],
+                            timeout=20, check=False,
+                        )
+                        diagnostic = (candidate_logs.stdout or '') + (candidate_logs.stderr or '')
+                        if diagnostic.strip():
+                            diagnostic_path = self.update_root / f'failure-{request_id}-container.log'
+                            diagnostic_path.write_text(diagnostic, encoding='utf-8')
+                            os.chmod(diagnostic_path, 0o600)
+                    except Exception:
+                        pass
                 if container_switched and old_image:
                     try:
                         command(['docker', 'tag', old_image, 'bookoasis:local'], timeout=30)
