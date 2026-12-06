@@ -425,6 +425,10 @@ if not IS_WORKER:
     # 앱 기동 시 DB 초기화 수행
     init_databases(boot_receipt=schema_boot_receipt)
 
+    # 상세검색 선택값은 DB 초기화 직후 미리 계산해 첫 화면부터 기다리지 않게 한다.
+    from services.advanced_search_service import warm_options_cache_at_startup
+    warm_options_cache_at_startup()
+
     # 백그라운드 스케줄러 기동
     from services.scheduler_service import SchedulerService
     SchedulerService.start_scheduler()

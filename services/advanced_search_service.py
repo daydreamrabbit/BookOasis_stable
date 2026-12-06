@@ -1,5 +1,6 @@
 """Permission-scoped series search. Filter after computing the maximum series rating."""
 import json
+import os
 import re
 import threading
 from concurrent.futures import Future
@@ -22,6 +23,7 @@ _RATING_FACET_SQL = """CASE WHEN g.series_level<>19 THEN CAST(g.series_level AS 
                             ELSE '19-manga' END"""
 _MAX_FACET_VALUES = 200
 _OPTIONS_CACHE = BoundedCache(ttl=60, max_items=128)
+_OPTIONS_PROFILE_CACHE = BoundedCache(ttl=24 * 60 * 60, max_bytes=32 * 1024 * 1024, max_items=64)
 _OPTIONS_CACHE_LOCK = threading.Lock()
 _OPTIONS_PENDING = {}
 
@@ -262,6 +264,22 @@ def _permitted_libraries(db_type, user_id):
         return tuple(int(row['library_id']) for row in cursor.fetchall())
 
 
+def _options_profile_key(db_type, rating, permitted, epoch, keywords, excluded_key):
+    return (db_type, min(20, max(0, int(rating))), tuple(sorted(set(map(int, permitted)))),
+            epoch, tuple(keywords), excluded_key)
+
+
+def _combine_library_options(by_library, scope, fields):
+    merged = {field: set() for field in fields}
+    for library_id in scope:
+        options = by_library.get(str(library_id))
+        if options is None:
+            return None
+        for field in fields:
+            merged[field].update(options[field])
+    return {field: sorted(values, key=str.casefold) for field, values in merged.items()}
+
+
 def _option_fields(raw):
     if raw is None:
         return FIELDS
@@ -295,12 +313,7 @@ def options(db_type, user_id, rating, categories, *, fields=None, exclude_catego
                   if (not requested or library_id in requested) and library_id not in removed)
     if not scope:
         return {field: [] for field in fields}
-    # Larger unfiltered shelves still use the live query. Bound the number of
-    # scope parameters used by the cached query to the supported facet limit.
-    if len(scope) > _MAX_FACET_VALUES:
-        return _compute_options(db_type, user_id, rating, categories, fields=fields, exclude_categories=exclude_categories)
-
-    excluded = _option_exclusions(db_type, fields)
+    excluded = _option_exclusions(db_type, FIELDS)
     keywords = tuple(sorted(set(ContentRatingService.get_adult_keywords())))
     excluded_key = tuple(tuple(sorted(values)) for values in excluded.values())
     key = (db_type, str(user_id), rating, scope, epoch, keywords, fields, excluded_key)
@@ -308,26 +321,49 @@ def options(db_type, user_id, rating, categories, *, fields=None, exclude_catego
         cached = _OPTIONS_CACHE.get(key)
         if cached is not None:
             return {field: list(values) for field, values in cached.items()}
-        pending = _OPTIONS_PENDING.get(key)
+        profile_key = _options_profile_key(db_type, rating, permitted, epoch, keywords, excluded_key)
+        pending = _OPTIONS_PENDING.get(profile_key)
         leader = pending is None
         if leader:
-            pending = _OPTIONS_PENDING[key] = Future()
+            pending = _OPTIONS_PENDING[profile_key] = Future()
 
     if leader:
         try:
-            result = _compute_options(db_type, user_id, rating, scope, fields=fields, excluded=excluded, keywords=keywords)
+            by_library = _OPTIONS_PROFILE_CACHE.get(profile_key)
+            if by_library is None:
+                by_library = _compute_options(
+                    db_type, user_id, rating, (), fields=FIELDS, excluded=excluded,
+                    keywords=keywords, by_library=True,
+                )
+                empty = {field: () for field in FIELDS}
+                by_library = {str(library_id): by_library.get(str(library_id), empty)
+                              for library_id in permitted}
+                _OPTIONS_PROFILE_CACHE[profile_key] = by_library
+            result = _combine_library_options(by_library, scope, fields)
+            if result is None:
+                result = _compute_options(db_type, user_id, rating, scope, fields=fields,
+                                          excluded=excluded, keywords=keywords)
             snapshot = {field: tuple(values) for field, values in result.items()}
             with _OPTIONS_CACHE_LOCK:
                 _OPTIONS_CACHE[key] = snapshot
-            pending.set_result(snapshot)
+            pending.set_result(by_library)
         except BaseException as error:
             pending.set_exception(error)
             raise
         finally:
             with _OPTIONS_CACHE_LOCK:
-                _OPTIONS_PENDING.pop(key)
+                _OPTIONS_PENDING.pop(profile_key)
     else:
-        snapshot = pending.result()
+        by_library = pending.result()
+        result = _combine_library_options(by_library, scope, fields)
+        if result is not None:
+            snapshot = {field: tuple(values) for field, values in result.items()}
+            with _OPTIONS_CACHE_LOCK:
+                _OPTIONS_CACHE[key] = snapshot
+        else:
+            result = _compute_options(db_type, user_id, rating, scope, fields=fields,
+                                      excluded=excluded, keywords=keywords)
+            snapshot = {field: tuple(values) for field, values in result.items()}
     return {field: list(values) for field, values in snapshot.items()}
 
 
@@ -339,7 +375,8 @@ def _option_exclusions(db_type, fields):
     return {field: exclusions[field] for field in token_fields}
 
 
-def _options_query(conn, db_type, user_id, rating, categories, fields, keywords, exclude_categories):
+def _options_query(conn, db_type, user_id, rating, categories, fields, keywords,
+                   exclude_categories, by_library=False):
     level, directory, params = rated._rating_expressions(conn, keywords)
     member_fields = [field for field in fields if field in _MEMBER_OPTION_FIELDS]
     raw_fields = ['b.library_id', "COALESCE(NULLIF(b.series_name,''),'기타 단행본') AS group_name",
@@ -384,13 +421,16 @@ def _options_query(conn, db_type, user_id, rating, categories, fields, keywords,
     if rating_requested and not rating_with_members:
         group_values['rating'] = _RATING_FACET_SQL
     if group_values:
+        if by_library:
+            group_fields.insert(0, 'library_id')
         ctes.append(f'''
             grouped AS (
                 SELECT {','.join(group_fields)}
                 FROM raw_books r GROUP BY library_id,group_name,group_dir HAVING MAX(effective_level)<=?
             )
         ''')
-        values = ','.join(f'{group_values.get(field, "NULL")} AS {field}' for field in fields)
+        selected = ['g.library_id AS library_id'] if by_library else []
+        values = ','.join([*selected, *(f'{group_values.get(field, "NULL")} AS {field}' for field in fields)])
         status_join = ' LEFT JOIN books b ON b.id=g.publication_status_id' if status_requested else ''
         selections.append(f'SELECT DISTINCT {values} FROM grouped g{status_join}')
         params.append(rating)
@@ -404,20 +444,23 @@ def _options_query(conn, db_type, user_id, rating, categories, fields, keywords,
                                   f'MAX(adult_web_novel) {partition} AS series_is_adult_web_novel'))
             member_values['rating'] = _RATING_FACET_SQL
         ctes.append(f"eligible_values AS (SELECT {','.join(window_fields)} FROM raw_books)")
-        values = ','.join(f'{member_values.get(field, "NULL")} AS {field}' for field in fields)
+        selected = ['g.library_id AS library_id'] if by_library else []
+        values = ','.join([*selected, *(f'{member_values.get(field, "NULL")} AS {field}' for field in fields)])
         selections.append(f'SELECT DISTINCT {values} FROM eligible_values g WHERE series_level<=?')
         params.append(rating)
     return 'WITH ' + ','.join(ctes) + ' ' + ' UNION ALL '.join(selections), params
 
 
-def _compute_options(db_type, user_id, rating, categories, *, fields=FIELDS, excluded=None, keywords=None, exclude_categories=()):
+def _compute_options(db_type, user_id, rating, categories, *, fields=FIELDS, excluded=None,
+                     keywords=None, exclude_categories=(), by_library=False):
     if excluded is None:
         excluded = _option_exclusions(db_type, fields)
     if keywords is None:
         keywords = ContentRatingService.get_adult_keywords()
     with database.connection(db_type) as conn:
-        sql, params = _options_query(conn, db_type, user_id, rating, categories, fields, keywords, exclude_categories)
-        result = {field: set() for field in fields}
+        sql, params = _options_query(conn, db_type, user_id, rating, categories, fields,
+                                     keywords, exclude_categories, by_library=by_library)
+        result = {} if by_library else {field: set() for field in fields}
         cur = conn.cursor()
         cur.execute(sql, tuple(params))
         while True:
@@ -425,11 +468,87 @@ def _compute_options(db_type, user_id, rating, categories, *, fields=FIELDS, exc
             if not rows:
                 break
             for row in rows:
+                target = (result.setdefault(str(int(row['library_id'])), {field: set() for field in fields})
+                          if by_library else result)
                 for field in fields:
                     value = row[field]
                     if value is not None and str(value).strip():
                         if field in _TOKEN_OPTION_FIELDS:
-                            result[field].update(v for v in tokens(value) if v.casefold() not in excluded[field])
+                            target[field].update(v for v in tokens(value) if v.casefold() not in excluded[field])
                         else:
-                            result[field].add(str(value))
+                            target[field].add(str(value))
+    if by_library:
+        return {library_id: {field: tuple(sorted(values, key=str.casefold))
+                             for field, values in options.items()}
+                for library_id, options in result.items()}
     return {field: sorted(values, key=str.casefold) for field, values in result.items()}
+
+
+def _warm_options_database(db_type):
+    with database.connection(db_type) as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute('SELECT id,COALESCE(content_rating_max,18) AS content_rating_max FROM users ORDER BY id')
+        except Exception:
+            cursor.execute('SELECT id,18 AS content_rating_max FROM users ORDER BY id')
+        users = cursor.fetchall()
+        current = _open_library_condition(conn, db_type, 'p.library_id')
+        cursor.execute(
+            'SELECT p.user_id,p.library_id FROM user_category_permissions p '
+            f'WHERE p.has_access=1 AND {current} ORDER BY p.user_id,p.library_id'
+        )
+        permission_rows = cursor.fetchall()
+
+    permissions = {}
+    for row in permission_rows:
+        permissions.setdefault(str(row['user_id']), []).append(int(row['library_id']))
+    profiles = {}
+    for row in users:
+        user_id = str(row['id'])
+        try:
+            rating = min(20, max(0, int(row['content_rating_max'])))
+        except (TypeError, ValueError):
+            rating = 18
+        permitted = tuple(sorted(set(permissions.get(user_id, ()))))
+        if permitted:
+            profiles.setdefault((rating, permitted), user_id)
+
+    from services.series_service import read_durable_books_cache_epoch
+    epoch = read_durable_books_cache_epoch(db_type)
+    keywords = tuple(sorted(set(ContentRatingService.get_adult_keywords())))
+    excluded = _option_exclusions(db_type, FIELDS)
+    excluded_key = tuple(tuple(sorted(values)) for values in excluded.values())
+    computed = 0
+    for (rating, permitted), user_id in profiles.items():
+        cache_key = _options_profile_key(db_type, rating, permitted, epoch, keywords, excluded_key)
+        if _OPTIONS_PROFILE_CACHE.get(cache_key) is not None:
+            continue
+        by_library = _compute_options(
+            db_type, user_id, rating, (), fields=FIELDS, excluded=excluded,
+            keywords=keywords, by_library=True,
+        )
+        empty = {field: () for field in FIELDS}
+        _OPTIONS_PROFILE_CACHE[cache_key] = {
+            str(library_id): by_library.get(str(library_id), empty)
+            for library_id in permitted
+        }
+        computed += 1
+    print(f'[AdvancedSearchWarm] {db_type}: {len(profiles)}개 권한·등급 조합 중 {computed}개 미리 계산')
+
+
+def warm_options_cache_at_startup():
+    """Build permission-scoped per-library facets before the web server accepts requests."""
+    is_reloader_parent = (
+        os.environ.get('FLASK_DEBUG', '').lower() in ('1', 'true', 'yes', 'on')
+        and os.environ.get('WERKZEUG_RUN_MAIN') != 'true'
+    )
+    if is_reloader_parent:
+        return
+    for db_type in ('general', 'adult'):
+        started = time.monotonic()
+        try:
+            _warm_options_database(db_type)
+        except Exception as error:
+            print(f'[AdvancedSearchWarm] {db_type}: 시작 준비 실패 ({type(error).__name__})')
+        else:
+            print(f'[AdvancedSearchWarm] {db_type}: {time.monotonic() - started:.1f}초')
