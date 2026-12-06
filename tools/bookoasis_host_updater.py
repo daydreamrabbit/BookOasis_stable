@@ -29,7 +29,8 @@ TERMINAL_STATES = {'complete', 'failed'}
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_ARCHIVE_FILES = 100_000
-MAX_CHANGED_FILES = 300
+GITHUB_COMPARE_FILE_LIMIT = 300
+MAX_CHANGED_FILES = 10_000
 MAX_CHANGED_BYTES = 512 * 1024 * 1024
 MAX_AUTO_MERGE_FILE_BYTES = 8 * 1024 * 1024
 MAX_AUTO_MERGE_TOTAL_BYTES = 64 * 1024 * 1024
@@ -138,35 +139,95 @@ def latest_main_commit():
     return sha
 
 
+def _normalize_tree_path(path):
+    path = str(path or '').replace('\\', '/')
+    parts = pathlib.PurePosixPath(path).parts
+    if not path or path.startswith('/') or any(part in ('', '.', '..') for part in parts):
+        raise UpdateError('GitHub 변경 목록에 안전하지 않은 파일 경로가 있습니다.')
+    return path, parts
+
+
+def _validate_release_path(path):
+    path, parts = _normalize_tree_path(path)
+    if parts[0] in HOST_DATA_PATHS:
+        raise UpdateError(f'호스트 데이터 폴더의 변경은 자동 반영하지 않습니다: {parts[0]}/')
+    if path == 'Dockerfile' or path.startswith('docker-compose'):
+        raise UpdateError('Dockerfile 또는 Compose 변경이 포함되어 있어 자동 업데이트를 보류했습니다. 서버 설정과 함께 검토해야 합니다.')
+    return path
+
+
+def compare_release_trees(base, target):
+    def entries_for(commit):
+        data = request_json(f'https://api.github.com/repos/{REPOSITORY}/git/trees/{commit}?recursive=1')
+        if not isinstance(data, dict) or not isinstance(data.get('tree'), list):
+            raise UpdateError('GitHub 파일 트리 응답 형식이 올바르지 않습니다.')
+        if data.get('truncated') is True:
+            raise UpdateError('GitHub 파일 트리가 API 제한으로 잘려 자동 업데이트를 보류했습니다. 수동 검토가 필요합니다.')
+
+        entries = {}
+        for item in data['tree']:
+            if not isinstance(item, dict):
+                raise UpdateError('GitHub 파일 트리에 잘못된 항목이 있습니다.')
+            item_type = item.get('type')
+            if item_type == 'tree':
+                continue
+            path, _ = _normalize_tree_path(item.get('path'))
+            sha = str(item.get('sha') or '').lower()
+            mode = str(item.get('mode') or '')
+            if item_type not in ('blob', 'commit') or not re.fullmatch(r'[0-9a-f]{40}', sha):
+                raise UpdateError('GitHub 파일 트리에 지원하지 않는 항목이 있습니다.')
+            if path in entries:
+                raise UpdateError('GitHub 파일 트리에 중복 경로가 있습니다.')
+            entries[path] = (item_type, mode, sha)
+        return entries
+
+    base_entries = entries_for(base)
+    target_entries = entries_for(target)
+    changes = []
+    for path in sorted(set(base_entries) | set(target_entries)):
+        previous = base_entries.get(path)
+        current = target_entries.get(path)
+        if previous == current:
+            continue
+        path = _validate_release_path(path)
+        for entry in (previous, current):
+            if entry is not None and (entry[0] != 'blob' or entry[1] not in ('100644', '100755')):
+                raise UpdateError(f'GitHub에서 지원하지 않는 파일 형식 또는 권한이 변경됐습니다: {path}')
+        if previous is None:
+            status = 'added'
+        elif current is None:
+            status = 'removed'
+        else:
+            status = 'modified'
+        changes.append({'path': path, 'status': status})
+        if len(changes) > MAX_CHANGED_FILES:
+            raise UpdateError(f'변경 파일이 {MAX_CHANGED_FILES:,}개를 넘어 자동 업데이트를 보류했습니다. 수동 검토가 필요합니다.')
+
+    if not changes:
+        raise UpdateError('버전은 올라갔지만 GitHub 변경 파일이 없어 자동 업데이트를 중단했습니다.')
+    return changes
+
+
 def compare_release_commits(base, target):
     if not re.fullmatch(r'[0-9a-f]{40}', base) or not re.fullmatch(r'[0-9a-f]{40}', target):
         raise UpdateError('설치된 GitHub 커밋 기록이 없거나 올바르지 않습니다. 호스트 업데이트 설정을 확인해 주세요.')
     comparison = request_json(f'https://api.github.com/repos/{REPOSITORY}/compare/{base}...{target}')
     files = comparison.get('files')
-    if not isinstance(files, list) or len(files) >= MAX_CHANGED_FILES:
-        raise UpdateError('변경 파일이 너무 많아 자동 업데이트를 보류했습니다. 변경 내용을 검토한 뒤 수동 배포해 주세요.')
     if comparison.get('status') not in ('ahead', 'identical'):
         raise UpdateError('GitHub main이 설치된 버전의 다음 커밋이 아닙니다. 변경 내용을 검토해야 합니다.')
+    if not isinstance(files, list):
+        raise UpdateError('GitHub 변경 파일 목록을 확인하지 못했습니다.')
+    if len(files) >= GITHUB_COMPARE_FILE_LIMIT:
+        return compare_release_trees(base, target)
     changes = []
     for item in files:
-        path = str(item.get('filename') or '').replace('\\', '/')
-        parts = pathlib.PurePosixPath(path).parts
-        if not path or path.startswith('/') or any(part in ('', '.', '..') for part in parts):
-            raise UpdateError('GitHub 변경 목록에 안전하지 않은 파일 경로가 있습니다.')
-        if parts[0] in HOST_DATA_PATHS:
-            raise UpdateError(f'호스트 데이터 폴더의 변경은 자동 반영하지 않습니다: {parts[0]}/')
-        if path == 'Dockerfile' or path.startswith('docker-compose'):
-            raise UpdateError('Dockerfile 또는 Compose 변경이 포함되어 있어 자동 업데이트를 보류했습니다. 서버 설정과 함께 검토해야 합니다.')
+        path = _validate_release_path(item.get('filename'))
         status = item.get('status')
         if status not in ('added', 'modified', 'removed', 'renamed'):
             raise UpdateError('GitHub 변경 목록에 처리할 수 없는 파일 상태가 있습니다.')
         previous = str(item.get('previous_filename') or '').replace('\\', '/')
         if status == 'renamed':
-            old_parts = pathlib.PurePosixPath(previous).parts
-            if not previous or previous.startswith('/') or any(part in ('', '.', '..') for part in old_parts):
-                raise UpdateError('GitHub 변경 목록에 안전하지 않은 이전 파일 경로가 있습니다.')
-            if old_parts[0] in HOST_DATA_PATHS:
-                raise UpdateError('호스트 데이터 폴더에서 이동된 파일은 자동 업데이트하지 않습니다.')
+            _validate_release_path(previous)
             changes.append({'path': previous, 'status': 'removed'})
             changes.append({'path': path, 'status': 'added'})
         else:
