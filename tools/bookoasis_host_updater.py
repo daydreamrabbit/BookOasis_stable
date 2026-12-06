@@ -48,7 +48,7 @@ REVIEWED_LOCAL_REPLACEMENT_PATHS = {
     'repositories/mariadb/scheduler_repository.py', 'repositories/sqlite/category_repository.py',
     'repositories/sqlite/collection_repository.py', 'repositories/sqlite/opds_repository.py',
     'repositories/sqlite/reading_progress_repository.py', 'repositories/sqlite/scheduler_repository.py',
-    'services/book_detail_service.py', 'services/content_rating_service.py',
+    'services/book_detail_service.py', 'services/category_service.py', 'services/content_rating_service.py',
     'services/mcp_admin_tools_service.py', 'services/reading_progress_service.py',
     'services/folder_watch_service.py', 'services/scanner_queue.py',
     'services/series_coverage.py', 'services/video_scanner.py',
