@@ -38,6 +38,20 @@ test('detail popstate hides the list before restoring the prior category', () =>
   assert.doesNotMatch(branch, /await selectCategory\(/);
 });
 
+test('group-mode Back returns from an active detail to its prior list or dashboard', () => {
+  const start = routeSource.indexOf("} else if (event.state && event.state.view === 'group_mode') {");
+  const end = routeSource.indexOf("} else if (event.state && event.state.view === 'detail') {", start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const branch = routeSource.slice(start, end);
+  const returnToList = branch.indexOf('goBackToList(false)');
+  const restoreGroup = branch.indexOf('restoreGroupModeView(event.state.mode, event.state.authorKey)');
+  assert.notEqual(returnToList, -1);
+  assert.notEqual(restoreGroup, -1);
+  assert.ok(returnToList < restoreGroup);
+  assert.match(branch, /getComputedStyle\(retainedGroupDetail\)\.display !== 'none'/);
+});
+
 test('a matching retained detail can be reused without a second detail fetch', () => {
   const target = { view: 'detail', series: 'Series A', libraryId: '4', repBookId: '12', type: 'general' };
   const retained = {

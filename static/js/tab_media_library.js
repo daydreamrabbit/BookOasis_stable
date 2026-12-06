@@ -489,6 +489,12 @@ async function initTabMediaLibrary() {
       }
       handledDetailNavigation = true;
     } else if (event.state && event.state.view === 'group_mode') {
+      // 그룹 모드 기록으로 뒤로 왔는데 상세 화면이 위에 남아 있으면
+      // 그룹 상태 복원만으로는 상세가 닫히지 않는다. 이전 목록/홈을 먼저 보인다.
+      const retainedGroupDetail = document.getElementById('book-detail-view');
+      if (retainedGroupDetail && getComputedStyle(retainedGroupDetail).display !== 'none') {
+        goBackToList(false);
+      }
       const targetType = event.state.type || state.currentLibraryType || 'general';
       const typeChanged = state.currentLibraryType !== targetType;
       if (typeChanged) {

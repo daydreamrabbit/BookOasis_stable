@@ -12,10 +12,27 @@ function feedbackText(key, fallback, vars = {}) {
   return String(fallback).replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
 }
 
-function notifyLoadFailure() {
+export function describeLoadFailure(error) {
+  const raw = String(error?.message || error?.name || error || '').trim();
+  if (!raw) return '';
+  return raw
+    .replace(/https?:\/\/[^\s)"'<>]+/gi, (value) => {
+      try { return new URL(value).pathname; }
+      catch { return value.split(/[?#]/, 1)[0]; }
+    })
+    .replace(/[?#][^\s)]*/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+}
+
+function notifyLoadFailure(error) {
   try {
     if (typeof window.showToast === 'function') {
-      window.showToast(feedbackText('common.component_load_failed', '화면 구성 요소를 불러오지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.'), 'error');
+      const message = feedbackText('common.component_load_failed', '화면 구성 요소를 불러오지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.');
+      const reason = describeLoadFailure(error);
+      window.showToast(reason ? `${message} (원인: ${reason})` : message, 'error');
     }
   } catch (e) {}
 }
@@ -36,7 +53,7 @@ export function lazyModule(loader, { notifyFailure = true } = {}) {
         .catch((err) => {
           promise = null;
           console.error('[lazyModule] 모듈 불러오기 실패:', err);
-          if (notifyFailure) notifyLoadFailure();
+          if (notifyFailure) notifyLoadFailure(err);
           throw err;
         });
     }
