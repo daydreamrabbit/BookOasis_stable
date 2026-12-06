@@ -151,9 +151,12 @@ def _validate_release_path(path):
     path, parts = _normalize_tree_path(path)
     if parts[0] in HOST_DATA_PATHS:
         raise UpdateError(f'호스트 데이터 폴더의 변경은 자동 반영하지 않습니다: {parts[0]}/')
-    if path == 'Dockerfile' or path.startswith('docker-compose'):
-        raise UpdateError('Dockerfile 또는 Compose 변경이 포함되어 있어 자동 업데이트를 보류했습니다. 서버 설정과 함께 검토해야 합니다.')
     return path
+
+
+def _is_deployment_config_path(path):
+    path, _ = _normalize_tree_path(path)
+    return path == 'Dockerfile' or path.startswith('docker-compose')
 
 
 def compare_release_trees(base, target):
@@ -184,10 +187,15 @@ def compare_release_trees(base, target):
     base_entries = entries_for(base)
     target_entries = entries_for(target)
     changes = []
+    deferred = set()
     for path in sorted(set(base_entries) | set(target_entries)):
         previous = base_entries.get(path)
         current = target_entries.get(path)
         if previous == current:
+            continue
+        path, _ = _normalize_tree_path(path)
+        if _is_deployment_config_path(path):
+            deferred.add(path)
             continue
         path = _validate_release_path(path)
         for entry in (previous, current):
@@ -203,9 +211,9 @@ def compare_release_trees(base, target):
         if len(changes) > MAX_CHANGED_FILES:
             raise UpdateError(f'변경 파일이 {MAX_CHANGED_FILES:,}개를 넘어 자동 업데이트를 보류했습니다. 수동 검토가 필요합니다.')
 
-    if not changes:
+    if not changes and not deferred:
         raise UpdateError('버전은 올라갔지만 GitHub 변경 파일이 없어 자동 업데이트를 중단했습니다.')
-    return changes
+    return changes, sorted(deferred)
 
 
 def compare_release_commits(base, target):
@@ -220,21 +228,33 @@ def compare_release_commits(base, target):
     if len(files) >= GITHUB_COMPARE_FILE_LIMIT:
         return compare_release_trees(base, target)
     changes = []
+    deferred = set()
     for item in files:
-        path = _validate_release_path(item.get('filename'))
+        path, _ = _normalize_tree_path(item.get('filename'))
         status = item.get('status')
         if status not in ('added', 'modified', 'removed', 'renamed'):
             raise UpdateError('GitHub 변경 목록에 처리할 수 없는 파일 상태가 있습니다.')
         previous = str(item.get('previous_filename') or '').replace('\\', '/')
         if status == 'renamed':
+            previous, _ = _normalize_tree_path(previous)
+            if _is_deployment_config_path(path) or _is_deployment_config_path(previous):
+                deferred.update((path, previous))
+                continue
+            path = _validate_release_path(path)
             _validate_release_path(previous)
             changes.append({'path': previous, 'status': 'removed'})
             changes.append({'path': path, 'status': 'added'})
         else:
+            if _is_deployment_config_path(path):
+                deferred.add(path)
+                continue
+            path = _validate_release_path(path)
             changes.append({'path': path, 'status': status})
-    if not changes:
+    if len(changes) > MAX_CHANGED_FILES:
+        raise UpdateError(f'변경 파일이 {MAX_CHANGED_FILES:,}개를 넘어 자동 업데이트를 보류했습니다. 수동 검토가 필요합니다.')
+    if not changes and not deferred:
         raise UpdateError('버전은 올라갔지만 GitHub 변경 파일이 없어 자동 업데이트를 중단했습니다.')
-    return changes
+    return changes, sorted(deferred)
 
 
 def validate_version_file(path, expected_version):
@@ -617,7 +637,7 @@ print(json.dumps({'files':result,'unsafe':unsafe}))
             raise UpdateError(f'서버 변경과 GitHub 변경이 겹쳤거나 자동 병합을 지원하지 않습니다: {shown}{suffix}. 겹친 파일은 보존했습니다.')
         return merged
 
-    def installed_commit(self):
+    def installed_record(self):
         marker = self.logs / 'bookoasis-update-installed.json'
         try:
             data = read_json(marker)
@@ -626,7 +646,19 @@ print(json.dumps({'files':result,'unsafe':unsafe}))
         commit = str(data.get('commit') or '').strip().lower()
         if not re.fullmatch(r'[0-9a-f]{40}', commit):
             raise UpdateError('현재 설치 커밋 기록이 올바르지 않습니다. 호스트 업데이트 설정을 확인해 주세요.')
-        return commit
+        deferred = data.get('preserved_deployment_files', [])
+        if not isinstance(deferred, list):
+            raise UpdateError('보존된 서버 설정 기록이 올바르지 않습니다. 호스트 업데이트 설정을 확인해 주세요.')
+        preserved = []
+        for path in deferred:
+            path = _validate_release_path(path)
+            if not _is_deployment_config_path(path):
+                raise UpdateError('보존 설정 기록에 지원하지 않는 파일이 있습니다.')
+            preserved.append(path)
+        return {**data, 'commit': commit, 'preserved_deployment_files': sorted(set(preserved))}
+
+    def installed_commit(self):
+        return self.installed_record()['commit']
 
     def build_candidate(self, source, commit, changes, base_image, stage, merged_overrides=None):
         tag = f'bookoasis:github-update-{commit[:12]}'
@@ -813,10 +845,20 @@ for item in changes:
                 current_main = latest_main_commit()
                 if current_main != commit:
                     raise UpdateError('GitHub main이 확인 후 변경됐습니다. 업데이트를 다시 확인해 주세요.')
-                base_commit = self.installed_commit()
+                installed = self.installed_record()
+                base_commit = installed['commit']
                 if base_commit == commit:
                     raise UpdateError('이 GitHub 커밋은 이미 설치되어 있습니다.')
-                changes = compare_release_commits(base_commit, commit)
+                changes, newly_preserved = compare_release_commits(base_commit, commit)
+                preserved_deployment_files = sorted(
+                    set(installed['preserved_deployment_files']) | set(newly_preserved)
+                )
+                if newly_preserved:
+                    self.status(
+                        request_id, 'checking',
+                        f'서버 Docker 설정 {len(newly_preserved)}개를 보존하고 앱 소스 변경만 반영합니다.',
+                        version=version, preserved_deployment_files=preserved_deployment_files,
+                    )
 
                 active = self.active_scans()
                 if active:
@@ -843,6 +885,7 @@ for item in changes:
                     f'서버 변경 파일 {len(merged_overrides)}개를 보존해 GitHub 변경과 병합했습니다.'
                     if merged_overrides else '서버 파일이 GitHub 업데이트와 일치합니다.',
                     version=version, merged_files=sorted(merged_overrides),
+                    preserved_deployment_files=preserved_deployment_files,
                 )
 
                 compose_hash = command(['docker', 'compose', 'config', '--hash', 'bookoasis'], cwd=self.root).stdout.strip()
@@ -873,9 +916,14 @@ for item in changes:
 
                 atomic_json(self.logs / 'bookoasis-update-installed.json', {
                     'version': version, 'commit': commit, 'installed_at': utc_now(),
+                    'preserved_deployment_files': preserved_deployment_files,
                 })
-                self.status(request_id, 'complete', f'BookOasis v{version} 업데이트를 완료했습니다. 화면을 새로고침해 주세요.',
-                            version=version, commit=commit, image=running_image)
+                completion_message = f'BookOasis v{version} 업데이트를 완료했습니다. 화면을 새로고침해 주세요.'
+                if newly_preserved:
+                    completion_message += f' Dockerfile·Compose {len(newly_preserved)}개는 현재 서버 설정으로 유지했습니다.'
+                self.status(request_id, 'complete', completion_message,
+                            version=version, commit=commit, image=running_image,
+                            preserved_deployment_files=preserved_deployment_files)
                 self.processing_path.unlink(missing_ok=True)
                 shutil.rmtree(stage, ignore_errors=True)
                 return True
