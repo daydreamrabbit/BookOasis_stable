@@ -4194,10 +4194,6 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
         collection_history.priority_failed.set('')
         priority = next((source for source in _metadata_source_order(config)
                          if source != 'series_db' and _metadata_source_supports_kind(source, content_kind or 'manga')), '')
-        if priority == 'ridi' and ridi_http.cooling_down():
-            collection_history.priority_failed.set('ridi')
-            collection_history.fetch_failed.set(True)
-            return []
         ebook_code = _metadata_ebook_code(ebook_code or query)
         query, query_author = _metadata_book_folder_identity(query, content_kind)
         author_hint = author_hint or query_author
@@ -4219,13 +4215,13 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
         yes24_api_key = str(config.get('yes24_api_key') or '').strip()
         # Candidate filtering and media-type labels are part of the result
         # shape; invalidate older cached cards that may contain description
-        # rows from the unfiltered Ridi response.
-        # v10 intentionally invalidates the older cache, which could contain an
-        # empty response from a transient NAS/proxy failure.  Empty searches
-        # are not cached so a later scan can retry the provider immediately.
+        # rows from the unfiltered Ridi response. v39 also invalidates candidate
+        # sets created before Ridi failures began falling through to providers.
+        # Empty searches and results with provider failures are not cached, so a
+        # later scan can retry an unavailable provider immediately.
         # Manual and automatic searches have different title matching rules,
         # so they must never share a cache entry.
-        cache_key = 'metadata-search:v38:' + hashlib.sha256(
+        cache_key = 'metadata-search:v39:' + hashlib.sha256(
             json.dumps([
                 query, content_kind, book_type,
                 _metadata_source_order(config), bool(manual), ebook_code, author_hint,
@@ -4234,11 +4230,17 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                 hashlib.sha256(yes24_api_key.encode()).hexdigest(),
             ], ensure_ascii=False).encode()
         ).hexdigest()
+        source_order = _metadata_source_order(config)
+        ridi_blocked = (
+            'ridi' in source_order
+            and _metadata_source_supports_kind('ridi', content_kind)
+            and ridi_http.cooling_down()
+        )
         # Manual searches must query every selected provider on every submit.
         # Caching a successful Naver response while Ridi is temporarily
         # unreachable makes the missing Ridi card look permanent for the next
         # five minutes, even after the provider is reachable again.
-        if not manual and not refresh:
+        if not manual and not refresh and not ridi_blocked:
             try:
                 cached = self.cache_get(cache_key)
                 if cached:
@@ -4248,9 +4250,12 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
         results = []
         seen = set()
         seen_work_keys = set()
-        source_order = _metadata_source_order(config)
         for source in source_order:
             if not _metadata_source_supports_kind(source, content_kind):
+                continue
+            if source == 'ridi' and (ridi_blocked or ridi_http.cooling_down()):
+                collection_history.fetch_failed.set(True)
+                print('[RabbitPlugins-Metadata] ridi 조회 대기 중: 이 제공처만 건너뛰고 다음 제공처를 검색합니다.')
                 continue
             failure_token = collection_history.fetch_failed.set(False)
             if source in SOURCE_KINDS:
@@ -4331,10 +4336,12 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
             collection_history.fetch_failed.reset(failure_token)
             if source_failed:
                 collection_history.fetch_failed.set(True)
-                if source == priority:
+                if source == priority and source != 'ridi':
                     collection_history.priority_failed.set(source)
                     print(f'[RabbitPlugins-Metadata] 우선 제공처 {source} 조회 실패: 하위 제공처 적용 보류')
                     return []
+                if source == 'ridi':
+                    print('[RabbitPlugins-Metadata] ridi 조회 실패: 이 제공처만 건너뛰고 다음 제공처를 검색합니다.')
             for candidate in candidates:
                 if (author_hint and _metadata_candidate_author(candidate)
                         and not _metadata_author_matches(author_hint, _metadata_candidate_author(candidate))):
@@ -4366,7 +4373,7 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
             results = self._combine_naver_candidates(results, book_type)
         if 'kakaopage' in source_order and 'kakao_webtoon' in source_order:
             results = self._combine_kakao_candidates(results)
-        if results and not manual and not refresh:
+        if results and not manual and not refresh and not collection_history.fetch_failed.get():
             try:
                 self.cache_set(cache_key, json.dumps(results, ensure_ascii=False), ttl=300)
             except Exception:
@@ -4552,6 +4559,11 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                     candidate = dict(candidate)
                     if candidate.get('url') and not candidate.get('_metadata_fetched'):
                         detail = _remote_fetch_metadata(candidate['url'], source)
+                        if source == 'ridi' and detail.get('_fetch_error'):
+                            # Ridi detail failures must not hide a separately
+                            # configured provider that can verify the same work.
+                            print('[RabbitPlugins-Metadata] ridi 상세 조회 실패: 해당 후보를 건너뛰고 다른 제공처 후보를 확인합니다.')
+                            continue
                         search_author = _metadata_candidate_author(candidate)
                         detail_author = str(detail.get('author') or '').strip()
                         if (detail_author and search_author
@@ -5017,7 +5029,7 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
         if collection_history.priority_failed.get():
             return False, _ProviderDeferredMessage(
                 '우선 제공처 조회 실패로 적용을 보류했습니다. 기존 메타데이터는 유지됩니다.')
-        if ('ridi' in _metadata_source_order(config)
+        if (str(item_data.get('source') or '').strip().casefold() == 'ridi'
                 and ridi_http.cooling_down()):
             return False, _ProviderDeferredMessage(
                 '리디 요청 제한 대기 중이므로 자동 적용을 보류했습니다. 기존 메타데이터는 유지됩니다.')
@@ -5883,16 +5895,16 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
         selected = self._select_auto_candidates(
             candidates, search_title, content_kind, book_type, source_order,
             author_hint=author_hint, original_title=original_title)
-        if collection_history.priority_failed.get() or collection_history.fetch_failed.get():
+        if collection_history.priority_failed.get():
             return None
         if not selected:
-            history['status'] = 'no_match'
+            history['status'] = (
+                'retry' if collection_history.fetch_failed.get() else 'no_match'
+            )
             return None
         metadata = _metadata_clean(
             (self._merge_metadata_candidates(
                 selected, content_kind, original_title=original_title) or {}).get('metadata') or {})
-        if collection_history.fetch_failed.get():
-            return None
         if metadata.get('publication_status') != '2':
             print(f'[RabbitPlugins-Metadata] 완결 파일 감지, 제공처 완결 미확인: {series!r}')
             history['status'] = 'no_match'
@@ -6085,38 +6097,41 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                     _metadata_ebook_code(series),
                 )
                 linked = None
+                ridi_link_failed = False
                 if 'ridi' in source_order and _source_link(row.get('link'), 'ridi'):
                     url = _source_link(row.get('link'), 'ridi')
                     remote = _remote_fetch_metadata(url, 'ridi')
                     if remote.get('_fetch_error'):
-                        report_progress('item_result', book_id=row['id'], title=series,
-                                        status='skipped', reason='기존 리디 링크 조회 실패; 재검색하지 않고 재시도 대기')
-                        report_progress('progress', completed=processed, total=total_series,
-                                        matched=matched, updated=updated)
-                        continue
-                    if not remote.get('_fetch_error') and _metadata_title_matches(search_title, remote.get('title')):
+                        ridi_link_failed = True
+                        print(f'[RabbitPlugins-Metadata] 기존 ridi 링크 조회 실패: 다른 설정 제공처를 검색합니다. series={series!r}')
+                    elif _metadata_title_matches(search_title, remote.get('title')):
                         linked = {'source': 'ridi', 'title': remote['title'],
                                   'author': remote.get('author', ''), 'url': url, 'link': url,
                                   'metadata': remote, '_metadata_fetched': True}
-                    elif not remote.get('_fetch_error'):
+                    else:
                         linked = _ridi_linked_volume_candidate(search_title, row.get('link'))
                 search_config = config
-                if linked:
-                    search_config = {**config, 'metadata_sources': ','.join(
-                        source for source in source_order if source != 'ridi')}
+                search_sources = source_order
+                if linked or ridi_link_failed:
+                    search_sources = [source for source in source_order if source != 'ridi']
+                    if search_sources:
+                        search_config = {**config, 'metadata_sources': ','.join(search_sources)}
+                should_search = not (linked or ridi_link_failed) or bool(search_sources)
                 candidates = self._search_metadata(
                     search_title, search_config, db_type, content_kind, book_type,
                     ebook_code=ebook_code, author_hint=author_hint,
                     yes24_edition=_yes24_local_edition(series_files.get(key, ())),
-                    original_title=row.get('localized_series')) if not linked or any(
-                        source != 'ridi' for source in source_order) else []
+                    original_title=row.get('localized_series')) if should_search else []
                 if collection_history.priority_failed.get():
                     report_progress('item_result', book_id=row['id'], title=series,
                                     status='skipped', reason='우선 제공처 조회 실패로 전체 적용 보류')
+                    report_progress('progress', completed=processed, total=total_series,
+                                    matched=matched, updated=updated)
                     continue
                 if linked:
                     candidates.append(linked)
-                if 'ridi' in source_order and not any(item.get('source') == 'ridi' for item in candidates):
+                if ('ridi' in source_order and not ridi_link_failed
+                        and not any(item.get('source') == 'ridi' for item in candidates)):
                     linked_ridi = _ridi_linked_volume_candidate(search_title, row.get('link'))
                     if linked_ridi and (not file_author or _metadata_author_matches(
                             file_author, _metadata_candidate_author(linked_ridi))):
@@ -6170,7 +6185,11 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                                     status='applied' if applied else 'skipped',
                                     sources=selected_sources, reason=message or '')
                 else:
-                    history['status'] = 'hold' if diagnostics else 'no_match'
+                    provider_unavailable = collection_history.fetch_failed.get()
+                    history['status'] = (
+                        'retry' if provider_unavailable else
+                        'hold' if diagnostics else 'no_match'
+                    )
                     search_query = _metadata_search_query(search_title, config)
                     print(f'[RabbitPlugins-Metadata] series={series!r} 결과 없음 '
                           f'query={search_query!r} author_hint={author_hint!r} '
@@ -6179,8 +6198,12 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                           f'book_type={book_type!r}')
                     report_progress('item_result', book_id=row['id'], title=series,
                                     status='not_matched', sources=','.join(source_order),
-                                    reason='자동 적용 조건에 맞는 후보 없음' if not diagnostics else
-                                    str(diagnostics[0].get('message') or diagnostics[0].get('reason') or '후보 검증 조건으로 자동 적용 보류'))
+                                    reason=(
+                                        '응답하지 않은 제공처가 있어 확인된 대체 후보가 없습니다. 다음 작업에서 다시 확인합니다.'
+                                        if provider_unavailable else
+                                        '자동 적용 조건에 맞는 후보 없음' if not diagnostics else
+                                        str(diagnostics[0].get('message') or diagnostics[0].get('reason') or '후보 검증 조건으로 자동 적용 보류')
+                                    ))
                 report_progress(
                     'progress', completed=processed, total=total_series,
                     matched=matched, updated=updated)
