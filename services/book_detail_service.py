@@ -14,6 +14,7 @@ from utils.redis_helper import redis_delete_pattern
 from utils.permission_clause import build_library_permission_clause
 from services.cover_storage_service import get_covers_dir
 from repositories.series_metadata_utils import select_series_cover_row
+from utils.series_paths import comparison_dir_for_book
 
 
 def _series_book_display_title(book):
@@ -306,12 +307,7 @@ class BookDetailService:
         perm_clause_b, _ = build_library_permission_clause(user_id, role, alias='b')
 
         def _comparison_dir(path, file_format):
-            normalized = (path or '').replace('\\', '/')
-            if not normalized:
-                return ''
-            if str(file_format or '').lower() == 'imgdir' and normalized.endswith('/__folder__.imgdir'):
-                return os.path.dirname(os.path.dirname(path))
-            return os.path.dirname(path)
+            return comparison_dir_for_book(path, file_format)
 
         anchor_dir = None
         requested = bool(series_name)

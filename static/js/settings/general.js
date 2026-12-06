@@ -435,9 +435,25 @@ export async function loadMySettings() {
     await loadInitialSystemSettings();
     await populateCustomThemeOptions();
     const requestedAt = ++uiRevision;
-    const res = await api.fetchUserSettings({ fresh: true });
+    const [res, customFonts] = await Promise.all([
+      api.fetchUserSettings({ fresh: true }),
+      api.fetchCustomFonts().catch(() => null),
+    ]);
     if (load !== personalLoadVersion) return;
     if (!res?.success || !res.settings) throw new Error(res?.error);
+    const fontSelect = form.querySelector('#my-setting-viewer-font-family');
+    if (fontSelect && customFonts?.success && Array.isArray(customFonts.fonts)) {
+      const savedFont = String(res.settings.VIEWER_FONT_FAMILY || '');
+      customFonts.fonts.forEach(font => {
+        const name = String(font?.name || '').trim();
+        if (!name || Array.from(fontSelect.options).some(option => option.value === name)) return;
+        const label = /서정적인/.test(name) ? '서정적인 연필 명조' : name;
+        fontSelect.add(new Option(label, name));
+      });
+      if (savedFont && !Array.from(fontSelect.options).some(option => option.value === savedFont)) {
+        fontSelect.add(new Option(savedFont, savedFont));
+      }
+    }
     const s = { ...res.settings };
     s.DASHBOARD_THEME ??= 'purple';
     s.SHOW_DASHBOARD_INSIGHTS ??= '1';

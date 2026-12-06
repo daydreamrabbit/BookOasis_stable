@@ -1,15 +1,12 @@
 """Recent additions for the visible series page, using current folder grouping."""
 import database
-from repositories.rated_series_page import _dir
+from repositories.rated_series_page import _dir, _directory_expression
 
 
 def _directory(alias, maria):
     if not maria:
         return f"bo_recent_dir({alias}.file_path, {alias}.file_format)"
-    path = f"COALESCE({alias}.file_path, '')"
-    parent = f"CASE WHEN INSTR({path}, '/')=0 THEN '' ELSE COALESCE(NULLIF(REGEXP_REPLACE({path}, '/[^/]*$', ''), ''), '/') END"
-    grand = f"CASE WHEN INSTR(({parent}), '/')=0 THEN '' ELSE COALESCE(NULLIF(REGEXP_REPLACE(({parent}), '/[^/]*$', ''), ''), '/') END"
-    return f"CASE WHEN LOWER({alias}.file_format)='imgdir' AND RIGHT({path},18)='/__folder__.imgdir' THEN {grand} ELSE {parent} END"
+    return _directory_expression(None, alias=alias, maria=True)
 
 
 def fetch(db_type, days, book_ids):

@@ -7,6 +7,7 @@ import time
 import database
 from services.content_rating_service import ContentRatingService, _BOOKS_LV_LEVEL_MAP
 from repositories.series_metadata_utils import MAX_ORDINAL, MAX_VOLUME_ORDINAL, epub_volume_sql, series_cover_id_sql
+from utils.series_paths import comparison_dir_for_book
 
 
 _PENDING_DELETE_COLUMN_CACHE = {}
@@ -20,10 +21,7 @@ def supported(db_type, rating, search='', genres=None, tags=None, group='', auth
 
 
 def _dir(path, fmt):
-    path = str(path or '')
-    if str(fmt or '').lower() == 'imgdir' and path.replace('\\', '/').endswith('/__folder__.imgdir'):
-        return os.path.dirname(os.path.dirname(path))
-    return os.path.dirname(path)
+    return comparison_dir_for_book(path, fmt)
 
 
 def _sort(value):
@@ -100,15 +98,34 @@ def _adult_novel_expressions(conn, alias='b'):
             f"bo_adult_web_novel({alias}.genre,{alias}.tags)=1")
 
 
-def _directory_expression(conn):
-    if database.is_mariadb_mode():
-        path = "COALESCE(b.file_path,'')"
+def _directory_expression(conn, alias='b', maria=None):
+    if maria is None:
+        maria = database.is_mariadb_mode()
+    if maria:
+        path = f"COALESCE({alias}.file_path,'')"
         # Same POSIX dirname convention as series_service, including image folders.
         parent = f"CASE WHEN INSTR({path}, '/')=0 THEN '' ELSE COALESCE(NULLIF(REGEXP_REPLACE({path}, '/[^/]*$', ''),''),'/') END"
         grand = f"CASE WHEN INSTR(({parent}), '/')=0 THEN '' ELSE COALESCE(NULLIF(REGEXP_REPLACE(({parent}), '/[^/]*$', ''),''),'/') END"
-        return f"CASE WHEN LOWER(b.file_format)='imgdir' AND RIGHT({path},18)='/__folder__.imgdir' THEN {grand} ELSE {parent} END"
+        directory = f"CASE WHEN LOWER({alias}.file_format)='imgdir' AND RIGHT({path},18)='/__folder__.imgdir' THEN {grand} ELSE {parent} END"
+        marker = f"SUBSTRING_INDEX(SUBSTRING_INDEX(({directory}), '/', -2), '/', 1)"
+        leaf = f"SUBSTRING_INDEX(({directory}), '/', -1)"
+        prefix_raw = (
+            f"LEFT(({directory}), CHAR_LENGTH(({directory})) - CHAR_LENGTH(({marker})) "
+            f"- CHAR_LENGTH(({leaf})) - 2)"
+        )
+        prefix = f"TRIM(TRAILING '/' FROM ({prefix_raw}))"
+        collapsed = (
+            f"CASE WHEN ({prefix})='' THEN "
+            f"CASE WHEN LEFT(({directory}),1)='/' THEN CONCAT('/',({leaf})) ELSE ({leaf}) END "
+            f"ELSE CONCAT(({prefix}), '/', ({leaf})) END"
+        )
+        return (
+            f"CASE WHEN (LOWER({alias}.file_format)='txt' AND {marker}='텍본') "
+            f"OR (LOWER({alias}.file_format)='epub' AND {marker}='이펍') "
+            f"THEN {collapsed} ELSE ({directory}) END"
+        )
     conn.create_function('bo_dir', 2, _dir)
-    return 'bo_dir(b.file_path,b.file_format)'
+    return f'bo_dir({alias}.file_path,{alias}.file_format)'
 
 
 def _rating_expressions(conn, keywords):

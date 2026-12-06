@@ -897,27 +897,11 @@ html {
     overflow: hidden;
 }
 
-/* 본문 글꼴. 예전에는 지정이 없어 브라우저 기본 글꼴을 썼다. 한국어 화면(lang="ko")은 Chrome의 한국어 기본 글꼴
-   (Windows 맑은 고딕)이라 고딕이었지만, 영어 화면(lang="en")에서는 사이드바·제목·카드·창 라벨이 모두 Times New Roman
-   세리프였다. 맑은 고딕을 Windows 글꼴 중 맨 앞에 둬 한국어 화면은 그대로 두고, 영어 화면도 같은 고딕으로 맞춘다.
-   macOS·iOS는 시스템 글꼴(한글은 Apple SD Gothic Neo), Android·Linux는 Noto Sans KR 계열이 이어 받는다.
-   단추·입력칸·선택 상자는 바로 아래 규칙으로 글꼴 종류만 이어 받는다. 그림자 DOM 플러그인은 inherit로 이어 받는다. */
 body {
     background-color: var(--app-bg-main);
     color: var(--app-text-primary);
-    font-family: -apple-system, BlinkMacSystemFont, 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
     overflow: hidden;
     overscroll-behavior: none;
-}
-
-/* 단추·입력칸·선택 상자·글 상자는 브라우저 기본 글꼴(Windows Chrome은 Arial)이라 한 칸 안에서 영문은 Arial, 한글은 맑은 고딕으로
-   섞였다. 글꼴 종류만 본문을 이어 받고 글자 크기·행간은 브라우저 기본을 두어 칸 크기는 거의 그대로다.
-   고정폭 글꼴 등 화면별 지정은 더 구체적인 규칙이라 그대로 이긴다. */
-button,
-input,
-select,
-textarea {
-    font-family: inherit;
 }
 
 .main-wrapper {
@@ -3924,7 +3908,7 @@ textarea {
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 0.7rem;
+    gap: 0.6rem;
     min-width: 0;
 }
 
@@ -3951,6 +3935,10 @@ textarea {
     gap: 0.7rem;
     align-items: center;
     flex-wrap: wrap;
+}
+
+.detail-meta-tags {
+    margin-block: 0 !important;
 }
 
 .badge {

@@ -1,12 +1,9 @@
 """Use the list/detail series boundary for destructive progress resets."""
-import os
+from utils.series_paths import comparison_dir_for_book
 
 
 def _directory(row):
-    path = str(row['file_path'] or '')
-    if str(row['file_format'] or '').lower() == 'imgdir' and path.endswith('/__folder__.imgdir'):
-        return os.path.dirname(os.path.dirname(path))
-    return os.path.dirname(path)
+    return comparison_dir_for_book(row['file_path'], row['file_format'])
 
 
 def book_ids(cursor, series_name, library_id, representative_book_id, mariadb=False):

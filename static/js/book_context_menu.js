@@ -51,6 +51,10 @@ let lastEventY = 0;
 let menuAnchorEl = null;
 let cachedSearchPlugins = null;
 let suppressBookCardClickUntil = 0;
+const pluginContextMenuCache = new Map();
+const pluginContextMenuCacheTtlMs = 30_000;
+const pluginContextMenuCacheMaxEntries = 96;
+const pluginMenuPrefetchTimers = new WeakMap();
 
 function isIOSDevice() {
   const ua = navigator.userAgent || '';
@@ -180,6 +184,7 @@ function getBookScanScope(book) {
 
 export function invalidateMetadataPluginsCache() {
   cachedSearchPlugins = null;
+  pluginContextMenuCache.clear();
   // metadata_search.js 등 외부 모듈 캐시 무효화가 필요한 경우 트리거
   if (typeof window.invalidateSearchModalPluginsCache === 'function') {
     window.invalidateSearchModalPluginsCache();
@@ -206,6 +211,50 @@ function buildCurrentContextPayload() {
     is_volume_detail: !!currentTargetBook.isVolumeDetail,
     library_id: state.currentLibraryId,
   };
+}
+
+function contextMenuPayloadForBook(book) {
+  return {
+    book_id: book.id,
+    book_title: book.title,
+    is_volume_detail: !!book.isVolumeDetail,
+    library_id: state.currentLibraryId,
+  };
+}
+
+function pluginContextMenuCacheKey(type, payload) {
+  return JSON.stringify([String(type || ''), payload]);
+}
+
+function fetchPluginContextMenuItems(type, payload) {
+  const key = pluginContextMenuCacheKey(type, payload);
+  const now = Date.now();
+  let entry = pluginContextMenuCache.get(key);
+  if (entry?.items && entry.expiresAt > now) {
+    pluginContextMenuCache.delete(key);
+    pluginContextMenuCache.set(key, entry);
+    return Promise.resolve({ success: true, items: entry.items });
+  }
+  if (entry?.promise) return entry.promise;
+
+  entry = { items: null, expiresAt: 0, promise: null };
+  entry.promise = api.fetchBookContextMenuPluginItems(type, payload).then(result => {
+    if (!result?.success) throw new Error(result?.error || '플러그인 메뉴를 불러오지 못했습니다.');
+    entry.items = Array.isArray(result.items) ? result.items : [];
+    entry.expiresAt = Date.now() + pluginContextMenuCacheTtlMs;
+    entry.promise = null;
+    pluginContextMenuCache.delete(key);
+    pluginContextMenuCache.set(key, entry);
+    while (pluginContextMenuCache.size > pluginContextMenuCacheMaxEntries) {
+      pluginContextMenuCache.delete(pluginContextMenuCache.keys().next().value);
+    }
+    return { success: true, items: entry.items };
+  }).catch(error => {
+    pluginContextMenuCache.delete(key);
+    throw error;
+  });
+  pluginContextMenuCache.set(key, entry);
+  return entry.promise;
 }
 
 function clearPluginContextMenuItems() {
@@ -320,7 +369,7 @@ async function loadPluginContextMenuItems() {
   const seq = ++contextMenuLoadSeq;
   try {
     const payload = buildCurrentContextPayload();
-    const res = await api.fetchBookContextMenuPluginItems(state.currentLibraryType, payload);
+    const res = await fetchPluginContextMenuItems(state.currentLibraryType, payload);
     if (seq !== contextMenuLoadSeq) return;
 
     if (res && res.success) {
@@ -1347,6 +1396,24 @@ function resolveBookContextTarget(event) {
     : (card.dataset?.isCompleted === '1' || Number(card.dataset?.pagesRead || 0) > 0);
   return { id: parsedId, title, isVolumeDetail, markUnreadScope, seriesName, libraryId, coverAlign, fileFormat, hasProgress, el: card };
 }
+
+function schedulePluginContextMenuPrefetch(event) {
+  const card = event.target?.closest?.('.book-card, .vol-grid-card, .volume-card, .plugin-item-card');
+  if (!card || (event.relatedTarget && card.contains(event.relatedTarget))) return;
+  const previous = pluginMenuPrefetchTimers.get(card);
+  if (previous) clearTimeout(previous);
+  const timer = setTimeout(() => {
+    pluginMenuPrefetchTimers.delete(card);
+    const target = resolveBookContextTarget({ target: card });
+    if (!target) return;
+    const payload = contextMenuPayloadForBook(target);
+    fetchPluginContextMenuItems(state.currentLibraryType, payload).catch(() => {});
+  }, 90);
+  pluginMenuPrefetchTimers.set(card, timer);
+}
+
+document.addEventListener('pointerover', schedulePluginContextMenuPrefetch, { passive: true });
+document.addEventListener('focusin', schedulePluginContextMenuPrefetch);
 
 // 카드별 개별 바인딩 누락/재렌더 타이밍 이슈가 있어도 우클릭 메뉴를 보장한다.
 document.addEventListener('contextmenu', (event) => {

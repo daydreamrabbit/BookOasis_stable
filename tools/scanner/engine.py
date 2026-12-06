@@ -10,6 +10,7 @@ import gc
 import time
 import sqlite3
 import threading
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 MEDIA_SERVER_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -248,7 +249,10 @@ def _dispatch_scan_completed_to_plugin_hooks(db_type, event_payload):
                 if callable(callback) and not result.get('skipped'):
                     event = 'completed' if result.get('success') else 'failed'
                     try:
-                        callback(event, **(result.get('stats') or {}))
+                        details = dict(result.get('stats') or {})
+                        if event == 'failed':
+                            details['reason'] = result.get('error') or result.get('message') or '실패 사유를 제공자가 반환하지 않았습니다.'
+                        callback(event, **details)
                     except Exception as progress_err:
                         print(f"[Scanner-PluginHook] metadata progress publish failed: {progress_err}")
         except Exception as hook_error:
@@ -257,7 +261,7 @@ def _dispatch_scan_completed_to_plugin_hooks(db_type, event_payload):
                 try:
                     callback = locals().get('hook_payload', {}).get('_rabbit_progress_callback')
                     if callable(callback):
-                        callback('failed')
+                        callback('failed', reason=f'{type(hook_error).__name__}: {hook_error}')
                 except Exception:
                     pass
 
@@ -341,7 +345,11 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
             )
         elif event == 'failed':
             status = 'failed'
-            message = '자동 메타데이터 수집 실패'
+            reason = str(details.get('reason') or '').strip()
+            reason = re.sub(r'https?://\S+', '[외부 주소]', reason)
+            reason = re.sub(r'(?i)\b(token|password|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+', r'\1=[가림]', reason)
+            reason = ' '.join(reason.split())[:240]
+            message = '자동 메타데이터 수집 실패' + (f' · {reason}' if reason else '')
         elif event == 'progress':
             message = (
                 '자동 메타데이터 검색 '

@@ -793,6 +793,10 @@ export async function fetchUserSettings({ fresh = false } = {}) {
   return JSON.parse(JSON.stringify(await userSettingsRequest));
 }
 
+export async function fetchCustomFonts() {
+  return requestJson('/api/media/fonts', { cache: 'no-store' });
+}
+
 // 호출한 사용자 본인의 설정 오버라이드 저장 (허용 목록 내 키만 서버에서 수락)
 export async function updateUserSetting(key, value, { migrateFor } = {}) {
   invalidateUserSettingsCache();

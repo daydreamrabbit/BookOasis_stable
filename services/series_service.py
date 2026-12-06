@@ -13,6 +13,7 @@ from repositories import rated_series_page
 from services import series_read_filter
 from services.series_coverage import has_numbered_parts
 from utils.bounded_cache import BoundedCache
+from utils.series_paths import comparison_dir_for_book
 
 class SelectionChanged(ValueError):
     """A range endpoint disappeared between display and selection."""
@@ -56,12 +57,7 @@ def _get_initial(text):
     return '#'
 
 def _comparison_dir_for_book(file_path, file_format):
-    normalized = str(file_path or '').replace('\\', '/')
-    if not normalized:
-        return ''
-    if str(file_format or '').lower() == 'imgdir' and normalized.endswith('/__folder__.imgdir'):
-        return os.path.dirname(os.path.dirname(file_path))
-    return os.path.dirname(file_path)
+    return comparison_dir_for_book(file_path, file_format)
 
 
 def _normalize_library_id(library_id):

@@ -438,6 +438,10 @@ def _options_query(conn, db_type, user_id, rating, categories, fields, keywords,
     if member_fields:
         partition = 'OVER(PARTITION BY library_id,group_name,group_dir)'
         window_fields = [*member_fields, f'MAX(effective_level) {partition} AS series_level']
+        if by_library:
+            # The profile cache groups option values by library. Keep its key in
+            # the CTE projection so the outer DISTINCT can return that key.
+            window_fields.insert(0, 'library_id')
         member_values = {field: field for field in member_fields}
         if rating_with_members:
             # Keep requested member facets and their series rating in one window.

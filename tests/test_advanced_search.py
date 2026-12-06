@@ -75,6 +75,15 @@ def test_options_respect_categories_permissions_and_rating(db):
     assert 'SecretPub' not in service.options('general',1,20,[])['publisher']
     assert service.options('general',1,18,['3'])['publisher']==[]
 
+def test_warmed_option_profile_projects_library_id_for_member_values(db):
+    options=service._compute_options(
+        'general',1,18,(),fields=service.FIELDS,
+        excluded=service._option_exclusions('general',service.FIELDS),
+        keywords=[],by_library=True,
+    )
+    assert options['1']['publisher']==('One',)
+    assert options['2']['publisher']==('Two',)
+
 def test_totals_page_and_index_agree(db):
     f={'genre':['SF','판타지'],'genre_mode':'or'}
     totals=service.search('general',1,18,f,totals=True)
