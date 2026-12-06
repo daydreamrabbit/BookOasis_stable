@@ -55,6 +55,8 @@ class ReadingProgressRepository:
                     b.total_pages,
                     p.pages_read, p.is_completed,
                     sync.reserved_token, sync.applied_version, sync.applied_token,
+                    CASE WHEN p.book_id IS NULL AND sync.applied_version>0
+                         AND sync.applied_token='bookoasis-pages:0' THEN 1 ELSE 0 END AS reset_to_start,
                     p.last_read_at,
                     p.last_epub_cfi,
                     p.last_epub_href,

@@ -226,7 +226,10 @@ class ReadingProgressService:
         if not row:
             return None
 
-        row.update(progress_queue.visible(pending, row))
+        pending_visible = progress_queue.visible(pending, row)
+        if pending_visible:
+            row.update(pending_visible)
+            row['reset_to_start'] = 0
         file_format = (row['file_format'] or '').lower()
         total_pages = row['total_pages'] if row['total_pages'] is not None else 0
         pages_read = row['pages_read'] if row['pages_read'] is not None else 0
@@ -260,6 +263,7 @@ class ReadingProgressService:
             'total_pages': total_pages,
             'pages_read': pages_read,
             'last_read_at': last_read_at,
+            'reset_to_start': bool(row.get('reset_to_start')),
             'epub_session': {
                 'cfi': last_epub_cfi,
                 'href': last_epub_href,
@@ -271,7 +275,8 @@ class ReadingProgressService:
         }
 
     @staticmethod
-    def mark_unread(db_type: str, book_id, user_id=1, series_name=None, library_id=None):
+    def mark_unread(db_type: str, book_id, user_id=1, series_name=None, library_id=None,
+                    return_book_ids=False):
         if series_name and library_id is not None:
             book_ids = ReadingProgressRepository.delete_user_progress_by_series(
                 db_type, series_name, library_id, user_id,
@@ -296,7 +301,7 @@ class ReadingProgressService:
                 except Exception as error:
                     logger.warning('Could not clear audiobook progress cache: %s', type(error).__name__)
 
-        return len(book_ids)
+        return book_ids if return_book_ids else len(book_ids)
 
     @staticmethod
     def mark_read(db_type: str, book_id, user_id=1, series_name=None, library_id=None):

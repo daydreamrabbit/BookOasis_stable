@@ -173,7 +173,11 @@ def stream_comic_page():
     if not file_path:
         return jsonify({'error': _t('api.err_book_not_found')}), 404
 
-    result = StreamService.extract_page(file_path, page_idx, db_type=db_type, book_id=book_id)
+    # Browser viewers own their rolling cache window. Avoid starting a second
+    # server-side prefetch fan-out for every page requested by that window.
+    client_buffered = request.args.get('viewer_buffer') == '1'
+    result = StreamService.extract_page(file_path, page_idx, db_type=db_type,
+                                        book_id=book_id, is_prefetch=client_buffered)
     if result is None:
         return jsonify({'error': _t('api.err_extract_page')}), 400
 
@@ -698,8 +702,11 @@ def mark_book_as_unread(kind, user_id, data):
     context = {}
     if scope == 'series' and kind in BOOK_KINDS:
         context = dict(series_name=row['series_name'], library_id=row['library_id'])
-    count = ReadingProgressService.mark_unread(kind, book_id, user_id=user_id, **context)
-    return jsonify(success=True, affected_count=count, scope=scope)
+    affected_book_ids = ReadingProgressService.mark_unread(
+        kind, book_id, user_id=user_id, return_book_ids=True, **context
+    )
+    return jsonify(success=True, affected_count=len(affected_book_ids),
+                   affected_book_ids=affected_book_ids, scope=scope)
 
 
 @stream_bp.route('/api/media/read', methods=['POST'])

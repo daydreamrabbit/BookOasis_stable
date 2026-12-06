@@ -548,6 +548,17 @@ export async function markBookAsUnread(type, bookId, options = {}) {
   });
   const result = await readJsonWithStatus(res);
   if (!res.ok) throw new ApiRequestError(result.error, result);
+  if (result.success) {
+    const affectedIds = new Set([bookId, ...(Array.isArray(result.affected_book_ids) ? result.affected_book_ids : [])]
+      .map(value => String(value ?? '').trim()).filter(Boolean));
+    try {
+      for (const affectedId of affectedIds) {
+        window.localStorage.removeItem(`viewer_last_pos_${affectedId}`);
+      }
+    } catch (error) {
+      console.warn('[API] Could not clear local reader positions after marking unread:', error);
+    }
+  }
   return result;
 }
 

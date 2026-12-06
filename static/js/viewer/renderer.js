@@ -31,6 +31,10 @@ const blobCacheMap = new Map();
 const splitCropCacheMap = new Map();
 let currentPreloadQueue = [];
 let isPreloading = false;
+let preloadGeneration = 0;
+let preloadAbortController = null;
+let preloadWindowBookId = null;
+let preloadThroughPhysical = -1;
 let splitModeActive = false;
 
 function createComicLoadTrace(details = {}) {
@@ -55,6 +59,9 @@ function createComicLoadTrace(details = {}) {
 }
 
 function clearBlobCache() {
+  preloadGeneration += 1;
+  preloadAbortController?.abort();
+  preloadAbortController = null;
   blobCacheMap.forEach((objectUrl) => {
     try {
       URL.revokeObjectURL(objectUrl);
@@ -68,6 +75,8 @@ function clearBlobCache() {
   });
   splitCropCacheMap.clear();
   currentPreloadQueue = [];
+  preloadWindowBookId = null;
+  preloadThroughPhysical = -1;
 }
 
 // ──────────────────────────────────────────────────
@@ -943,12 +952,12 @@ export function hideSeekbarTooltip() {
   if (tooltip) tooltip.classList.remove('visible');
 }
 
-// 서버 쪽 백그라운드 프리페치(stream_page_service.py)도 스레드풀 4개로 병렬 처리하므로
-// 클라이언트 큐도 같은 폭으로 맞춘다. 순수 직렬(1개씩)로 받으면 페이지당 왕복 지연이 있는
-// 원격(gdrive) 도서에서 빠르게 넘기는 속도를 못 따라가 "1~2페이지 이후 로딩"이 반복됐다.
+// 화면 이미지는 높은 우선순위로 요청하고, 캐시 요청은 낮은 우선순위로 제한 병렬 처리한다.
 const PRELOAD_CONCURRENCY = 4;
+const PRELOAD_WINDOW_SIZE = 16;
+const PRELOAD_REFILL_REMAINING = 8;
 
-async function _preloadWorker(currentBookId) {
+async function _preloadWorker(currentBookId, generation, signal) {
   while (currentPreloadQueue.length > 0) {
     // shift()는 동기 호출이라 await 지점이 끼어들기 전에 각 워커가 서로 다른 인덱스를 가져가므로
     // 별도 락 없이도 워커 간 중복 소비가 발생하지 않는다.
@@ -956,8 +965,8 @@ async function _preloadWorker(currentBookId) {
     if (nextIdx === undefined) break;
 
     // 책이 닫혔거나 다른 책으로 전환되었다면 워커 즉시 탈출
-    const activeBookId = state.activeBookId;
-    if (activeBookId !== currentBookId) {
+    const activeBookId = String(state.activeBookId || '');
+    if (generation !== preloadGeneration || activeBookId !== currentBookId) {
       break;
     }
 
@@ -971,13 +980,13 @@ async function _preloadWorker(currentBookId) {
       const url = FileLoader.getPageStreamUrl(nextIdx);
       // 현재 페이지 fetch(priority: 'high')에 대역폭/커넥션 우선순위를 양보한다 —
       // 프리페치를 현재 페이지와 병렬로 미리 출발시키되, 초기 로딩 자체가 느려지지 않도록.
-      const response = await fetch(url, { priority: 'low' });
+      const response = await fetch(url, { priority: 'low', signal });
       if (response.ok) {
         const blob = await response.blob();
 
         // 비동기 fetch가 완료된 시점에 다시 한 번 책 전환 여부 체크
-        const postActiveBookId = state.activeBookId;
-        if (postActiveBookId !== currentBookId) {
+        const postActiveBookId = String(state.activeBookId || '');
+        if (generation !== preloadGeneration || postActiveBookId !== currentBookId) {
           break;
         }
 
@@ -985,24 +994,43 @@ async function _preloadWorker(currentBookId) {
         blobCacheMap.set(cacheKey, objectUrl);
       }
     } catch (e) {
-      console.error(`[Preload-Blob Fail] Page ${nextIdx}:`, e);
+      if (e?.name !== 'AbortError') {
+        console.error(`[Preload-Blob Fail] Page ${nextIdx}:`, e);
+      }
     }
   }
 }
 
-async function startSequentialPreload(pageList) {
-  const currentBookId = state.activeBookId;
-  currentPreloadQueue = pageList;
-  if (isPreloading) return;
+function startSequentialPreload(pageList = []) {
+  if (pageList.length) currentPreloadQueue.push(...pageList);
+  if (isPreloading || currentPreloadQueue.length === 0) return;
 
   isPreloading = true;
-  try {
-    await Promise.all(
-      Array.from({ length: PRELOAD_CONCURRENCY }, () => _preloadWorker(currentBookId))
-    );
-  } finally {
+  const currentBookId = String(state.activeBookId || '');
+  if (!currentBookId) {
     isPreloading = false;
+    currentPreloadQueue = [];
+    return;
   }
+  const generation = preloadGeneration;
+  const controller = new AbortController();
+  preloadAbortController = controller;
+  const drain = async () => {
+    try {
+      while (currentPreloadQueue.length > 0
+          && generation === preloadGeneration
+          && String(state.activeBookId || '') === currentBookId) {
+        await Promise.all(Array.from(
+          { length: PRELOAD_CONCURRENCY }, () => _preloadWorker(currentBookId, generation, controller.signal)
+        ));
+      }
+    } finally {
+      if (preloadAbortController === controller) preloadAbortController = null;
+      isPreloading = false;
+      if (currentPreloadQueue.length > 0 && state.activeBookId) startSequentialPreload();
+    }
+  };
+  void drain();
 }
 
 function preloadNextPages() {
@@ -1014,22 +1042,36 @@ function preloadNextPages() {
   });
   activePreloadSet.clear();
 
-  const preloadCount = 10;
+  const currentBookId = String(state.activeBookId || '');
+  if (!currentBookId) return;
   const visiblePages = getComicPageIndices();
   const basePage = visiblePages.length ? Math.max(...visiblePages) : comicCurrentPage;
   // 분할 모드에서는 양쪽 절반이 같은 물리 이미지를 공유하므로 물리 페이지 기준으로만 프리로드한다.
   const basePhysical = splitModeActive ? splitVirtualIndex(basePage).physical : basePage;
   const physicalTotal = getPhysicalTotalPages();
-
-  const pagesToLoad = [];
-  for (let i = 1; i <= preloadCount; i++) {
-    const nextIdx = basePhysical + i;
-    if (nextIdx < physicalTotal) {
-      pagesToLoad.push(nextIdx);
-    }
+  if (preloadWindowBookId !== currentBookId) {
+    preloadWindowBookId = currentBookId;
+    preloadThroughPhysical = basePhysical;
   }
 
-  // 🌟 공유 큐 기반 병렬(4-워커) 백그라운드 프리로드 시작
+  // 버퍼보다 빠르게 앞으로 이동한 경우 이미 지나친 대기 페이지만 건너뛴다.
+  if (basePhysical > preloadThroughPhysical) {
+    currentPreloadQueue = currentPreloadQueue.filter(index => index > basePhysical);
+    preloadThroughPhysical = basePhysical;
+  }
+  // 사용자가 준비된 구간의 절반가량을 소비하면 다음 구간을 미리 받기 시작한다.
+  if (preloadThroughPhysical - basePhysical > PRELOAD_REFILL_REMAINING) return;
+
+  const pagesToLoad = [];
+  const start = Math.max(basePhysical + 1, preloadThroughPhysical + 1);
+  const end = Math.min(physicalTotal - 1, basePhysical + PRELOAD_WINDOW_SIZE);
+  for (let nextIdx = start; nextIdx <= end; nextIdx += 1) {
+    if (!blobCacheMap.has(`${currentBookId}_${nextIdx}`)) pagesToLoad.push(nextIdx);
+  }
+  if (end < start) return;
+  preloadThroughPhysical = end;
+
+  // 캐시가 바닥나기 전에 다음 구간을 공유 큐에 추가한다.
   startSequentialPreload(pagesToLoad);
 }
 

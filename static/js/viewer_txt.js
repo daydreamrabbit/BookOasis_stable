@@ -1076,6 +1076,7 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
         let startIdx = pickEpubStartIndex(totalChapters, initialPageIdx, null);
 
         let serverEpubSession = null;
+        let serverResetToStart = false;
         try {
           const stateRes = await fetch(`/api/media/progress-state?db_type=${state.currentLibraryType}&book_id=${bookId}&_ts=${Date.now()}`, {
             cache: 'no-store'
@@ -1083,13 +1084,17 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
           if (stateRes.ok) {
             const stateData = await stateRes.json();
             if (!isCurrentSession()) return;
-            if (stateData && stateData.success && stateData.state && stateData.state.epub_session) {
-              serverEpubSession = stateData.state.epub_session;
+            if (stateData && stateData.success && stateData.state) {
+              serverResetToStart = stateData.state.reset_to_start === true;
+              if (stateData.state.epub_session) serverEpubSession = stateData.state.epub_session;
             }
           }
         } catch (_) {}
 
-        if (serverEpubSession) {
+        if (serverResetToStart) {
+          startIdx = 0;
+          localStorage.removeItem(`viewer_last_pos_${bookId}`);
+        } else if (serverEpubSession) {
           startIdx = pickEpubStartIndex(totalChapters, initialPageIdx, serverEpubSession);
         } else {
           const savedPosStr = localStorage.getItem(`viewer_last_pos_${bookId}`);
@@ -1105,8 +1110,8 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
 
         const syncState = await ttsSyncPromise;
         if (!isCurrentSession()) return;
-        const ttsTarget = listenTargetForEpub(syncState, totalChapters)
-          || readTargetForEpub(syncState, totalChapters, localResumePosition);
+        const ttsTarget = serverResetToStart ? null : (listenTargetForEpub(syncState, totalChapters)
+          || readTargetForEpub(syncState, totalChapters, localResumePosition));
         if (ttsTarget) startIdx = ttsTarget.chunkIdx;
 
         startIdx = Math.max(0, Math.min(totalChapters - 1, parseInt(startIdx, 10) || 0));
@@ -1144,7 +1149,7 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
             await document.fonts?.ready;
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             if (!isCurrentSession()) return;
-            const serverAnchor = readTextResume(serverEpubSession);
+            const serverAnchor = serverResetToStart ? null : readTextResume(serverEpubSession);
             if (serverAnchor && !ttsTarget) restoreServerTextPosition(serverAnchor);
             else if (getViewerSettings().scrollMode === 'scroll') {
               const chunk = contentArea.querySelector(`[data-idx="${startIdx}"]`);
@@ -1199,6 +1204,7 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
       // Cross-device resume: prefer server pointer / pages_read when available for both TXT and EPUB
       let serverEpubSession = null;
       let serverPagesRead = 0;
+      let serverResetToStart = false;
       try {
         const stateRes = await fetch(`/api/media/progress-state?db_type=${state.currentLibraryType}&book_id=${bookId}&_ts=${Date.now()}`, {
           cache: 'no-store'
@@ -1207,6 +1213,7 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
           const stateData = await stateRes.json();
           if (!isCurrentSession()) return;
           if (stateData && stateData.success && stateData.state) {
+            serverResetToStart = stateData.state.reset_to_start === true;
             if (stateData.state.epub_session) {
               serverEpubSession = stateData.state.epub_session;
             }
@@ -1217,7 +1224,11 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
         }
       } catch (_) {}
 
-      const savedPosStr = localStorage.getItem(`viewer_last_pos_${bookId}`);
+      const savedPosStr = serverResetToStart ? null : localStorage.getItem(`viewer_last_pos_${bookId}`);
+      if (serverResetToStart) {
+        startIdx = 0;
+        localStorage.removeItem(`viewer_last_pos_${bookId}`);
+      }
       if (savedPosStr) {
         try {
           const pos = JSON.parse(savedPosStr);
@@ -1252,7 +1263,7 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
 
       const syncState = await ttsSyncPromise;
       if (!isCurrentSession()) return;
-      const ttsTarget = isEpub ? null : (listenTargetForTxt(syncState, fullText, txtChunks)
+      const ttsTarget = isEpub || serverResetToStart ? null : (listenTargetForTxt(syncState, fullText, txtChunks)
         || readTargetForTxt(syncState, fullText, txtChunks, localResumePosition));
       if (ttsTarget) startIdx = ttsTarget.chunkIdx;
 
@@ -1264,10 +1275,10 @@ export function initTxtViewer(bookId, initialPageIdx = 0) {
         pendingTxtFlowPosition.anchor = ttsTarget;
         pendingTxtFlowPosition.syncTarget = true;
       }
-      if (!ttsTarget && savedPosStr && serverPagesRead === 0) {
+      if (!serverResetToStart && !ttsTarget && savedPosStr && serverPagesRead === 0) {
         try { pendingTxtFlowPosition = JSON.parse(savedPosStr); } catch (_) {}
       }
-      const serverAnchor = readTextResume(serverEpubSession);
+      const serverAnchor = serverResetToStart ? null : readTextResume(serverEpubSession);
       if (!ttsTarget && serverAnchor && serverAnchor.chunkIdx < txtChunks.length) {
         currentChunkIdx = serverAnchor.chunkIdx;
         pendingTxtFlowPosition = { chunkIdx: currentChunkIdx, serverAnchor };

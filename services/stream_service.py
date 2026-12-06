@@ -24,8 +24,10 @@ class StreamService:
         )
 
     @staticmethod
-    def extract_page(file_path: str, page_idx: int, db_type: str = 'general', book_id=None):
-        return StreamPageService.extract_page(file_path, page_idx, db_type=db_type, book_id=book_id)
+    def extract_page(file_path: str, page_idx: int, db_type: str = 'general', book_id=None,
+                     is_prefetch=False):
+        return StreamPageService.extract_page(file_path, page_idx, db_type=db_type,
+                                              book_id=book_id, is_prefetch=is_prefetch)
 
     @staticmethod
     def record_progress(db_type: str, book_id, page_idx: int, total_pages: int, user_id=1,

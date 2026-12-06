@@ -2,7 +2,7 @@
 import { state } from '../state.js';
 
 export function getPageStreamUrl(pageIdx) {
-  return `/api/media/stream?db_type=${state.currentLibraryType}&book_id=${state.activeBookId}&page_idx=${pageIdx}`;
+  return `/api/media/stream?db_type=${state.currentLibraryType}&book_id=${state.activeBookId}&page_idx=${pageIdx}&viewer_buffer=1`;
 }
 
 export async function fetchTotalPagesIfNeeded(bookId, currentTotal) {
