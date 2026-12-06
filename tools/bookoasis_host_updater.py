@@ -817,7 +817,7 @@ for item in changes:
                     with urllib.request.urlopen('http://127.0.0.1:5930/login', timeout=5) as response:
                         if response.status == 200:
                             return
-                except (urllib.error.URLError, TimeoutError):
+                except OSError:
                     pass
             if last.startswith(('exited', 'dead')):
                 raise UpdateError(f'BookOasis 컨테이너가 시작되지 않았습니다. ({last})')
