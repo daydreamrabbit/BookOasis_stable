@@ -339,12 +339,14 @@
 .ds-metadata-search-button:hover { color: var(--ds-accent-text); border-color: var(--ds-accent); }
 .ds-metadata-search-button[hidden] { display: none; }
 .ds-facts > div {
+  box-sizing: border-box;
   display: grid;
   grid-template-columns: minmax(70px, .75fr) minmax(0, 1.25fr);
-  /* 값 쪽 작가 단추가 24px 높이라 첫 줄 글자 기준선에 맞춘다. */
-  align-items: baseline;
+  /* 일반 텍스트와 24px 작가 링크도 같은 행 높이로 맞춘다. */
+  align-items: center;
   gap: 10px;
-  padding: 8px 0;
+  min-height: 40px;
+  padding: 6px 0;
   border-bottom: 1px solid var(--ds-border);
   font-size: 11px;
 }
@@ -367,6 +369,12 @@
   border-bottom: 1px solid var(--ds-border);
   font-size: 11px;
 }
+.ds-rating-info:has(> .ds-stars[data-rating-state="static"]) {
+  grid-template-rows: 24px 32px;
+  padding: 4px 0;
+}
+.ds-stars[data-rating-state="static"] .ds-rating-slider { height: 32px; }
+.ds-stars[data-rating-state="static"] .ds-rating-star svg { width: 22px; height: 22px; }
 .ds-rating-info > span { grid-area: label; min-width: 0; color: var(--ds-muted); overflow-wrap: anywhere; }
 .ds-stars { display: contents; }
 .ds-rating-slider { grid-area: slider; position: relative; z-index: 2; display: flex; align-items: stretch; width: 100%; max-width: 320px; height: 44px; border-radius: 6px; color: var(--ds-rating-ink); touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
