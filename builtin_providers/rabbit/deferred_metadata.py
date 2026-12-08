@@ -33,6 +33,8 @@ def describe_hold(hold, config, gateway, ridi_blocked=False):
     delay = delay_seconds(config)
     if not delay or not rp._config_bool(config.get('metadata_auto_enabled'), False):
         return '예약 처리 꺼짐'
+    if hold.get('auto_review_required'):
+        return '후보 검토 필요'
     if not distinct_sources(hold.get('candidates'), rp.METADATA_SOURCES):
         return '자동 처리 제외: 같은 제공처의 복수 후보 또는 후보 정보 부족'
     if ridi_blocked and any(c.get('source') == 'ridi' for c in hold.get('candidates', [])):
@@ -60,7 +62,7 @@ def tick(provider, db_type, flock):
     # Holds are processed first. Persist the next attempt before network I/O so
     # a worker restart or failed provider does not create a retry storm.
     for hold in rp._metadata_hold_entries(gateway, db_type):
-        if not distinct_sources(hold.get('candidates'), rp.METADATA_SOURCES):
+        if hold.get('auto_review_required') or not distinct_sources(hold.get('candidates'), rp.METADATA_SOURCES):
             continue
         if ridi_blocked and any(c.get('source') == 'ridi' for c in hold.get('candidates', [])):
             continue
@@ -93,8 +95,10 @@ def tick(provider, db_type, flock):
                     if not result.get('success'):
                         hold_key = rp._metadata_hold_key(hold['library_id'], hold['series_name'])
                         current = rp._read_metadata_hold(gateway, hold['library_id'], hold['series_name'])
-                        if current:
+                        if current and str(current.get('checked_at') or '') == hold['checked_at']:
                             current['auto_last_message'] = result.get('error') or result.get('message') or '적용 실패'
+                            if result.get('review_required'):
+                                current['auto_review_required'] = True
                             gateway.set_setting(hold_key, json.dumps(current, ensure_ascii=False))
                     print(f'[RabbitPlugins-Metadata] 예약 동일 작품 처리 book={hold["book_id"]} result={result}')
                 finally:

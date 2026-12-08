@@ -155,6 +155,7 @@ def filtered_query(conn, library_id, user_id, rating, filters, keywords):
         library_ids=filters['categories'], excluded_library_ids=filters['exclude_categories'],
         read_filter=filters.get('read_filter', ''),
     )
+    base_param_count = len(params)
     terms = []
     scope = 's.library_id=g.library_id AND s.group_name=g.group_name AND s.group_dir=g.group_dir'
 
@@ -191,26 +192,34 @@ def filtered_query(conn, library_id, user_id, rating, filters, keywords):
             terms.append(f'NOT {match}' if prefix else match)
             params.extend(publishers)
 
-    maria = database.is_mariadb_mode()
-    if not maria and any(filters[prefix + key] for prefix in ('', 'exclude_') for key in _TOKEN_OPTION_FIELDS):
-        conn.create_function('bo_has_token', 2, _has_token)
-    for key in _TOKEN_OPTION_FIELDS:
-        for prefix in ('', 'exclude_'):
-            values = filters[prefix + key]
-            if not values:
-                continue
-            # Exclusion matches any removed token in any member of the scoped edition.
-            if maria:
-                condition = f"COALESCE(m.{key},'') REGEXP ?"
-                params.extend(_mariadb_token_pattern(value) for value in values)
-            else:
-                condition = f'bo_has_token(m.{key},?)=1'
-                params.extend(values)
+    token_filters = [
+        (key, prefix, filters[prefix + key])
+        for key in _TOKEN_OPTION_FIELDS for prefix in ('', 'exclude_')
+        if filters[prefix + key]
+    ]
+    grouped_source = 'grouped g'
+    if token_filters:
+        maria = database.is_mariadb_mode()
+        if not maria:
+            conn.create_function('bo_has_token', 2, _has_token, deterministic=True)
+        token_params = []
+        token_terms = []
+        for key, prefix, values in token_filters:
+            # Aggregate each exact token once per edition. For AND, different
+            # volumes can satisfy different tokens, as in the previous query.
+            condition = f"COALESCE({key},'') REGEXP ?" if maria else f'bo_has_token({key},?)=1'
             joiner = ' OR ' if prefix or filters[key + '_mode'] == 'or' else ' AND '
-            match = '(' + joiner.join(exists(condition) for _ in values) + ')'
-            terms.append(f'NOT {match}' if prefix else match)
+            match = joiner.join(f'MAX(CASE WHEN {condition} THEN 1 ELSE 0 END)=1' for _ in values)
+            token_terms.append(f'NOT ({match})' if prefix else f'({match})')
+            token_params.extend(_mariadb_token_pattern(value) if maria else value for value in values)
+        sql += (
+            ', token_matches AS (SELECT library_id,group_name,group_dir FROM scoped '
+            'GROUP BY library_id,group_name,group_dir HAVING ' + ' AND '.join(token_terms) + ')'
+        )
+        params[base_param_count:base_param_count] = token_params
+        grouped_source += f' JOIN token_matches s ON {scope}'
 
-    return sql + ', filtered AS (SELECT g.* FROM grouped g WHERE ' + (' AND '.join(terms) or '1=1') + ') ', params
+    return sql + f', filtered AS (SELECT g.* FROM {grouped_source} WHERE ' + (' AND '.join(terms) or '1=1') + ') ', params
 
 
 def _has_token(text, token):

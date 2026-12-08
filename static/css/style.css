@@ -2235,7 +2235,8 @@ textarea {
 }
 
 .account-menu-settings,
-.account-menu-profile {
+.account-menu-profile,
+.account-menu-kosync {
     width: 100%;
     display: flex;
     align-items: center;
@@ -2253,7 +2254,8 @@ textarea {
 }
 
 .account-menu-settings:hover,
-.account-menu-profile:hover {
+.account-menu-profile:hover,
+.account-menu-kosync:hover {
     background: rgba(255, 255, 255, 0.06);
 }
 
@@ -6329,30 +6331,6 @@ body:has(.detail-header-panel[data-admin-controls="off"]) #ctx-cover-align-book 
     width: min(300px, calc(100vw - 2rem));
 }
 
-.account-menu-item {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    width: 100%;
-    padding: 0.5rem 0.4rem;
-    border: none;
-    border-radius: 5px;
-    background: none;
-    color: var(--app-text-primary);
-    font-size: 0.85rem;
-    text-align: left;
-    cursor: pointer;
-}
-
-.account-menu-item:hover {
-    background: var(--app-border-light);
-}
-
-.account-menu-item i {
-    color: var(--app-text-muted);
-    width: 1.1rem;
-}
-
 .kosync-status-badge {
     margin-left: auto;
     padding: 0.05rem 0.4rem;
@@ -6521,6 +6499,10 @@ body:has(.detail-header-panel[data-admin-controls="off"]) #ctx-cover-align-book 
 
 #books-grid-view.table-mode .series-table-view {
     display: block;
+}
+
+.scroll-spinner:not(.is-loading) > i {
+    visibility: hidden;
 }
 
 #books-grid-view.table-mode #books-list-container,

@@ -523,7 +523,9 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
   // 다음 쪽만 다시 요청한다. 실패한 쪽은 state.currentPage에 그대로 남아 있어 카드가 겹치지 않는다.
   const retryMore = () => loadBooksList(true);
   const request = beginListRequest();
+  spinner?.classList.toggle('is-loading', isAppend);
   if (isAppend) clearMoreLoadFailure('next');
+  else document.getElementById('infinite-scroll-spinner-top')?.classList.remove('is-loading');
   let loaded = false;
   let orderChanged = false;
   // 요청 시점의 목록/무효화 버전을 기억해 두었다가, 응답이 오래된 것이면 최신 무효화를 지우지 않게 한다.
@@ -675,6 +677,7 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
     }
   } finally {
     if (activeListRequest === request) {
+      spinner?.classList.remove('is-loading');
       state.isLoading = false;
       flushQueuedBookListRefresh();
     }

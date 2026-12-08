@@ -1473,13 +1473,21 @@ def _metadata_hold_entries(gateway, db_type):
         identity = legacy_rows.get(key, {})
         library_id = hold.get('library_id', identity.get('library_id'))
         series_name = str(hold.get('series_name') or identity.get('series_name') or '').strip()
-        book_id = hold.get('book_id') or identity.get('book_id')
+        book_id = identity.get('book_id') or hold.get('book_id')
         try:
             book_id = int(book_id)
         except (TypeError, ValueError):
-            continue
+            book_id = None
         if not series_name or library_id is None:
             continue
+        if not identity:
+            active = gateway.fetch_one(
+                'SELECT id FROM books WHERE library_id=? AND series_name=? '
+                'AND COALESCE(is_deleted,0)=0 ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END,id LIMIT 1',
+                (library_id, series_name, book_id))
+            if not active:
+                continue
+            book_id = int(active['id'])
         candidates = [
             {
                 'source': str(item.get('source') or ''),
@@ -1501,6 +1509,7 @@ def _metadata_hold_entries(gateway, db_type):
             'query': str(hold.get('query') or series_name),
             'checked_at': str(hold.get('checked_at') or ''),
             'auto_last_message': str(hold.get('auto_last_message') or ''),
+            'auto_review_required': bool(hold.get('auto_review_required')),
             'candidates': candidates,
         })
     result.sort(key=lambda item: (item['checked_at'], item['series_name']), reverse=True)
@@ -6318,9 +6327,10 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                     }
                     if previous_hold.get('candidates') == hold.get('candidates'):
                         hold['checked_at'] = previous_hold.get('checked_at') or hold['checked_at']
+                        for field in ('auto_last_message', 'auto_review_required'):
+                            if field in previous_hold:
+                                hold[field] = previous_hold[field]
                     gateway.set_setting(hold_key, json.dumps(hold, ensure_ascii=False))
-                elif _read_metadata_hold(gateway, row['library_id'], series):
-                    gateway.set_setting(hold_key, '')
                 if selected_candidates:
                     matched += 1
                     selected = self._merge_metadata_candidates(
@@ -6332,6 +6342,8 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                     history['status'] = 'applied' if applied else 'retry'
                     if applied:
                         updated += 1
+                        if not ridi_fallback and _read_metadata_hold(gateway, row['library_id'], series):
+                            gateway.set_setting(hold_key, '')
                     selected_sources = ','.join(
                         str(item.get('source') or '').strip() for item in selected_candidates)
                     print(f'[RabbitPlugins-Metadata] series={series!r} query={search_title!r} '
@@ -6449,10 +6461,10 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                   f'{type(error).__name__}: {error}')
             fresh = []
             if automatic:
-                return {'success': False, 'error': '제공처 조회 실패로 재시도 대기 중입니다.'}
+                return self._hold_deferred_response('제공처 검색에 일시적으로 실패했습니다. 보류를 유지하고 다시 확인합니다.')
 
         if automatic and (collection_history.fetch_failed.get() or collection_history.priority_failed.get()):
-            return {'success': False, 'error': '제공처 조회 실패로 재시도 대기 중입니다.'}
+            return self._hold_deferred_response('제공처 검색에 일시적으로 실패했습니다. 보류를 유지하고 다시 확인합니다.')
 
         def matches_held_identity(held, item):
             if str(item.get('source') or '').casefold() != str(
@@ -6476,7 +6488,8 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
             match = next((item for item in fresh
                 if matches_held_identity(held, item)), None)
             if automatic and not match:
-                return {'success': False, 'error': '저장된 후보를 최신 검색에서 확인하지 못해 재시도 대기 중입니다.'}
+                return {'success': False, 'review_required': True,
+                        'error': '최신 검색 결과에 저장된 후보가 없습니다. 작품과 후보를 확인해 주세요.'}
             candidate = {**(match or {}), **held}
             refreshed_metadata = (match or {}).get('metadata') or {}
             saved_metadata = held.get('metadata') or {}
@@ -6488,7 +6501,7 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
             if url and source in ('ridi', 'naver', 'kyobo'):
                 details = _remote_fetch_metadata(url, source)
                 if automatic and details.get('_fetch_error'):
-                    return {'success': False, 'error': '후보 상세 조회 실패로 재시도 대기 중입니다.'}
+                    return self._hold_deferred_response('후보 상세정보를 일시적으로 읽지 못했습니다. 보류를 유지하고 다시 확인합니다.')
                 if source == 'ridi':
                     # Preserve Ridi's role-specific credits. A search card
                     # may flatten writers and visual contributors together.
@@ -6505,7 +6518,7 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                 candidate['metadata'] = metadata
             selected.append(candidate)
         if automatic and (collection_history.fetch_failed.get() or collection_history.priority_failed.get()):
-            return {'success': False, 'error': '후보 상세 조회 실패로 재시도 대기 중입니다.'}
+            return self._hold_deferred_response('후보 상세정보를 일시적으로 읽지 못했습니다. 보류를 유지하고 다시 확인합니다.')
         selected.sort(key=lambda item: order.index(item['source']))
         merged = self._merge_metadata_candidates(
             selected, content_kind, original_title=target.get('localized_series'))
@@ -6519,8 +6532,8 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
         return {'success': False, 'message': message, 'error': message}
 
     @staticmethod
-    def _hold_deferred_response():
-        retry_message = _t('api.metadata_apply_deferred')
+    def _hold_deferred_response(reason=None):
+        retry_message = reason or _t('api.metadata_apply_deferred')
         return {'success': False, 'error': retry_message, 'message': retry_message,
                 'retryable': True, 'error_code': 'provider_deferred'}
 

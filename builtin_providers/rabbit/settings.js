@@ -543,7 +543,11 @@
       body: JSON.stringify({ type, plugin_id: pluginId, action_id: actionId, context }),
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.success) throw new Error(data.error || `요청에 실패했습니다. (HTTP ${response.status})`);
+    if (!response.ok || !data.success) {
+      const error = new Error(data.error || `요청에 실패했습니다. (HTTP ${response.status})`);
+      error.retryable = data.retryable === true;
+      throw error;
+    }
     return data;
   };
   const makeText = (tag, className, text) => {
@@ -690,6 +694,7 @@
     renderHolds();
     let applied = 0;
     const failures = [];
+    const deferred = [];
     for (let index = 0; index < items.length; index += 1) {
       const hold = items[index];
       setStatus(`${index + 1}/${items.length} 처리 중: ${hold.series_name}`);
@@ -697,16 +702,18 @@
         await postAction('metadata_confirm_same_work', hold.db_type, { book_id: hold.book_id });
         applied += 1;
       } catch (error) {
-        failures.push(`${hold.series_name}: ${error.message || '적용 실패'}`);
+        const pending = error.retryable ? deferred : failures;
+        pending.push(`${hold.series_name}: ${error.message || '적용 실패'}`);
       }
     }
     busy = false;
     const refreshed = await refreshHolds({ preserveStatus: true });
-    let message = failures.length
-      ? `${applied}/${items.length}건 적용 완료, ${failures.length}건 보류 유지. ${failures.slice(0, 3).join(' · ')}`
+    const pending = [...failures, ...deferred];
+    let message = pending.length
+      ? `${applied}/${items.length}건 적용 완료 · 재확인 대기 ${deferred.length}건 · 확인 필요 ${failures.length}건. ${pending.slice(0, 3).join(' · ')}`
       : `${applied}건을 동일 작품으로 적용했습니다.`;
     if (!refreshed) message += ' 적용 후 보류 목록을 새로고침하지 못했습니다.';
-    setStatus(message, failures.length ? (applied ? '' : 'error') : (refreshed ? 'success' : 'error'));
+    setStatus(message, !refreshed || (failures.length && !applied) ? 'error' : pending.length ? '' : 'success');
     if (applied) notify(`${applied}건의 보류 작품 메타데이터를 적용했습니다.`, 'success');
     if (failures.length) notify(`${failures.length}건은 적용되지 않았습니다. 보류 목록을 확인해 주세요.`, 'error');
     syncSelection();

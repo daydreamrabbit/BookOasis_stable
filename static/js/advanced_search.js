@@ -182,7 +182,11 @@ async function open(){
   ++serial;const known=reused('libraries:'+openedType);
   if(known){applyCategories(known);await ensureOptions(wantedOptions(),true);}else await loadCategories();
 }
-function applyCategories(list){choices.categories=list.map(v=>({...v}));const allowed=new Set(list.map(v=>v.value));for(const key of ['categories',ex('categories')])draft[key]=draft[key].filter(v=>allowed.has(v));renderChoices('categories');librariesState='ready';retry.hidden=true;updateBusy();}
+function applyCategories(list){
+  const positions=new Map(Array.from(document.querySelectorAll('#sidebar-categories li[data-type="custom"]'),
+    (item,index)=>[String(item.dataset.id),index]));
+  const position=value=>positions.get(value)??Number.MAX_SAFE_INTEGER;
+  choices.categories=[...list].sort((a,b)=>position(a.value)-position(b.value));const allowed=new Set(list.map(v=>v.value));for(const key of ['categories',ex('categories')])draft[key]=draft[key].filter(v=>allowed.has(v));renderChoices('categories');librariesState='ready';retry.hidden=true;updateBusy();}
 // 카테고리 목록(이름만, 수는 받지 않는다)을 받는다. 실패하면 '다시 시도'를 보이고, 누르거나 항목을 펼치면 창을 닫지 않고 다시 받는다.
 async function loadCategories(){
   const session=serial,type=openedType;request?.abort();const controller=new AbortController();request=controller;let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;controller.abort();},30_000);

@@ -777,16 +777,6 @@ export async function loadLibraries() {
         renderLibrariesNotice(sidebar, data, true);
         return;
       }
-      // 빈 목록 안내(list_empty_state.js)가 '볼 수 있는 서재가 없음'을 가릴 수 있게 서재 수를 알린다.
-      // 일부만 받은 응답에서 하나도 못 받았다면 정말 없는지 모르므로 수를 주지 않는다.
-      // 온전히 받은 목록이면 서재 이름도 함께 알린다. 상세검색은 패널을 처음 열 때 이 목록을 다시 받지 않고 쓴다.
-      window.dispatchEvent(new CustomEvent('kiwiki_libraries_loaded', {
-        detail: {
-          type: requestType,
-          count: (!degraded || receivedLibraries.length) ? receivedLibraries.length : null,
-          ...(degraded ? {} : { libraries: receivedLibraries.map(lib => ({ id: lib.id, name: lib.name })) }),
-        },
-      }));
       // 수는 따로 받는다. 전에 받은 수가 있으면 그 수로 먼저 그려 배지가 깜박이지 않게 한다.
       const known = knownLibraryCounts.get(requestType);
       if (known) {
@@ -963,6 +953,16 @@ export async function loadLibraries() {
       renderLibrariesNotice(sidebar, data, receivedLibraries.length > 0);
       // 이벤트를 보내기 전에, 서랍의 포커스 감시(MutationObserver)보다 먼저 옮긴다.
       restoreSidebarFocus(sidebar, focusedControl);
+
+      const orderedLibraries = Array.from(sidebar.querySelectorAll('li[data-type="custom"]'),
+        item => ({ id: item.dataset.id, name: item.dataset.name }));
+      window.dispatchEvent(new CustomEvent('kiwiki_libraries_loaded', {
+        detail: {
+          type: requestType,
+          count: (!degraded || receivedLibraries.length) ? receivedLibraries.length : null,
+          ...(degraded ? {} : { libraries: orderedLibraries }),
+        },
+      }));
 
       window.dispatchEvent(new CustomEvent('library:categories-rendered', {
         detail: {
