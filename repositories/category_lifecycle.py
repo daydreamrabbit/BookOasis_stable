@@ -135,6 +135,18 @@ def require_book_library_writable(cursor, book_id, library_id):
     require_library_writable(cursor, row['library_id'] if row else library_id)
 
 
+def assert_book_writable(cursor, book_id):
+    """Keep older server scan repositories on the current library write guard."""
+    lock = ' FOR UPDATE' if hasattr(cursor, '_cursor') else ''
+    cursor.execute('SELECT library_id FROM books WHERE id=? AND COALESCE(is_deleted, 0)=0' + lock,
+                   (book_id,))
+    row = cursor.fetchone()
+    if not row:
+        return False
+    require_library_writable(cursor, row['library_id'])
+    return True
+
+
 def library_writable(kind, library_id):
     """library_open on a connection of its own, for checks outside a scan transaction."""
     with database.connection(kind) as conn:

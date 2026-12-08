@@ -23,6 +23,19 @@ retry_not_before = ContextVar('rabbit_metadata_retry_not_before', default=0.0)
 class DeliveryAttempt:
     delivery_id: str
     retry_needed: bool = False
+    retry_at: float | None = None
+    scheduled_retries: int = 0
+
+    def keep_retry(self, retry_at=0.0):
+        self.retry_needed = True
+        if self.retry_at is None or retry_at < self.retry_at:
+            self.retry_at = retry_at
+
+    def record_retry(self, state, *, scheduler_enabled):
+        if scheduler_enabled and state.get('book_id') and state.get('library_id') and state.get('series_name'):
+            self.scheduled_retries += 1
+        else:
+            self.keep_retry(float(state.get('retry_at') or 0))
 
 
 _delivery = ContextVar('rabbit_scan_delivery', default=None)
@@ -84,13 +97,18 @@ def attempt(gateway, db_type, library_id, series, signature, flock, book_id=None
            else 'rabbit_plugins:collection-history:v1:' + identity)
     user = runtime_user_id()
     delivery = _delivery.get()
+    from .deferred_metadata import delay_seconds
+    configured_delay = delay_seconds(config or {})
+    # The scheduled collector reads regular series history only. Completion
+    # attempts still need their scan IDs, including final-volume markers.
+    scheduler_enabled = bool(configured_delay) and not completion
     path = Path(tempfile.gettempdir()) / ('rabbit-collection-' + user + '-' + identity + '.lock')
     with path.open('a+b') as lock:
         try:
             flock.flock(lock.fileno(), flock.LOCK_EX | flock.LOCK_NB)
         except BlockingIOError:
             if delivery is not None:
-                delivery.retry_needed = True
+                delivery.keep_retry()
             yield None
             return
         priority_token = priority_failed.set('')
@@ -108,7 +126,7 @@ def attempt(gateway, db_type, library_id, series, signature, flock, book_id=None
                     (same_delivery_finished or (completion and saved.get('status') == 'applied') or
                      float(saved.get('retry_at') or 0) > time.time())):
                 if delivery is not None and saved.get('status') == 'retry':
-                    delivery.retry_needed = True
+                    delivery.record_retry(saved, scheduler_enabled=scheduler_enabled)
                 yield None
                 return
             state = {'signature': signature, 'status': 'retry', 'book_id': book_id,
@@ -123,17 +141,18 @@ def attempt(gateway, db_type, library_id, series, signature, flock, book_id=None
                         state['status'] = 'retry'
                     if delivery is not None:
                         state['delivery_id'] = delivery.delivery_id
-                        if state['status'] == 'retry':
-                            delivery.retry_needed = True
                     state['checked_at'] = time.time()
                     # A valid response with absent fields is not a network
                     # failure. Revisit unchanged works at most once a day.
-                    from .deferred_metadata import delay_seconds
-                    delay = delay_seconds(config or {}) or 300
+                    delay = configured_delay or 300
                     state['retry_at'] = state['checked_at'] + (delay if state['status'] == 'retry' else 86400)
                     if state['status'] == 'retry':
                         state['retry_at'] = max(state['retry_at'], float(retry_not_before.get() or 0))
                     gateway.set_setting(key, json.dumps(state))
+                    # Acknowledge the scan chunk only after saving the retry
+                    # record that the scheduled collector will use.
+                    if delivery is not None and state['status'] == 'retry':
+                        delivery.record_retry(state, scheduler_enabled=scheduler_enabled)
             finally:
                 priority_failed.reset(priority_token)
                 fetch_failed.reset(token)

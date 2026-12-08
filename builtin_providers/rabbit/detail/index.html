@@ -2,8 +2,7 @@
   <div class="ds-backdrop" aria-hidden="true"><div class="ds-colorscape"><img data-colorscape-image alt=""></div></div>
   <div class="ds-banner" data-banner hidden aria-hidden="true"><img alt=""></div>
   <main class="ds-page">
-    <!-- 보류 안내와 제목은 사이드바보다 앞에 둔다. 상세를 열면 키보드 초점이 제목으로 가고(script.js focusTitleWhenLost)
-         다음 Tab이 '정보'(좁은 화면)·도서 메뉴·읽기 단추로 이어진다. 화면에서는 CSS가 둘을 본문 열 맨 위에 놓는다. -->
+    <!-- CSS puts the hold notice and heading above the body column. -->
     <section class="ds-metadata-hold" data-metadata-hold hidden aria-label="자동 메타데이터 수집 보류">
       <div class="ds-metadata-hold-head">
         <div><strong>자동 메타데이터 적용 보류</strong><p>동명 작품 후보의 작가가 달라 직접 확인이 필요합니다.</p></div>
@@ -17,7 +16,7 @@
 
     <header class="ds-heading">
       <div class="ds-library-path" data-library-path></div>
-      <h1 data-title tabindex="-1"></h1>
+      <h1><button type="button" data-title class="ds-copy-title"></button></h1>
       <p class="ds-original-title" data-original-title hidden></p>
     </header>
 

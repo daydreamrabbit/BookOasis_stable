@@ -227,7 +227,7 @@ class BatchScanGroupsPdfTests(unittest.TestCase):
 
         self.assertIsNone(outcome)
         scan_documents.assert_called_once_with('general', [1, 3], task_id=5)
-        scan_single.assert_called_once_with('general', 2)
+        scan_single.assert_called_once_with('general', 2, outcome={})
         self.assertEqual(stages[-1], '선택 도서 스캔 완료 · 성공 3/3, 실패 0')
 
     def test_a_pdf_without_a_new_cover_counts_as_a_failure(self):

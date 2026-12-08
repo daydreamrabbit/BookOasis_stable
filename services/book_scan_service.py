@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 from repositories.book_scan_repository import BookScanRepository
 from repositories.category_lifecycle import LibraryNotWritable, library_writable
 from utils.redis_helper import redis_delete_pattern
@@ -16,6 +18,7 @@ from tools.scanner import (
     parse_comicinfo_from_cbz,
 )
 from tools.scanner.metadata import merge_metadata_links, parse_embedded_metadata, merge_embedded_metadata
+from utils.series_paths import is_book_format_folder, title_for_format_folder
 
 # 문서(PDF) 표지 일괄 추출 제한 시간: PDF 파서가 멈추면 큐 워커가 영구히 붙잡히므로 상한을 둔다.
 _DOCUMENT_SCAN_BASE_TIMEOUT_SECONDS = 300
@@ -28,6 +31,54 @@ _COMICINFO_SINGLE_BOOK_FIELDS = (
     'books_lv', 'link', 'document_series_name', 'document_volume_index',
     'document_number', 'document_volume_count',
 )
+
+
+def _cover_digest(cover):
+    if not cover or cover == 'NO_COVER':
+        return None
+    from services.cover_storage_service import get_covers_dir
+    root = Path(get_covers_dir()).resolve()
+    try:
+        path = (root / cover).resolve()
+        if not path.is_relative_to(root):
+            return None
+        with path.open('rb') as reader:
+            data = reader.read(8 * 1024 * 1024 + 1)
+    except OSError:
+        return None
+    return hashlib.sha256(data).digest() if 0 < len(data) <= 8 * 1024 * 1024 else None
+
+
+def _scan_metadata_changed(db_type, book_id, series_name, cover, metadata):
+    import database
+    fields = dict.fromkeys(_COMICINFO_SINGLE_BOOK_FIELDS + ('publication_status', 'score'))
+    fields.pop('uci', None)
+    fields['title'] = 'metadata_title'
+    candidates = {
+        column or field: metadata.get(field)
+        for field, column in fields.items()
+        if metadata.get(field) not in (None, '') and (field != 'score' or metadata[field] != 0)
+    }
+    columns = ', '.join(['series_name', 'metadata_locked', *candidates])
+    with database.connection(db_type) as conn:
+        cursor = conn.cursor()
+        cursor.execute(f'SELECT {columns} FROM books WHERE id=? AND COALESCE(is_deleted,0)=0', (book_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise BookScanRequestError('book_not_found')
+        if series_name and row['series_name'] != series_name:
+            return True
+        if int(row['metadata_locked'] or 0):
+            return False
+        if cover:
+            return True
+        if any(str(row[key]) != str(value) and row[key] != value for key, value in candidates.items()):
+            return True
+        if metadata.get('uci'):
+            cursor.execute('SELECT value FROM settings WHERE `key`=?', (f'book:uci:{book_id}',))
+            stored_uci = cursor.fetchone()
+            return not stored_uci or stored_uci['value'] != metadata['uci']
+    return False
 
 
 class BookScanRequestError(Exception):
@@ -242,7 +293,7 @@ class BookScanService:
 
     @staticmethod
     @selected_scan
-    def scan_single_book(db_type, book_id, *, raise_on_error=False):
+    def scan_single_book(db_type, book_id, *, raise_on_error=False, outcome=None):
         """지정 도서의 메타데이터를 동기화하고, 가능한 표지와 로컬 오프셋도 갱신합니다."""
         print(f"[BookScanService] 단일 도서 스캔 요청 시작: DB={db_type}, ID={book_id}")
         if db_type == 'audiobook':
@@ -279,7 +330,7 @@ class BookScanService:
                 if resolved == file_path:
                     print(f"[BookScanService ERROR] gdrive 원격 파일 다운로드 실패: {file_path}")
                     return _reject_book_scan("book_source_unavailable", "원격(Google Drive) 파일을 받아오지 못했습니다.", raise_on_error)
-                file_path = resolved
+                file_path = check_path = resolved
             else:
                 # 가상 책(imgdir)인 경우 __folder__.imgdir 파일은 존재하지 않으므로 부모 폴더가 존재하는지 검증합니다.
                 check_path = os.path.dirname(file_path) if is_imgdir else file_path
@@ -331,6 +382,8 @@ class BookScanService:
             
             # 3. 커버 이미지 결정 (Force 재추출 강제 지정)
             cover_image = None
+            previous_cover = book.get('cover_image')
+            previous_digest = _cover_digest(previous_cover)
             filename = os.path.basename(file_path)
             if filename in merged_meta['cover_b64_map']:
                 print(f"[BookScanService] YAML cover_b64_map 매칭 발견, Base64 추출 진행")
@@ -368,25 +421,34 @@ class BookScanService:
                 import re
                 real_series_name = re.sub(r'^\[(?:단행|연재|소설|만화|웹툰|일반)\]\s*', '', real_series_name).strip()
 
-            BookScanRepository.update_book_scanned_metadata(
-                db_type,
-                book_id,
-                real_series_name,
-                cover_image,
-                merged_meta,
-                library_id=library_id,
-            )
+            from tools.scanner.embedded_metadata import read_embedded_metadata
+            embedded_metadata = read_embedded_metadata(file_path, file_format)
+            if is_book_format_folder(series_folder, file_format):
+                title_metadata = dict(merged_meta)
+                if embedded_metadata.get('document_series_name'):
+                    title_metadata['document_series_name'] = embedded_metadata['document_series_name']
+                real_series_name = title_for_format_folder(
+                    series_folder, file_format, title_metadata, document_title=embedded_metadata.get('title'),
+                ) or series_name or real_series_name
+
+            cover_for_update = cover_image
+            if previous_digest and cover_image == previous_cover and _cover_digest(cover_image) == previous_digest:
+                cover_for_update = None
+            changed = _scan_metadata_changed(db_type, book_id, real_series_name, cover_for_update, merged_meta)
+            if changed:
+                BookScanRepository.update_book_scanned_metadata(
+                    db_type, book_id, real_series_name, cover_for_update, merged_meta, library_id=library_id,
+                )
 
             # 사용자가 직접 요청한 즉시 스캔에서만 파일 내장 메타데이터(CBZ의 ComicInfo.xml, EPUB의 OPF)로
             # DB의 "빈 칸"을 채운다. 폴더 사이드카(위)와 이미 있는 값이 우선이라 덮어쓰지 않으며, 일반/예약
             # 스캔은 이 경로를 쓰지 않는다(이미 스캔된 파일을 원격 마운트에서 대량으로 다시 열지 않기 위해).
             embedded_filled = []
             try:
-                from tools.scanner.embedded_metadata import read_embedded_metadata
-                embedded_metadata = read_embedded_metadata(file_path, file_format)
                 if embedded_metadata:
                     embedded_filled = BookScanRepository.fill_empty_book_metadata(
-                        db_type, book_id, embedded_metadata, library_id=library_id
+                        db_type, book_id, {key: value for key, value in embedded_metadata.items() if key != 'title'},
+                        library_id=library_id,
                     )
                     if embedded_filled:
                         print(f"[BookScanService] 파일 내장 메타데이터로 빈 칸 채움: {', '.join(embedded_filled)}")
@@ -399,6 +461,11 @@ class BookScanService:
 
             # 대시보드 "신규 추가 도서"/최근기록 레디스 캐시가 갱신 전(빈 커버) 상태로
             # 굳어버리지 않도록, DB 반영 직후 관련 캐시를 함께 소거한다.
+            if not changed and not embedded_filled and not offsets_data:
+                if outcome is not None:
+                    outcome['unchanged'] = True
+                return True, _t('api.scan_request.book_unchanged', title=filename), previous_cover
+
             try:
                 redis_delete_pattern(f"cache:recent_added*:{db_type}:*")
                 redis_delete_pattern(f"cache:history*:{db_type}:*")

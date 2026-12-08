@@ -456,7 +456,7 @@ def _group_targets_by_folder(targets):
     return folder_groups
 
 
-def _update_scanned_document_metadata(cursor, book_id, metadata):
+def _update_scanned_document_metadata(cursor, book_id, metadata, *, series_title=''):
     """Fill existing book metadata from folder sidecars and an EPUB/PDF document."""
     fields = (
         'title', 'author', 'translator', 'isbn', 'publisher', 'link', 'summary', 'release_date',
@@ -469,6 +469,9 @@ def _update_scanned_document_metadata(cursor, book_id, metadata):
         save_book_uci(cursor, book_id, metadata['uci'])
     assignments = []
     values = []
+    if series_title:
+        assignments.append('series_name = ?')
+        values.append(series_title)
     for field in fields:
         value = metadata.get(field)
         if value:
@@ -957,8 +960,14 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                                         is_remote=is_remote_path(file_path),
                                     )
                                     merge_embedded_metadata(document_meta, embedded_meta)
+                                from utils.series_paths import title_for_format_folder
+                                series_title = title_for_format_folder(
+                                    os.path.basename(os.path.dirname(file_path.rstrip('/'))),
+                                    file_fmt, document_meta,
+                                )
                                 if _write_book(conn, cursor, book,
-                                               lambda _c: _update_scanned_document_metadata(cursor, book_id, document_meta),
+                                               lambda _c: _update_scanned_document_metadata(
+                                                   cursor, book_id, document_meta, series_title=series_title),
                                                f'lazy-document-metadata:{book_id}', 'document metadata DB update failed'):
                                     print(f"[Lazy-Scanner] {file_fmt.upper()} 내장 메타데이터 DB 반영 완료: {filename}")
                             except LibraryNotWritable:

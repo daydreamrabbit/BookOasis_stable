@@ -398,6 +398,9 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
                 f"매칭 {int(details.get('matched') or 0)}개 · "
                 f"적용 {int(details.get('updated') or 0)}개"
             )
+            scheduled = int(details.get('scheduled_retries') or 0)
+            if scheduled:
+                message += f' · 예약 재확인 {scheduled}개'
         elif event == 'retry_pending':
             status = 'retry_pending'
             message = '자동 메타데이터 재시도 대기'
@@ -1013,7 +1016,7 @@ def _scan_library_internal(
                 new_ids = [path_to_id[path] for path in (canonical_path(d['full_path']) for d in ins_list)
                            if path in path_to_id and path not in existing_targets]
                 run.add(cur, library_id, new_ids, new=True)
-                if path_scope:
+                if path_scope or not force:
                     run.add(cur, library_id, set(path_to_id.values()).difference(new_ids))
             db_books.update(path_to_id)
             # Bulk metadata writers restore is_deleted but do not clear the
@@ -1654,9 +1657,9 @@ def _scan_library_internal(
                 run.finish(cursor, cancelled=not stop_requested)
             return False
         if run is not None:
-            if not path_scope and not detected_new_books:
+            if force and not path_scope and not detected_new_books:
                 run.completed_library(cursor, library_id)
-            elif path_scope and not detected_new_books:
+            elif force and path_scope and not detected_new_books:
                 run.add(cursor, library_id, (db_books[path] for path in found_file_paths if path in db_books))
             run.finish(cursor)
         return True

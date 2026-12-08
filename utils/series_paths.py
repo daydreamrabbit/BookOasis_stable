@@ -10,8 +10,18 @@ _FORMAT_FOLDER_MARKERS = {
 
 
 def is_book_format_folder(name, file_format):
-    marker = _FORMAT_FOLDER_MARKERS.get(str(file_format or '').casefold())
-    return bool(marker and str(name or '').strip() == marker)
+    kind = str(file_format or '').casefold()
+    marker = 'pdf' if kind == 'pdf' else _FORMAT_FOLDER_MARKERS.get(kind)
+    return bool(marker and str(name or '').strip().casefold() == marker)
+
+
+def title_for_format_folder(name, file_format, metadata, *, document_title=''):
+    """Use a real series title only where the folder name is a format label."""
+    if not is_book_format_folder(name, file_format):
+        return ''
+    return next((str(value).strip() for value in (
+        metadata.get('document_series_name'), metadata.get('title'), document_title,
+    ) if value and str(value).strip()), '')
 
 
 def comparison_dir_for_book(file_path, file_format):

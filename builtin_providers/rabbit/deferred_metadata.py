@@ -134,7 +134,9 @@ def tick(provider, db_type, flock):
         except (TypeError, ValueError, AttributeError):
             continue
     for row, state in sorted(due, key=lambda pair: float(pair[1].get('checked_at') or 0)):
-        target = gateway.fetch_one('SELECT id FROM books WHERE id = ? AND library_id = ? AND series_name = ? AND COALESCE(is_deleted, 0) = 0 AND COALESCE(metadata_locked, 0) = 0',
+        target = gateway.fetch_one('SELECT id FROM books WHERE id = ? AND library_id = ? '
+                                   "AND COALESCE(NULLIF(TRIM(series_name), ''), TRIM(title)) = ? "
+                                   'AND COALESCE(is_deleted, 0) = 0 AND COALESCE(metadata_locked, 0) = 0',
                                    (state['book_id'], state['library_id'], state['series_name']))
         if not target:
             state['status'] = 'cancelled'
@@ -142,10 +144,16 @@ def tick(provider, db_type, flock):
             continue
         # Mark scheduler pacing separately; collection history still owns its
         # normal retry gate and is updated by the actual collection attempt.
-        provider._queue_auto_collect(db_type, {'book_ids': [state['book_id']], 'library_id': state['library_id']})
+        result = provider._queue_auto_collect(
+            db_type, {'book_ids': [state['book_id']], 'library_id': state['library_id']})
         latest = gateway.get_setting(row['key']) or {}
         if latest.get('value') == row.get('value'):
-            state['retry_at'] = now + delay
+            if (result.get('success') is True and not result.get('skipped')
+                    and (result.get('stats') or {}).get('processed') == 0):
+                # The book still exists but no longer needs automatic collection.
+                state['status'] = 'cancelled'
+            else:
+                state['retry_at'] = now + delay
             gateway.set_setting(row['key'], json.dumps(state))
         return
 

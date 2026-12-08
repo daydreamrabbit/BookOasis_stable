@@ -1,12 +1,15 @@
 """Committed media IDs awaiting the bundled scan listener, local to each media DB."""
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from functools import wraps
 import hashlib
 import json
 import os
 import logging
+import math
 import threading
+import time
 import uuid
 
 import database
@@ -20,6 +23,11 @@ IDLE_WAIT = 3
 SHUTDOWN_WAIT = 0.5
 _current = ContextVar('kiwiki_scan_delivery', default=None)
 _source = ContextVar('kiwiki_scan_origin', default=None)
+
+
+@dataclass(frozen=True)
+class RetryAt:
+    timestamp: float
 
 
 def source(task_id, task_key, generation):
@@ -368,9 +376,11 @@ def drain_once(db_type, deliver=None, *, worker=None):
         try:
             if deliver is None:
                 from services.rabbit_scan_delivery import deliver
-            ok = deliver(db_type, payload) is True
+            result = deliver(db_type, payload)
+            ok = result is True
         except Exception:
             LOG.warning('Scan delivery failed; retaining its pending IDs', exc_info=True)
+            result = None
             ok = False
         if worker and worker.stopped.is_set():
             # A slow callback outlived its scanner. Let a new owner decide
@@ -379,6 +389,8 @@ def drain_once(db_type, deliver=None, *, worker=None):
         with _write(db_type) as cur:
             # The conditional UPDATE fences acknowledgement from an old owner.
             delay = 0 if ok else min(300, 5 * 2 ** min(6, payload['scan_delivery_attempt'] - 1))
+            if isinstance(result, RetryAt) and math.isfinite(result.timestamp):
+                delay = max(delay, math.ceil(result.timestamp - time.time()))
             cur.execute(f"UPDATE scan_delivery_runs SET state='ready',token='',wake_at={_clock()}+?,attempt=? "
                         "WHERE run_id=? AND state='sending' AND token=?",
                         (delay, 0 if ok else payload['scan_delivery_attempt'], key, token))
@@ -428,7 +440,6 @@ class _Dispatcher:
         self.renewing = None
 
     def run(self):
-        import time
         next_cleanup = 0
         while not self.stopped.is_set():
             processed = False

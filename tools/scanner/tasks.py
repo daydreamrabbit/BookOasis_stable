@@ -17,7 +17,7 @@ from tools.scanner.folder_image import COMMON_BANNER_NAMES, find_common_banner
 from utils.folder_sidecar import page_image_files
 from tools.scanner.offset import collect_zip_offsets_data
 from tools.scanner.path_utils import canonical_path, join_canonical
-from utils.series_paths import is_book_format_folder
+from utils.series_paths import title_for_format_folder
 from embedded_metadata_version import EMBEDDED_METADATA_FORMATS, needs_comicinfo_rating_refresh
 
 SUPPORTED_FORMATS = ('.zip', '.cbz', '.epub', '.pdf', '.txt')
@@ -534,10 +534,9 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
         file_format = ext.replace('.', '').lower()
         # A format folder is a storage label. The parsed sidecar title is
         # already used as metadata_title; use it for this series key too.
-        item_series_name = (
-            sidecar_title if sidecar_title and is_book_format_folder(folder_name, file_format)
-            else series_name
-        )
+        item_series_name = title_for_format_folder(
+            folder_name, file_format, {'title': sidecar_title},
+        ) or series_name
 
         skip = False
         if (
@@ -706,6 +705,11 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
                     if epub_embedded_meta:
                         merge_embedded_metadata(book_meta, epub_embedded_meta)
                         print(f"[Scanner-DEBUG-Task]     - EPUB embedded metadata loaded: {', '.join(sorted(epub_embedded_meta))}")
+
+                if file_format in ('epub', 'pdf') and embedded_metadata_checked:
+                    item_series_name = title_for_format_folder(
+                        folder_name, file_format, book_meta,
+                    ) or item_series_name
 
                 if (file_format in EMBEDDED_METADATA_FORMATS and not embedded_metadata_checked
                         and not root.startswith(('gdrive:', 'gdrive://'))):

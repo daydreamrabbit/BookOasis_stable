@@ -12,6 +12,7 @@ TARGET_FILENAME = 'info.yaml'
 _STATUS_VALUES = {
     'ongoing': '0',
     'serializing': '0',
+    'serial': '0',
     'serialized': '0',
     'publishing': '0',
     'in_progress': '0',

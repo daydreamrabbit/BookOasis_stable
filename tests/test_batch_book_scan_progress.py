@@ -57,7 +57,11 @@ class BatchBookScanProgressTests(unittest.TestCase):
             },
         }
         lookup = Mock(side_effect=lambda _db_type, book_id: books[book_id])
-        scan_single = Mock(return_value=(True, '완료', None))
+        def scan_unchanged(_kind, _book_id, *, outcome):
+            outcome['unchanged'] = True
+            return True, '변경 없음', None
+
+        scan_single = Mock(side_effect=scan_unchanged)
         scan_documents = Mock(return_value=(True, '완료', {101: '1/a.webp', 202: '1/b.webp'}))
         update_stage = Mock()
         book_repository_module = types.ModuleType('repositories.book_scan_repository')
@@ -87,8 +91,8 @@ class BatchBookScanProgressTests(unittest.TestCase):
             )
 
         scan_documents.assert_called_once_with('general', [101, 202], task_id=14)
-        scan_single.assert_called_once_with('general', 303)
-        self.assertIn('성공 3/3, 실패 0', update_stage.call_args_list[-1].args[1])
+        scan_single.assert_called_once_with('general', 303, outcome={'unchanged': True})
+        self.assertIn('성공 3/3, 실패 0, 변경 없음 1', update_stage.call_args_list[-1].args[1])
 
     def test_worker_reports_current_book_and_completion_count(self):
         queue = Mock()

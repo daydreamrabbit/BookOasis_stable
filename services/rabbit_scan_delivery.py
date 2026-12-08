@@ -25,6 +25,7 @@ def deliver(db_type, payload):
                 db_type, {**payload, '_rabbit_progress_callback': report_item})
         acknowledged = result.get('success') is True and not attempt.retry_needed
         stats = dict(result.get('stats') or {})
+        stats['scheduled_retries'] = attempt.scheduled_retries
         if acknowledged and payload.get('scan_delivery_attempt', 1) > 1:
             # The previous process could have committed metadata immediately
             # before publishing its cache revision.
@@ -46,4 +47,7 @@ def deliver(db_type, payload):
             # Only the plugin's error text; its message is a generic Korean
             # sentence. The engine redacts this before Scan Activity shows it.
             report('failed', **{**stats, 'reason': str(result.get('error') or '')})
+    if result.get('success') is True and attempt.retry_at:
+        from services.scan_delivery import RetryAt
+        return RetryAt(attempt.retry_at)
     return acknowledged

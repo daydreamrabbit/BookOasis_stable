@@ -1100,7 +1100,7 @@ def _process_batch_book_scan(
     selected_keys = {str(book_id) for book_id in ids}
     results = {
         key: failure for key, failure in recorded.items()
-        if key in selected_keys and (failure is None or isinstance(failure, str))
+        if key in selected_keys and (failure is None or failure is False or isinstance(failure, str))
     }
     shown_failures = sum(bool(failure) for failure in results.values())
 
@@ -1195,9 +1195,10 @@ def _process_batch_book_scan(
             f'선택 도서 스캔 {index}/{total} · {title} (완료 {len(results)}/{total})',
         )
         try:
-            success, message, _cover_image = BookScanService.scan_single_book(db_type, book_id)
+            outcome = {}
+            success, message, _cover_image = BookScanService.scan_single_book(db_type, book_id, outcome=outcome)
             if success:
-                results[result_key] = None
+                results[result_key] = False if outcome.get('unchanged') else None
             else:
                 record_failure(book_id, f'{title}: {message or "스캔 실패"}')
         except LibraryNotWritable:
@@ -1207,10 +1208,13 @@ def _process_batch_book_scan(
 
     require_active_selection()
     succeeded_book_ids = [int(key) for key, failure in results.items() if failure is None]
-    succeeded = len(succeeded_book_ids)
+    unchanged = sum(value is False for value in results.values())
+    succeeded = len(succeeded_book_ids) + unchanged
     failed = len(results) - succeeded
     single_title = f' · {get_title(ids[0])}' if total == 1 else ''
     summary = f'선택 도서 스캔 완료{single_title} · 성공 {succeeded}/{total}, 실패 {failed}'
+    if unchanged:
+        summary += f', 변경 없음 {unchanged}'
     _update_batch_book_scan_stage(sq, task_id, summary)
     sq.log(summary)
     if succeeded_book_ids:

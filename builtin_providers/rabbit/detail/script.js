@@ -4640,7 +4640,9 @@
   function renderHeader() {
     renderLibraryPath();
     const displayTitle = detailTitle();
-    $('[data-title]').textContent = displayTitle;
+    const titleButton = $('[data-title]');
+    titleButton.textContent = displayTitle;
+    titleButton.title = tr('detail.copy_series_title', '시리즈명 복사');
     renderMetadataHold();
     const originalTitle = detailOriginalTitle();
     const originalTitleNode = $('[data-original-title]');
@@ -4934,22 +4936,16 @@
     root.style.setProperty('--ds-mobile-cover-height', `${fitted}px`);
   }
 
-  // 카드를 눌러 상세를 열면 누른 카드가 가려져 키보드 초점이 BODY로 떨어지고, 다음 Tab은 페이지 맨
-  // 처음부터 시작했다. 상세가 보이면 작품 제목(h1, tabindex="-1")으로 옮긴다. 화면 낭독기는 연 작품의 이름을
-  // 읽고, 다음 Tab은 도서 메뉴·읽기 단추다(좁은 화면은 '정보' 다음). 제목은 Tab 순서에 들지 않는다.
-  // 사용자가 그사이 다른 곳(검색창 등)에 초점을 두었으면 건드리지 않는다.
-  function focusTitleWhenLost(attempt = 0) {
-    const title = $('[data-title]');
-    if (!root.isConnected || !title) return;
-    if (!title.getClientRects().length) {
-      // 코어가 상세 화면을 아직 보이지 않았다. 다음 그리기 때 다시 본다.
-      if (attempt < 20) requestAnimationFrame(() => focusTitleWhenLost(attempt + 1));
-      return;
+  $('[data-title]').addEventListener('click', async event => {
+    const title = event.currentTarget.textContent.trim();
+    if (!title) return;
+    try {
+      await navigator.clipboard.writeText(title);
+      notify(tr('detail.series_title_copied', '시리즈명을 복사했습니다.'));
+    } catch (_) {
+      notify(tr('detail.series_title_copy_failed', '시리즈명을 복사하지 못했습니다.'), true);
     }
-    const active = document.activeElement;
-    if (active && active !== document.body && active !== document.documentElement && active.getClientRects().length) return;
-    title.focus({ preventScroll: true });
-  }
+  });
 
   async function save(event) {
     event.preventDefault();
@@ -5652,12 +5648,10 @@
     if (!root.isConnected) return;
     if (root.dataset.ready !== 'true') renderHeader();
     root.dataset.ready = 'true';
-    focusTitleWhenLost();
     if (detailLoaded) loadDiscovery();
     startMetadataRefresh();
   } catch (error) {
     root.dataset.ready = 'true';
-    focusTitleWhenLost();
     notify(tr('detail.detail_load_failed', '상세 화면을 불러오지 못했습니다. {error}', { error: error.message }), true, error.reference);
   }
 })();

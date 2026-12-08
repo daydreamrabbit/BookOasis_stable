@@ -452,6 +452,7 @@
 .ds-library-link { min-width: 24px; min-height: 24px; padding: 0; border: 0; background: none; color: inherit; font: inherit; }
 .ds-library-link:hover { color: var(--ds-accent-text); text-decoration: underline; }
 .ds-heading h1 { max-width: 100%; font-size: clamp(25px, 3vw, 36px); font-weight: 750; line-height: 1.2; letter-spacing: -.035em; overflow-wrap: anywhere; }
+.ds-copy-title { max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-align: inherit; overflow-wrap: anywhere; cursor: pointer; }
 .ds-original-title { margin-top: 4px; color: var(--app-text-secondary, var(--ds-muted)); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
 .ds-metadata-hold { margin: 0 0 16px; padding: 14px 16px; border: 1px solid color-mix(in srgb, #e5aa54 45%, var(--ds-border)); border-radius: 8px; background: color-mix(in srgb, #e5aa54 8%, var(--ds-panel)); }
 .ds-metadata-hold-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

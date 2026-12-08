@@ -50,6 +50,15 @@
    the sidebar is the touch drawer. The inline gap comes from category/index.js. */
 #category-home > div {
     gap: 0 !important;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
+    max-width: 100%;
+}
+
+#category-home {
+    flex-wrap: wrap;
+    row-gap: 2px;
 }
 
 #category-home > div > button {
