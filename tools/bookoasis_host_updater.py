@@ -633,14 +633,16 @@ print(json.dumps({'files':result,'unsafe':unsafe}))
                                     'mode': (target_file.stat().st_mode & 0o777)
                                     if target_file.is_file() else 0o644}
                     continue
-                if (
-                    path == 'tools/bookoasis_host_updater.py'
-                    and current is None
-                    and target_bytes is not None
+                if current is None and target_bytes is not None and (
+                    path in {
+                        'tools/bookoasis_host_updater.py',
+                        'tools/install_bookoasis_host_updater.sh',
+                    }
+                    or (base_bytes is not None and path.startswith('plugin_data_relay/'))
                 ):
-                    # The host worker runs outside the app image. Keep a server-side
-                    # deletion of its in-image source while still refreshing the worker
-                    # directly from the downloaded GitHub archive after validation.
+                    # Host tooling and the separately deployed relay may be absent
+                    # from the app image. The host worker still refreshes itself
+                    # from the downloaded release after validating the app image.
                     merged[path] = {'preserve_deletion': True}
                     continue
                 conflicts.append(path)

@@ -770,7 +770,7 @@ Example response:
 - It only returns whether the queried `plugin_id` matches the fixed value — it never exposes the server's configured `ADD_PLUGIN` value itself.
 - This gate is independent of the existing `PLUGIN_ENABLED_{id}` DB toggle (the admin UI's on/off switch). `ADD_PLUGIN` decides whether a plugin's existence is exposed at all, while `PLUGIN_ENABLED_{id}` handles the routine on/off state of a plugin that's already allowed to be exposed.
 
-**Sample code**: start by copying [plugins/metadata/__template_add_plugin_gate.py](../plugins/metadata/__template_add_plugin_gate.py) as-is. Its filename starts with `__`, so it's excluded from plugin auto-discovery (same convention as the other template, `__template_dashboard_plugin.py`) and will never load as a real plugin while left in place. It shows `_is_add_plugin_enabled()` calling the API above, caching the result for 60 seconds, and always failing closed (treating errors/timeouts as disabled) — and demonstrates applying the same pattern to `search`/`apply` as well as hooks like `on_scan_new_books_detected`.
+**Sample code**: start by copying the [private plugin example](examples/__template_add_plugin_gate.py). The example lives in the documentation directory, outside plugin auto-discovery. It shows `_is_add_plugin_enabled()` calling the API above, caching the result for 60 seconds, and treating errors or timeouts as disabled. The same pattern applies to `search`, `apply`, and hooks such as `on_scan_new_books_detected`.
 
 ### New Books Webhook Notification Example Plugin
 

@@ -910,7 +910,7 @@ GET /api/media/plugins/add-plugin-check?plugin_id=123412341234123412341234
 - 조회한 `plugin_id`가 고정값과 일치하는지 여부만 반환하며, 서버에 설정된 `ADD_PLUGIN` 값 자체는 절대 노출하지 않습니다.
 - 이 게이트는 기존 `PLUGIN_ENABLED_{id}` DB 토글(관리자 UI에서 켜고 끄는 값)과는 별개입니다. `ADD_PLUGIN`은 "존재 자체를 드러낼지"를 결정하고, `PLUGIN_ENABLED_{id}`는 이미 노출이 허용된 플러그인의 통상적인 on/off를 담당합니다.
 
-**샘플 코드**: [plugins/metadata/__template_add_plugin_gate.py](../plugins/metadata/__template_add_plugin_gate.py)를 그대로 복사해 시작하세요. 파일명이 `__`로 시작하므로 플러그인 자동 탐색 대상에서 제외되어(다른 템플릿인 `__template_dashboard_plugin.py`와 동일한 관례) 그대로 두어도 실제 플러그인으로 로드되지 않습니다. `_is_add_plugin_enabled()`가 위 API를 호출해 결과를 60초간 캐시하고, 네트워크 오류 시에도 항상 "비활성화"로 안전하게 처리(fail-closed)하는 예시이며, `search`/`apply`뿐 아니라 `on_scan_new_books_detected` 같은 훅에도 동일한 패턴을 적용하는 법을 보여줍니다.
+**샘플 코드**: [비공개 플러그인 예제](examples/__template_add_plugin_gate.py)를 복사해 시작하세요. 이 예제는 문서 폴더에 두므로 서버 플러그인 자동 탐색 대상에서 제외됩니다. `_is_add_plugin_enabled()`가 위 API를 호출해 결과를 60초간 캐시하고, 네트워크 오류 시에도 항상 "비활성화"로 처리합니다. `search`와 `apply`, `on_scan_new_books_detected` 같은 훅에 같은 패턴을 적용하는 방법을 보여줍니다.
 
 ### 신규도서 웹훅 알림 예제 플러그인
 

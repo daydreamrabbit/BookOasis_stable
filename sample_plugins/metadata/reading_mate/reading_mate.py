@@ -85,7 +85,7 @@ class ReadingMateMetadataProvider(BaseMetadataProvider):
     update_manifest = {
         "enabled": True,
         "provider": "bookoasis-release",
-        "files": ["reading_mate.py", "__init__.py", "index.html", "style.css", "script.js", "VERSION"],
+        "files": ["reading_mate.py", "__init__.py", "VERSION"],
         "version_file": "VERSION",
         "version_key": "plugin version",
         "show_sample_update_button": True,
