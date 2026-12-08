@@ -74,8 +74,12 @@ def get_media_libraries():
             else:
                 print(f"[Libraries] 카테고리 속성 목록 조회 실패: {type(error).__name__}")
             kinds = []
+        # counts=0: the sidebar's first paint and the advanced search panel need names only. The per-library
+        # series/book counts aggregate every visible book, so those callers ask for them separately.
+        include_counts = request.args.get('counts', '1') not in ('0', 'false', 'no')
         libraries = CategoryService.get_libraries(db_type, user_id=user_id, role=role, kinds=kinds,
-                                                 content_rating_max=session.get('content_rating_max', 18))
+                                                 content_rating_max=session.get('content_rating_max', 18),
+                                                 include_counts=include_counts)
         if role != 'admin':
             libraries = [{key: value for key, value in library.items() if key in _READER_LIBRARY_FIELDS}
                          for library in libraries]
@@ -122,7 +126,8 @@ def get_media_list():
         page, limit = 1, 30
 
     try:
-        series_list, has_more = SeriesService.get_books_list(
+        # snapshot: the token of this list's first page keeps later pages in the same order.
+        series_list, has_more, snapshot = SeriesService.get_books_page(
             db_type,
             library_id,
             page,
@@ -137,8 +142,8 @@ def get_media_list():
             author_key=author_key,
             include_has_metadata=include_has_metadata,
             content_rating_max=content_rating_max,
-            return_has_more=True,
-            read_filter=request.args.get('read_filter', '')
+            read_filter=request.args.get('read_filter', ''),
+            snapshot=request.args.get('snapshot', '').strip() or None,
         )
         if has_more:
             series_list = series_list[:limit]
@@ -147,7 +152,10 @@ def get_media_list():
         series_list = SeriesService.annotate_recent_additions(db_type, series_list)
         t_end = time.perf_counter()
         print(f"[API-PROFILE] GET /api/media/list (type={db_type}, lib={library_id}, page={page}) -> TOTAL HTTP RESPONSE: {(t_end - t_start)*1000:.1f}ms")
-        return jsonify({'success': True, 'series': series_list, 'has_more': has_more})
+        payload = {'success': True, 'series': series_list, 'has_more': has_more}
+        if snapshot:
+            payload['snapshot'] = snapshot
+        return jsonify(payload)
     except Exception as e:
         return query_failure(e)
 

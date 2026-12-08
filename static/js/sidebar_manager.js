@@ -45,7 +45,7 @@ function syncMobileMenuLabels(isOpen) {
 // 열면 닫기 버튼으로 포커스가 가고, Escape로 닫히며, 닫히면 메뉴 버튼으로 돌아간다.
 // 이 모듈은 테스트에서 단독으로 로드되므로 정적 import 대신 window 전역을 쓴다.
 function syncDrawerFocusTrap(isOpen, initialFocus = null) {
-  const focusManager = window.bookOasisFocus;
+  const focusManager = window.kiwikiFocus;
   if (!focusManager) return;
   const { content, mobileHeaderBtn, mobileBackdrop } = getSidebarElements();
   if (!content) return;
@@ -82,10 +82,10 @@ function describeDrawerControl(el) {
   return marks.length ? el.localName + marks.join('') : null;
 }
 
-// 모바일 머리글의 BookOasis 제목은 홈으로 가는 버튼 역할을 한다. 이름은 화면 언어를 따른다.
+// 모바일 머리글의 Kiwiki 제목은 홈으로 가는 버튼 역할을 한다. 이름은 화면 언어를 따른다.
 function syncBrandHomeLabel() {
   const { brandHome } = getSidebarElements();
-  if (brandHome) brandHome.setAttribute('aria-label', translateSidebarLabel('sidebar.brand_home', 'BookOasis 홈으로 이동'));
+  if (brandHome) brandHome.setAttribute('aria-label', translateSidebarLabel('sidebar.brand_home', 'Kiwiki 홈으로 이동'));
 }
 
 export function syncSidebarResponsiveControls() {
@@ -318,7 +318,7 @@ function initSidebarItemKeyboardAccess() {
   }
   // 캡처 단계에서 받는다: 모바일 서랍이 열려 있을 때 서랍 밖으로는 keydown이 올라가지 않는다.
   document.addEventListener('keydown', handleSidebarItemKeydown, true);
-  window.addEventListener('bookoasis_language_changed', () => {
+  window.addEventListener('kiwiki_language_changed', () => {
     syncSidebarItemSemantics(list);
     syncSidebarMenuState();
     syncBrandHomeLabel();
@@ -413,7 +413,7 @@ function initSidebarCategorySync() {
 
 // 예전엔 모바일 햄버거 버튼이 CSS position:fixed로 화면에 고정돼 있었고, 핀치줌 시
 // visualViewport를 추적해 위치를 맞추는 JS가 있었다. 그 방식이 오히려 흔들림/사라짐
-// 등 새 버그를 반복 유발해(2026-08-17) BookOasis 로고 옆 일반 문서 흐름으로 되돌렸다
+// 등 새 버그를 반복 유발해(2026-08-17) Kiwiki 로고 옆 일반 문서 흐름으로 되돌렸다
 // (static/css/mobile.css의 .btn-sidebar-toggle 주석 참고). 더 이상 JS로 위치를 추적할
 // 필요가 없어져 관련 코드(syncMobileToggleViewportPosition 등)를 전부 제거했다.
 

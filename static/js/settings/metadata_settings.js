@@ -851,7 +851,7 @@ function markFieldErrors(error) {
 }
 
 function announceSaved(type, body) {
-  window.dispatchEvent(new CustomEvent('bookoasis:metadata-settings-saved', {
+  window.dispatchEvent(new CustomEvent('kiwiki:metadata-settings-saved', {
     detail: { type, runtime: 'enabled' in body || 'detail_renderers' in body },
   }));
 }
@@ -1016,14 +1016,14 @@ function bind() {
     else document.getElementById(`settings-tab-btn-${target.dataset.metaOpenTab}`)?.click();
   });
   // 보관함 종류가 바뀌면 열려 있는 탭을 새 보관함 기준으로 다시 읽는다.
-  window.addEventListener('bookoasis:session-change', event => {
+  window.addEventListener('kiwiki:session-change', event => {
     const type = safeType(event.detail?.libraryType);
     if (!isAdmin() || type === ctx.scope || !anyPanelVisible()) return;
     setMetadataOperationScope(type);
     if (panelVisible('metadata-maintenance')) openMetadataOperations();
     loadSettings(type);
   });
-  window.addEventListener('bookoasis_language_changed', retranslate);
+  window.addEventListener('kiwiki_language_changed', retranslate);
 }
 
 export function openMetadataSettings(tabId) {

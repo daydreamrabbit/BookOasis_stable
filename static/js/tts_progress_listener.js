@@ -3,7 +3,7 @@
 // 듣는 동안 10초마다 알림이 오므로, 이 탭이 가려져 있으면 모아 두었다가 돌아왔을 때 한 번만 갱신한다.
 import { state } from './state.js';
 
-const CHANNEL = 'bookoasis-tts-progress'; // static/js/tts/tts_player.js와 같아야 한다
+const CHANNEL = 'kiwiki-tts-progress'; // static/js/tts/tts_player.js와 같아야 한다
 const SETTLE_MS = 2500; // 서버가 진행도를 메모리 버퍼에서 DB로 옮기는 간격(기본 2초)을 기다린다
 
 let pending = null; // { db_type, book_ids:Set }

@@ -78,7 +78,7 @@ def rclone_listing(remote):
 
 
 def drive_listing(root):
-    # Existing BookOasis shared-folder integration uses API keys, not OAuth.
+    # Existing Kiwiki shared-folder integration uses API keys, not OAuth.
     # Do not silently fall back to incomplete HTML scraping on API failure.
     import requests
     from utils.drive_helper import extract_gdrive_folder_id

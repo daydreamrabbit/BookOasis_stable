@@ -221,7 +221,7 @@ export function initViewerSeekBar() {
     }
   };
   syncButtonLabels();
-  window.addEventListener('bookoasis_language_changed', syncButtonLabels);
+  window.addEventListener('kiwiki_language_changed', syncButtonLabels);
 
   slider.addEventListener('input', async (e) => {
     await previewSlider(e.target);

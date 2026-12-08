@@ -1,6 +1,8 @@
 import { state } from './state.js';
 import * as api from './api.js';
-import { renderHistoryGrid, renderBooksGrid, appendBooksGrid, prependBooksGrid } from './ui.js';
+import { renderHistoryGrid, renderBooksGrid, appendBooksGrid, prependBooksGrid, reconcileBooksGrid } from './ui.js';
+import { seriesItemKey, uniqueSeries } from './grid_reconcile.js';
+import { createRefreshCoalescer } from './refresh_coalescer.js';
 import { openReader } from './reader_loader.js';
 import { initInfiniteScrollObserver } from './infinite_scroll.js';
 import { stripLeadingBracketTags } from './series_display.js';
@@ -14,15 +16,24 @@ import { syncTableModeUi } from './table_view/mode.js';
 import { renderState, focusStateAction, isSessionEnded, sessionEndedState, errorReference } from './app_state.js';
 import { hasFilterConditions, listEmptyState, NO_LIBRARIES_CHANGED_EVENT, setListConditionClearer } from './list_empty_state.js';
 import { keepInHistory } from './history_completion.js';
+import { getPrunedCards } from './grid_pruning.js';
 
 const loadTableView = lazyModule(() => import('./table_view/index.js'));
 
 let filterDebounceTimer = null;
 let totalsRequestSerial = 0;
+// 전체 수 요청은 목록 요청과 따로 취소한다. 목록 요청은 다음 쪽을 이어 붙일 때마다 앞 요청을 끊는데,
+// 같은 신호를 쓰면 큰 화면에서 첫 쪽 직후 다음 쪽을 미리 부르는 순간 전체 수 요청까지 끊겨
+// 머리글의 수가 비고 '결과 수를 불러오지 못했습니다'가 떴다(백그라운드 갱신 뒤의 수도 옛 값으로 남았다).
+// 새 전체 수가 필요해질 때(totalsRequestSerial이 바뀔 때)만 끊는다.
+let totalsController = null;
 const bookListRefreshState = new BookListRefreshState();
 let refreshAfterCurrentLoad = false;
 let activeListRequest = null;
 let renderedListQueryKey = null;
+// 서버가 첫 쪽과 함께 준 목록 순서 표(snapshot)의 토큰. 다음 쪽들을 같은 순서에서 잘라 받아
+// 스캔 중에 목록이 바뀌어도 같은 시리즈가 두 번 나오거나 빠지지 않게 한다(services/series_list_snapshot.py).
+let listSnapshot = null;
 
 function currentListQueryKey() {
   return JSON.stringify([
@@ -45,12 +56,12 @@ export function hasRenderedCurrentBookList() {
   return renderedListQueryKey !== null && renderedListQueryKey === currentListQueryKey();
 }
 
-window.addEventListener('bookoasis:reading-reset', event => {
+window.addEventListener('kiwiki:reading-reset', event => {
   if (event.detail?.type && event.detail.type !== state.currentLibraryType) return;
   for (const key of bookListRefreshState.versionsByList.keys()) bookListRefreshState.invalidate(key);
   window.invalidateDashboardData?.(event.detail?.type);
 });
-window.addEventListener('bookoasis:rating-changed', event => {
+window.addEventListener('kiwiki:rating-changed', event => {
   if (event.detail?.type !== state.currentLibraryType) return;
   for (const key of bookListRefreshState.versionsByList.keys()) bookListRefreshState.invalidate(key);
   if (['rating_desc', 'rating_asc'].includes(state.currentSortDirection)) refreshBooksListIfStale();
@@ -85,10 +96,22 @@ export function cancelPendingBookListRequests() {
   activeListRequest?.controller.abort();
   activeListRequest = null;
   totalsRequestSerial++;
+  cancelTotalsRequest();
   state.isLoading = false;
   state.isLoadingPrevious = false;
   document.getElementById('infinite-scroll-spinner-top')?.classList.remove('is-loading');
   clearMoreLoadFailure();
+}
+
+function cancelTotalsRequest() {
+  totalsController?.abort();
+  totalsController = null;
+}
+
+function beginTotalsRequest() {
+  cancelTotalsRequest();
+  totalsController = new AbortController();
+  return totalsController;
 }
 
 function beginListRequest() {
@@ -108,7 +131,7 @@ function isCurrentListRequest(request) {
 function isBookListViewActive() {
   const currentId = String(state.currentLibraryId || '');
   return !(
-    ['home', 'history', 'collection', 'smart_rec', 'settings', 'plugins'].includes(currentId)
+    ['home', 'history', 'collection', 'smart_rec', 'settings', 'plugins', 'stats'].includes(currentId)
     || currentId.startsWith('plugin_')
   );
 }
@@ -178,11 +201,21 @@ async function loadBookListToPosition(type, libraryId, firstPage, lastPage, posi
   return true;
 }
 
-// 스캔 종료 시 호출한다. 이미 목록 요청이 진행 중이면 그 요청이 끝난 뒤 최신 목록으로 다시
-// 불러오도록 예약해서(버리지 않고) 스캔 완료 알림이 유실되지 않게 한다.
-export function invalidateBookListAfterScan() {
+// 스캔 완료(상태 폴링), 서버의 변경 알림, 스캔이 끝난 순간이 같은 변경을 겹쳐 알리므로
+// 한 번의 백그라운드 갱신으로 모은다. 스캔 중에는 5초에 한 번, 끝나면 한 번 더 갱신한다(refresh_coalescer.js).
+const backgroundListRefresh = createRefreshCoalescer({
+  run: () => Promise.resolve(refreshBooksListIfStale()).then(result => result === true),
+});
+
+// 스캔·변경 알림이 부른다. 목록이 바뀌었다고 표시하고 갱신을 예약한다. 이미 목록 요청이 진행 중이면
+// 그 요청이 끝난 뒤 최신 목록으로 다시 맞추므로(버리지 않고) 알림이 유실되지 않는다.
+// urgent: 사용자가 방금 한 동작(메타데이터 적용, 삭제 등)의 결과라 스캔 중 간격을 기다리지 않는다.
+// onStart: 목록을 실제로 다시 받기 시작할 때 부른다(refresh_coalescer.js).
+// 목록 화면이 아니거나 상세가 열려 있으면 false를 돌려준다(목록으로 돌아올 때 갱신한다).
+export function invalidateBookListAfterScan({ urgent = false, onStart = null } = {}) {
   bookListRefreshState.invalidate(getBookListKey());
-  return refreshBooksListIfStale();
+  if (!isBookListViewActive() || isDetailViewVisible()) return false;
+  return backgroundListRefresh.request({ urgent, onStart });
 }
 
 // 상세 화면이 열려 있는 동안에는 그 밑의 그리드가 그대로 남아 있으므로 네트워크 요청을 미루고,
@@ -202,16 +235,111 @@ export function refreshBooksListIfStale() {
     state.currentPage,
     state.hasMore,
   );
-  return loadBookListToPosition(
+  return refreshBookListInPlace(
     state.currentLibraryType,
     String(state.currentLibraryId || ''),
     firstPage,
     lastPage,
-    captureBookListScrollPosition(),
   ).then(result => result === true).catch((error) => {
     console.warn('[Book-List] 스캔 후 목록 갱신 실패:', error);
     return false;
   });
+}
+
+function currentListRequestFilters() {
+  return {
+    advanced: state.advancedSearch,
+    filterMode: state.filterMode,
+    type: state.currentLibraryType,
+    libraryId: state.currentLibraryId,
+    search: state.searchQuery || '',
+    genres: (state.filterGenres || []).map(normalizeMetadataToken).filter(Boolean),
+    tags: (state.filterTags || []).map(normalizeMetadataToken).filter(Boolean),
+  };
+}
+
+// 이미 그린 목록의 백그라운드 갱신. 보이던 쪽 범위(firstPage..lastPage)를 화면을 건드리지 않고 받은 뒤
+// 그리드를 제자리에서 맞춘다(ui.js reconcileBooksGrid): 그리드를 비우지 않고, 그대로인 카드와 표지,
+// 스크롤 위치, 키보드 초점, 선택을 유지하고, 새 시리즈는 제자리에 끼우고 없어진 시리즈는 뺀다.
+// 실패하면 지금 그리드를 그대로 두고 false를 돌려준다(목록은 바뀌었다는 표시가 남아 다음에 다시 맞춘다).
+async function refreshBookListInPlace(type, libraryId, firstPage, lastPage) {
+  const container = document.getElementById('books-list-container');
+  if (!container || syncTableModeUi() || !hasRenderedCurrentBookList()) {
+    return loadBookListToPosition(type, libraryId, firstPage, lastPage, captureBookListScrollPosition());
+  }
+  const request = beginListRequest();
+  const listKey = getBookListKey(type, libraryId);
+  const refreshVersion = bookListRefreshState.beginRequest(listKey);
+  const filters = currentListRequestFilters();
+  const limit = state.LIMIT || 60;
+  const collected = [];
+  let page = firstPage;
+  let hasMore = true;
+  let snapshot = null;
+  state.isLoading = true;
+  try {
+    while (hasMore && page <= lastPage) {
+      const data = await api.fetchBooksList({
+        ...filters,
+        page,
+        limit,
+        sort: state.currentSortDirection || 'asc',
+        groupBy: state.groupMode === 'author' ? 'author' : '',
+        authorKey: state.authorKeyFilter || '',
+        includeHasMetadata: state.showMetadataConnectionStatus === true,
+        snapshot,
+        signal: request.controller.signal,
+        redirectOnUnauthorized: false,
+      });
+      if (!isCurrentListRequest(request)) return false;
+      if (!data.success) {
+        console.warn('[Book-List] 백그라운드 갱신 실패:', data.error);
+        return false;
+      }
+      if (page === firstPage) snapshot = typeof data.snapshot === 'string' ? data.snapshot : null;
+      collected.push(...(Array.isArray(data.series) ? data.series : []));
+      hasMore = !!data.has_more;
+      page += 1;
+    }
+  } catch (error) {
+    if (error.name !== 'AbortError') console.warn('[Book-List] 백그라운드 갱신 실패:', error);
+    return false;
+  } finally {
+    if (activeListRequest === request) {
+      state.isLoading = false;
+      // 실패해서 일찍 끝나도 그사이 들어온 갱신 요청을 처리한다(성공하면 아래에서 그리드를 맞춘 뒤 실행된다).
+      if (!request.controller.signal.aborted) flushQueuedBookListRefresh();
+    }
+  }
+  if (!isCurrentListRequest(request)) return false;
+
+  const series = uniqueSeries(collected);
+  state.currentBooksData = series;
+  state.filteredBooksData = series;
+  state.hasMore = hasMore;
+  state.currentPage = hasMore ? page : page - 1;
+  listSnapshot = snapshot;
+  reconcileBooksGrid(series, { emptyState: series.length ? null : listEmptyState() });
+  if (!series.length) markListEmptyState();
+  bookListRefreshState.markLoaded(listKey, refreshVersion);
+  renderedListQueryKey = request.key;
+
+  const spinner = document.getElementById('infinite-scroll-spinner');
+  if (spinner) spinner.style.display = state.hasMore ? 'block' : 'none';
+  // 새 시리즈가 들어오면 전체 수도 바뀐다. 숫자를 비우지 않고 받은 뒤 바꾼다.
+  // 받는 사이 다음 쪽을 이어 붙여도(목록 요청) 끊기지 않는다.
+  const totalsSerial = ++totalsRequestSerial;
+  api.fetchBooksTotals({ ...filters, signal: beginTotalsRequest().signal })
+    .then((totals) => {
+      if (totals.success && totalsSerial === totalsRequestSerial && request.key === currentListQueryKey()) {
+        updateLibraryTotalCount([], totals);
+      }
+    })
+    .catch((error) => {
+      if (error?.name !== 'AbortError') console.warn('[Book-List] 전체 수량 조회 실패:', error);
+    });
+  initInfiniteScrollObserver();
+  return true;
 }
 
 export async function restoreBookListPosition(position = {}) {
@@ -324,20 +452,43 @@ function showMoreLoadFailure(edge, retry, failure = null) {
       labelKey: 'common.retry',
       icon: 'fa-rotate-right',
       primary: true,
-      onClick: () => {
+      onClick: async () => {
+        const container = document.getElementById('books-list-container');
+        // 화면 위쪽에서 떼어 둔 카드(grid_pruning.js)도 이미 있던 카드다. 기다리는 사이 위로 스크롤하면 돌아온다.
+        const shown = new Set([...getPrunedCards(), ...(container ? container.querySelectorAll('.book-card') : [])]);
+        const hadFocus = row.contains(document.activeElement);
         clearMoreLoadFailure(edge);
         spinner.style.display = 'block';
-        retry();
+        await retry();
+        if (hadFocus) focusMoreLoaded(container, shown, edge);
       },
     }],
   });
   focusStateAction(block);
 }
 
+// '다시 시도'를 누른 줄이 사라지면 초점이 문서 처음으로 간다. 새로 붙은 카드 중 이어서 볼 카드로 옮긴다.
+// 다음 쪽은 원래 있던 마지막 카드 바로 뒤, 이전 쪽은 원래 있던 첫 카드 바로 앞의 카드다. 경계로 고르므로
+// 기다리는 사이 위로 스크롤해 되돌아온 카드나 반대쪽 끝에 붙은 다른 쪽 카드를 고르지 않는다.
+// 또 실패했으면 새 '다시 시도'가 이미 초점을 받았다.
+function focusMoreLoaded(container, shown, edge) {
+  const active = document.activeElement;
+  if ((active && active !== document.body && active.isConnected) || history.state?.view === 'viewer' || !container?.isConnected) return;
+  const cards = Array.from(container.querySelectorAll('.book-card'));
+  let target;
+  if (edge === 'previous') {
+    const firstOld = cards.findIndex(card => shown.has(card));
+    target = cards[(firstOld < 0 ? cards.length : firstOld) - 1];
+  } else {
+    target = cards[cards.findLastIndex(card => shown.has(card)) + 1];
+  }
+  target?.focus({ preventScroll: true });
+}
+
 // 1. 도서 시리즈 목록 로드
 export async function loadBooksList(isAppend = false, startPage = null, options = {}) {
   const currentId = state.currentLibraryId || '';
-  if (['home', 'collection', 'settings', 'plugins'].includes(currentId) || currentId.startsWith('plugin_')) {
+  if (['home', 'collection', 'settings', 'plugins', 'stats'].includes(currentId) || currentId.startsWith('plugin_')) {
     console.warn(`[Book-List] loadBooksList skipped: currentLibraryId=${currentId} is not a book list category.`);
     return;
   }
@@ -374,6 +525,7 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
   const request = beginListRequest();
   if (isAppend) clearMoreLoadFailure('next');
   let loaded = false;
+  let orderChanged = false;
   // 요청 시점의 목록/무효화 버전을 기억해 두었다가, 응답이 오래된 것이면 최신 무효화를 지우지 않게 한다.
   const requestType = state.currentLibraryType;
   const requestLibraryId = String(state.currentLibraryId || '');
@@ -397,6 +549,7 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
       tags: (state.filterTags || []).map(normalizeMetadataToken).filter(Boolean),
     };
     const totalsSerial = isAppend ? totalsRequestSerial : ++totalsRequestSerial;
+    if (!isAppend) cancelTotalsRequest();
 
     if (!isAppend) {
       state.currentPage = targetPage;
@@ -425,6 +578,8 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
       groupBy: state.groupMode === 'author' ? 'author' : '',
       authorKey: state.authorKeyFilter || '',
       includeHasMetadata: state.showMetadataConnectionStatus === true,
+      // 다음 쪽은 첫 쪽과 같은 순서 표에서 받는다. 새로 여는 목록은 최신 순서로 시작한다.
+      snapshot: isAppend ? listSnapshot : null,
       signal: request.controller.signal,
       redirectOnUnauthorized: false,
     });
@@ -443,12 +598,20 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
       && String(state.currentLibraryId || '') === requestLibraryId;
 
     const incomingSeries = Array.isArray(data.series) ? data.series : [];
+    const responseSnapshot = typeof data.snapshot === 'string' ? data.snapshot : null;
 
     if (isAppend) {
-      state.currentBooksData = state.currentBooksData.concat(incomingSeries);
-      appendBooksGrid(incomingSeries);
+      // 목록이 바뀌는 사이 쪽 경계가 밀려 이미 그린 시리즈가 다시 오면 건너뛴다.
+      const fresh = uniqueSeries(incomingSeries, new Set(state.currentBooksData.map(seriesItemKey)));
+      state.currentBooksData = state.currentBooksData.concat(fresh);
+      appendBooksGrid(fresh);
+      // 서버가 첫 쪽의 순서 표를 더는 갖고 있지 않아 새 순서로 잘랐다면, 그사이 빠진 시리즈가 있을 수 있어
+      // 화면을 비우지 않는 백그라운드 갱신으로 다시 맞춘다.
+      if (listSnapshot && responseSnapshot && responseSnapshot !== listSnapshot) orderChanged = true;
+      if (responseSnapshot) listSnapshot = responseSnapshot;
     } else {
-      state.currentBooksData = incomingSeries;
+      state.currentBooksData = uniqueSeries(incomingSeries);
+      listSnapshot = responseSnapshot;
       renderBooksGrid(state.currentBooksData, {
         preserveSelection: options.preserveSelection,
         // 비었으면 검색·필터·즐겨찾기·빈 서재 중 어느 경우인지에 맞춰 안내한다.
@@ -465,7 +628,8 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
     renderedListQueryKey = request.key;
     loaded = true;
     if (!isAppend && !options.skipTotals) {
-      api.fetchBooksTotals({...requestFilters, signal: request.controller.signal})
+      // 다음 쪽을 이어 붙이는 목록 요청이 끊지 않도록 전체 수는 따로 취소한다(totalsController).
+      api.fetchBooksTotals({...requestFilters, signal: beginTotalsRequest().signal})
         .then((totals) => {
           const isSameList = request.key === currentListQueryKey();
           if (totalsSerial === totalsRequestSerial && isSameList) {
@@ -474,6 +638,8 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
           }
         })
         .catch((error) => {
+          // 더 새 목록이 끊은 요청은 실패가 아니다.
+          if (error?.name === 'AbortError') return;
           if (totalsSerial === totalsRequestSerial && request.key === currentListQueryKey()) setLibraryCountText('', i18n.t('book_list.result_count_failed'));
           console.warn('[Book-List] 전체 수량 조회 실패:', error);
         });
@@ -516,6 +682,7 @@ export async function loadBooksList(isAppend = false, startPage = null, options 
 
   // 렌더링 및 스피너 상태 결정 완료 후 무한 스크롤 옵저버 재바인딩
   if (isCurrentListRequest(request)) initInfiniteScrollObserver();
+  if (orderChanged && isCurrentListRequest(request)) invalidateBookListAfterScan();
   return loaded && isCurrentListRequest(request) ? request : null;
 }
 
@@ -536,6 +703,7 @@ export async function loadPreviousBooksPage() {
   const request = beginListRequest();
   clearMoreLoadFailure('previous');
   state.isLoadingPrevious = true;
+  let orderChanged = false;
   const spinnerTop = document.getElementById('infinite-scroll-spinner-top');
   if (spinnerTop) spinnerTop.classList.add('is-loading');
 
@@ -555,6 +723,7 @@ export async function loadPreviousBooksPage() {
       groupBy: state.groupMode === 'author' ? 'author' : '',
       authorKey: state.authorKeyFilter || '',
       includeHasMetadata: state.showMetadataConnectionStatus === true,
+      snapshot: listSnapshot,
       signal: request.controller.signal,
       redirectOnUnauthorized: false,
     });
@@ -566,11 +735,16 @@ export async function loadPreviousBooksPage() {
       return;
     }
 
-    const incomingSeries = Array.isArray(data.series) ? data.series : [];
-    if (incomingSeries.length === 0) {
+    // 서버가 첫 쪽의 순서 표를 더는 갖고 있지 않아 바뀐 새 순서로 잘랐다면 뒤에서 다시 맞춘다(loadBooksList와 같다).
+    const responseSnapshot = typeof data.snapshot === 'string' ? data.snapshot : null;
+    if (listSnapshot && responseSnapshot && responseSnapshot !== listSnapshot) orderChanged = true;
+    if (responseSnapshot) listSnapshot = responseSnapshot;
+    const received = Array.isArray(data.series) ? data.series : [];
+    if (received.length === 0) {
       state.hasPrevious = false;
       return;
     }
+    const incomingSeries = uniqueSeries(received, new Set(state.currentBooksData.map(seriesItemKey)));
 
     // 콘텐츠를 그리드 위쪽에 끼워넣으면 스크롤 위치가 밀려 보이므로,
     // 삽입 전후 높이 차이만큼 scrollTop을 보정해 사용자 시점을 그대로 유지한다.
@@ -597,6 +771,7 @@ export async function loadPreviousBooksPage() {
       flushQueuedBookListRefresh();
     }
   }
+  if (orderChanged && isCurrentListRequest(request)) invalidateBookListAfterScan();
 }
 
 // 최근 읽은 도서 히스토리 목록 로드
@@ -642,7 +817,7 @@ export function filterBooks() {
     state.advancedSearch = {...state.advancedSearch, series: String(document.getElementById('library-search')?.value || '').trim()};
     state.searchQuery = state.advancedSearch.series.toLowerCase();
     history.replaceState({...history.state, searchQuery:state.advancedSearch.series, advancedSearch: state.advancedSearch}, '', location.href);
-    window.dispatchEvent(new Event('bookoasis:advanced-search-changed'));
+    window.dispatchEvent(new Event('kiwiki:advanced-search-changed'));
     updateSearchActionButtonUI(state.searchQuery);
     if (filterDebounceTimer) clearTimeout(filterDebounceTimer);
     filterDebounceTimer = setTimeout(() => {
@@ -718,7 +893,7 @@ export function updateSearchActionButtonUI(query) {
 
 export function clearLibrarySearchQuery() {
   state.advancedSearch = null;
-  window.dispatchEvent(new Event('bookoasis:advanced-search-changed'));
+  window.dispatchEvent(new Event('kiwiki:advanced-search-changed'));
   if (filterDebounceTimer) {
     clearTimeout(filterDebounceTimer);
     filterDebounceTimer = null;
@@ -775,7 +950,7 @@ export function updateSortButtonUI() {
     currentLabelKey = 'book_list.sort_date_asc';
     btn.innerHTML = `<i aria-hidden="true" class="fa-solid fa-sort-numeric-up"></i> <span class="sr-only">${i18n.t('book_list.sort_date_asc')}</span>`;
   } else if (currentSort === 'rating_desc' || currentSort === 'rating_asc') {
-    const label = currentSort === 'rating_desc' ? '내 별점 높은 순' : '내 별점 낮은 순';
+    const label = i18n.t(currentSort === 'rating_desc' ? 'book_list.sort_rating_desc' : 'book_list.sort_rating_asc');
     btn.innerHTML = `<i aria-hidden="true" class="fa-solid fa-star"></i><span class="sr-only">${label}</span>`;
     btn.title = `${i18n.t('header.sort_title')}: ${label}`;
     return;

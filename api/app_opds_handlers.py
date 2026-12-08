@@ -67,14 +67,14 @@ class AppOpdsHandlers:
                 {'id': 'urn:app:adult:recently-read', 'title': '최근 읽은 도서', 'type': 'navigation', 'href': '/app-opds/adult/recently-read'},
                 {'id': 'urn:app:adult:favorite', 'title': '즐겨찾기', 'type': 'navigation', 'href': '/app-opds-adult/favorite/books'},
             ])
-            title = 'BookOasis App Adult OPDS Catalog'
+            title = 'Kiwiki App Adult OPDS Catalog'
         else:
             entries.extend([
                 {'id': 'urn:app:recently-added', 'title': '신규 추가', 'type': 'navigation', 'href': '/app-opds/recently-added'},
                 {'id': 'urn:app:recently-read', 'title': '최근 읽은 도서', 'type': 'navigation', 'href': '/app-opds/recently-read'},
                 {'id': 'urn:app:favorite', 'title': '즐겨찾기', 'type': 'navigation', 'href': '/app-opds/favorite/books'},
             ])
-            title = 'BookOasis App OPDS Catalog'
+            title = 'Kiwiki App OPDS Catalog'
 
         xml = self._opds_xml(db_type, title, entries, is_adult=is_adult)
         return self._atom_response(xml)
@@ -238,7 +238,7 @@ class AppOpdsHandlers:
     def handle_search_feed(self, is_adult: bool):
         query = request.args.get('q') or request.args.get('query') or ''
         if not query:
-            return opensearch_description(request, 'BookOasis Adult' if is_adult else 'BookOasis')
+            return opensearch_description(request, 'Kiwiki Adult' if is_adult else 'Kiwiki')
 
         # Actual search requests require authentication.
         if not self._check_auth_cached(is_adult=is_adult):

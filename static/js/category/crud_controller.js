@@ -274,7 +274,7 @@ function showLibraryFormError(form, message, { field = null, reference = '' } = 
   }
 }
 
-window.addEventListener('bookoasis_language_changed', () => {
+window.addEventListener('kiwiki_language_changed', () => {
   for (const box of libraryErrorTexts.keys()) {
     if (box.isConnected && !box.hidden) renderLibraryError(box);
   }
@@ -433,7 +433,8 @@ export async function triggerEditLibrary() {
   const moveBtn = document.getElementById('library-form-move-btn');
   const libraryType = currentTargetLibrary.libraryType || state.currentLibraryType;
   if (moveBtn) {
-    moveBtn.style.display = 'block';
+    // Only General and Adult libraries move, into each other (POST /api/media/libraries/transfer).
+    moveBtn.style.display = libraryType === 'general' || libraryType === 'adult' ? 'block' : 'none';
     const moveKey = libraryType === 'general' ? 'modal.move_to_adult' : 'modal.move_to_general';
     moveBtn.dataset.i18n = moveKey;
     moveBtn.textContent = tr(moveKey, libraryType === 'general' ? '성인 도서로 이동' : '일반 도서로 이동');
@@ -581,9 +582,8 @@ export async function triggerDeleteLibrary() {
       if (typeof window.hideGlobalLoadingSpinner === 'function') {
         window.hideGlobalLoadingSpinner();
       }
-      notify(data.queued
-        ? tr('category.delete_queued', '서재 삭제 작업을 대기열에 등록했습니다.')
-        : tr('category.delete_done', `'${libraryName}' 서재를 삭제했습니다.`, { name: libraryName }), 'success');
+      // The server hides the library at once and queues the delete; the scan queue shows its progress.
+      notify(i18n.t('category.delete_queued', { name: libraryName }), 'success');
       // Deletion is a navigation boundary, including details opened from Home
       // or search where currentLibraryId is not the deleted library's ID.
       const { goBackToList } = await import('../detail/index.js');
@@ -597,6 +597,8 @@ export async function triggerDeleteLibrary() {
       if (detailView) detailView.replaceChildren();
       await selectCategory('home');
       await reloadLibrarySidebar(focusSelector);
+      // Follow the queue so the scan activity shows the delete and the view is read again when it ends.
+      window.dispatchEvent(new CustomEvent('kiwiki:scan-queued', { detail: { type: libraryType } }));
     } else {
       if (typeof window.hideGlobalLoadingSpinner === 'function') {
         window.hideGlobalLoadingSpinner();
@@ -873,7 +875,7 @@ export async function submitLibraryForm(event) {
       } else {
         alert(result.message);
       }
-      window.dispatchEvent(new CustomEvent('bookoasis:libraries-changed', { detail: { type: libraryType } }));
+      window.dispatchEvent(new CustomEvent('kiwiki:libraries-changed', { detail: { type: libraryType } }));
       if (state.currentLibraryType !== libraryType) return;
       await reloadLibrarySidebar();
       if (isEdit && state.currentLibraryType === libraryType && String(state.currentLibraryId) === String(id)) {
@@ -916,38 +918,39 @@ export async function triggerMoveLibrary() {
   const libraryId = form?.elements.namedItem('id')?.value;
   if (!libraryId) return;
   const fromType = form.dataset.libraryType || state.currentLibraryType;
-  if (!['general', 'adult'].includes(fromType)) return;
+  // Only General and Adult libraries move, into each other; the server refuses any other pair too.
+  if (fromType !== 'general' && fromType !== 'adult') return;
   const toType = (fromType === 'general') ? 'adult' : 'general';
   
   const targetLabel = (toType === 'general')
     ? tr('header.general_books', '일반 도서')
     : tr('header.adult_books', '성인 도서');
-  const confirmMsg = tr('category.move_confirm',
-    `이 서재를 [${targetLabel}] 보관함으로 옮길까요?\n작업은 대기열에 등록되며 완료 후 대상 보관함에 표시됩니다.`,
-    { target: targetLabel });
-  if (!confirm(confirmMsg)) return;
+  if (!confirm(i18n.t('category.move_confirm', { target: targetLabel }))) return;
   
   closeLibraryModal();
+
   const formData = new FormData();
   formData.append('id', libraryId);
   formData.append('from_type', fromType);
   formData.append('to_type', toType);
   
+  // The scan queue moves the library; this request only queues the move, so the page stays usable.
   try {
-    const response = await fetch('/api/media/libraries/transfer', {
-      method: 'POST',
-      body: formData
-    });
-    let data;
-    try { data = await response.json(); }
-    catch { data = { success: false, error: `HTTP ${response.status} ${response.statusText}` }; }
+    const data = await api.transferLibrary(formData);
     
-    if (response.ok && data.success) {
-      notify(tr('category.move_queued', '서재 이동 작업을 대기열에 등록했습니다.'), 'success');
-      if (String(state.currentLibraryId) === String(libraryId) && state.currentLibraryType === fromType) {
+    if (data.success) {
+      notify(i18n.t('category.move_queued', { target: targetLabel }), 'success');
+      // Both collections hide the library until the move finishes.
+      if (state.currentLibraryType === fromType && String(state.currentLibraryId) === String(libraryId)) {
         await selectCategory('home');
       }
-      await reloadLibrarySidebar();
+      if (state.currentLibraryType === fromType) {
+        window.dispatchEvent(new CustomEvent('kiwiki:libraries-changed', { detail: { type: fromType } }));
+        await reloadLibrarySidebar();
+      }
+      // Follow the queue (scan_activity_status.js). When it is idle, the collection on screen checks its library list:
+      // the library shows up where it went, or back in the source if the move was put back.
+      window.dispatchEvent(new CustomEvent('kiwiki:scan-queued', { detail: { type: fromType, libraryLists: [fromType, toType] } }));
     } else if (data.error) {
       const failure = failureParts(data, 'category.request_failed', '요청을 처리하지 못했습니다.');
       alert(withReference(tr('category.move_failed', `서재를 옮기지 못했습니다: ${failure.message}`, { error: failure.message }), failure.reference));
@@ -1070,7 +1073,7 @@ export function selectColorOption(element) {
   updateAppearancePreview(document.getElementById('library-form-icon')?.value || 'fa-book', element.dataset.color);
 }
 
-window.addEventListener('bookoasis_language_changed', () => {
+window.addEventListener('kiwiki_language_changed', () => {
   const title = document.getElementById('library-modal-title');
   const id = title?.dataset.editId;
   if (id) title.textContent = tr('category.edit_title', `서재 편집 (ID: ${id})`, { id });

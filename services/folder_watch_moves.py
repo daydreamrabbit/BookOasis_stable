@@ -178,6 +178,10 @@ def reconcile_moves(destination_key, root, config, files, recover_duplicates=Fal
             cursor.execute(f'UPDATE books SET library_id={ph}, file_path={ph}, is_deleted=0, deleted_at=NULL WHERE id={ph}',
                            (int(destination_id), new_path, book_id))
             cursor.execute(f'UPDATE gdrive_book_copies SET library_id={ph} WHERE book_id={ph}', (int(destination_id), book_id))
+            # Neither side may be a library that a category delete or move owns.
+            from repositories.category_lifecycle import require_library_writable
+            for library_id in sorted({source_id, int(destination_id)}):
+                require_library_writable(cursor, library_id)
             conn.commit()
         moved += 1
         print(f'[FolderWatch-Move] book_id={book_id} library={source_id}->{destination_id}: {old_path} -> {new_path}')

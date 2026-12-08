@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from utils.cover_helper import get_cover_image_with_t, resolve_series_cover
 from repositories.series_repository import SeriesRepository
 from repositories import rated_series_page
+from services import series_list_snapshot
 from services import series_read_filter
 from services.series_coverage import has_numbered_parts
 from utils.bounded_cache import BoundedCache
@@ -652,12 +653,14 @@ def normalize_title_sort(sort):
     return {'title_asc': 'asc', 'title_desc': 'desc'}.get(sort, sort)
 
 
-def _sort_entries(entries, sort='asc', db_type=None):
+def _sort_entries(entries, sort='asc', db_type=None, user_id=None):
     sort_key = (sort or 'asc').lower()
     if sort_key in ('rating_desc', 'rating_asc'):
-        from services.plugin_rating_sort import sort_entries
-        sort_entries(entries, sort_key, db_type)
-        return
+        from services.plugin_rating_sort import effective_sort, sort_entries
+        sort_key = effective_sort(db_type, sort_key)
+        if sort_key in ('rating_desc', 'rating_asc'):
+            sort_entries(entries, sort_key, db_type, user_id)
+            return
     if sort_key == 'score_desc':
         # Legacy text/author search returns a lightweight metadata projection.
         # Fetch only scores for its representatives, never reopen media files.
@@ -804,6 +807,63 @@ def _sync_local_books_cache_with_shared_epoch(db_type):
     _local_epoch_seen[db_type] = current_epoch
 
 
+def books_cache_generation(db_type):
+    """The list-cache generation after taking in other processes' invalidations.
+
+    Caches derived from the book lists (for example the statistics view) key on it so a
+    scan, deletion or metadata change anywhere drops them together with the list caches.
+    """
+    _sync_local_books_cache_with_shared_epoch(db_type)
+    return _INDEX_GENERATION
+
+
+def _rated_snapshot_membership(db_type, library_id, user_id, content_rating_max):
+    """Snapshot family (account + scope) and membership key (+ durable epoch, generation)."""
+    family = series_list_snapshot.family_key(db_type, library_id, user_id, content_rating_max,
+                                             _list_security_scope(db_type, user_id))
+    try:
+        epoch = read_durable_books_cache_epoch(db_type)
+    except Exception:
+        # Without a readable epoch nothing may be reused.
+        epoch = f'unreadable:{time.time_ns()}'
+    return family, series_list_snapshot.membership_key(family, epoch, _INDEX_GENERATION)
+
+
+def _rated_snapshot_page(db_type, library_id, user_id, content_rating_max, sort, page, offset, limit, token):
+    """Rows of one rated list page sliced from an ordered snapshot.
+
+    A first page without a token always reads a fresh order, so opening or refreshing a list
+    never shows an older state than before this cache existed. Later pages reuse the order
+    of their first page (token), or the newest order of the current epoch. A new order has a
+    new token (series_list_snapshot._token), which tells the client to refresh what it shows."""
+    family, membership = _rated_snapshot_membership(db_type, library_id, user_id, content_rating_max)
+    found = series_list_snapshot.by_token(token, family, sort) if token else None
+    if found is None and page > 1:
+        found = series_list_snapshot.latest(membership, sort)
+    if found is not None:
+        token, snapshot = found
+        try:
+            rows = rated_series_page.fetch(db_type, library_id, user_id, content_rating_max, sort=sort,
+                                           anchor_ids=list(snapshot[2][offset:offset + limit]), anchors_must_exist=True)
+            return token, rows, offset + limit < len(snapshot[2])
+        except rated_series_page.AnchorsGone:
+            # A book the order points at was purged (trash emptied), so the order can no longer
+            # name its series: read a fresh order below instead of leaving that series out.
+            pass
+    order = rated_series_page.fetch(db_type, library_id, user_id, content_rating_max, sort=sort, order_only=True)
+    token = _store_rated_snapshot(membership, family, sort, order)
+    # Without a token (too large for the cache budget) the page still comes from the order just read.
+    rows = rated_series_page.fetch(db_type, library_id, user_id, content_rating_max, sort=sort,
+                                   anchor_ids=[item[0] for item in order[offset:offset + limit]])
+    return token, rows, offset + limit < len(order)
+
+
+def _store_rated_snapshot(membership, family, sort, order):
+    """Keep an order and return its token, or None when the cache could not keep it."""
+    token = series_list_snapshot.store(membership, family, sort, order)
+    return token if series_list_snapshot.by_token(token, family, sort) is not None else None
+
+
 class SeriesService:
     @staticmethod
     def annotate_epub_counts(db_type, entries, account):
@@ -886,8 +946,16 @@ class SeriesService:
             _bump_shared_books_cache_epoch(db_type)
 
     @staticmethod
+    def get_books_page(*args, snapshot=None, **kwargs):
+        """One list page as (series, has_more, snapshot_token). The token is None when the
+        list is not served from an ordered snapshot (see services/series_list_snapshot.py)."""
+        result = SeriesService.get_books_list(*args, return_has_more=True, snapshot=snapshot,
+                                              return_snapshot=True, **kwargs)
+        return result if len(result) == 3 else (result[0], result[1], None)
+
+    @staticmethod
     @_single_list_build
-    def get_books_list(db_type, library_id, page, limit, search_query, sort='asc', genre_filters=None, tag_filters=None, user_id=None, role=None, group_by=None, author_key=None, include_has_metadata=False, return_has_more=False, content_rating_max=None, _refresh_index=False, _totals_only=False, read_filter=''):
+    def get_books_list(db_type, library_id, page, limit, search_query, sort='asc', genre_filters=None, tag_filters=None, user_id=None, role=None, group_by=None, author_key=None, include_has_metadata=False, return_has_more=False, content_rating_max=None, _refresh_index=False, _totals_only=False, read_filter='', snapshot=None, return_snapshot=False):
         import time
         t0 = time.perf_counter()
         sort = normalize_title_sort(sort)
@@ -912,8 +980,14 @@ class SeriesService:
                                       normalized_genres, normalized_tags, group_by, author_key) and not include_has_metadata and sort in ('asc', 'desc', 'date_asc', 'date_desc', 'score_desc', 'rating_desc', 'rating_asc'):
             if _totals_only:
                 return rated_series_page.fetch(db_type, library_id, user_id, content_rating_max, totals=True, read_filter=read_filter)
-            rows = rated_series_page.fetch(db_type, library_id, user_id, content_rating_max,
-                                          limit=limit + 1 if limit > 0 else 0, offset=offset, sort=sort, read_filter=read_filter)
+            token = None
+            if series_list_snapshot.cacheable(library_id, sort, read_filter, limit):
+                token, rows, has_more = _rated_snapshot_page(db_type, library_id, user_id, content_rating_max,
+                                                             sort, page, offset, limit, snapshot)
+            else:
+                rows = rated_series_page.fetch(db_type, library_id, user_id, content_rating_max,
+                                              limit=limit + 1 if limit > 0 else 0, offset=offset, sort=sort, read_filter=read_filter)
+                has_more = len(rows) > limit
             entries = _build_series_entries(db_type, rows)
             progress_by_id = {r['id']: r for r in rows}
             for entry in entries:
@@ -922,7 +996,9 @@ class SeriesService:
                 entry['has_progress'] = int(progress['has_progress'] or 0)
                 entry['has_unfinished_siblings'] = int(not entry['is_completed'])
             _strip_series_entry_internal_fields(entries)
-            return (entries, len(rows) > limit) if return_has_more else entries
+            if return_snapshot:
+                return entries, has_more, token
+            return (entries, has_more) if return_has_more else entries
         # 작가별 그룹핑/작가 드릴다운은 인덱스 없는 파이썬 그룹핑이라 항상 전체스캔 경로를 탄다.
         # date_asc/date_desc(최신/과거 추가순)는 SQL의 series_latest_added(MAX(created_at))
         # 집계로 ORDER BY + LIMIT/OFFSET을 걸 수 있으므로 asc/desc와 동일하게 SQL 페이지네이션
@@ -1040,7 +1116,7 @@ class SeriesService:
                 entries = _build_series_entries(db_type, rows)
             t3 = time.perf_counter()
 
-            _sort_entries(entries, sort=sort, db_type=db_type)
+            _sort_entries(entries, sort=sort, db_type=db_type, user_id=user_id)
             t4 = time.perf_counter()
 
             if not read_filter:
@@ -1076,7 +1152,7 @@ class SeriesService:
         _strip_series_entry_internal_fields(entries)
         t3 = time.perf_counter()
 
-        _sort_entries(entries, sort=sort, db_type=db_type)
+        _sort_entries(entries, sort=sort, db_type=db_type, user_id=user_id)
         t4 = time.perf_counter()
 
         paged = entries if sql_limit is not None else entries[offset:offset + limit + 1]
@@ -1111,6 +1187,13 @@ class SeriesService:
         read_filter = series_read_filter.normalize(read_filter) if db_type != 'video' else ''
 
         if rated_series_page.supported(db_type, content_rating_max, search_query, normalized_genres, normalized_tags):
+            # The jump page is cut from the very order the position was found in (kept as a list
+            # snapshot), so the target card is where offset_in_page says even while a scan changes
+            # the library, and the list keeps paging through that order with its token.
+            keep_order = selection_anchors is None and series_list_snapshot.cacheable(library_id, sort_key, read_filter, limit)
+            if keep_order:
+                # Read the epoch before the order, so an order is never kept under a newer epoch.
+                family, membership = _rated_snapshot_membership(db_type, library_id, user_id, content_rating_max)
             rows = rated_series_page.fetch(db_type, library_id, user_id, content_rating_max, sort=sort_key, index=True, read_filter=read_filter)
             if selection_anchors is not None:
                 positions = []
@@ -1130,11 +1213,19 @@ class SeriesService:
                 return {'found': False, 'total': total}
             safe_limit = max(1, int(limit or 1))
             page = found // safe_limit + 1
+            token = None
+            if keep_order:
+                token = _store_rated_snapshot(membership, family, sort_key,
+                                              [(row['id'], row['series_book_count']) for row in rows])
             del rows
-            entries = SeriesService.get_books_list(db_type, library_id, page, safe_limit, '', sort_key,
-                                                   user_id=user_id, role=role, content_rating_max=content_rating_max, read_filter=read_filter)
-            return {'found': True, 'index': found, 'page': page, 'offset_in_page': found % safe_limit,
-                    'total': total, 'series': entries[:safe_limit], 'has_more': page * safe_limit < total}
+            entries, _, token = SeriesService.get_books_page(db_type, library_id, page, safe_limit, '', sort_key,
+                                                             user_id=user_id, role=role, content_rating_max=content_rating_max,
+                                                             read_filter=read_filter, snapshot=token)
+            result = {'found': True, 'index': found, 'page': page, 'offset_in_page': found % safe_limit,
+                      'total': total, 'series': entries[:safe_limit], 'has_more': page * safe_limit < total}
+            if token:
+                result['snapshot'] = token
+            return result
 
         now = time.time()
         cache_key = (
@@ -1174,7 +1265,7 @@ class SeriesService:
             rows = _filter_rows_by_content_rating(db_type, rows, content_rating_max)
             rows = series_read_filter.filter_rows(db_type, rows, library_id, user_id, content_rating_max, read_filter)
             entries = _build_series_entries(db_type, rows)
-            _sort_entries(entries, sort=sort_key, db_type=db_type)
+            _sort_entries(entries, sort=sort_key, db_type=db_type, user_id=user_id)
             if not read_filter:
                 _store_list_index(cache_key, entries)
             lightweight = False
@@ -1298,6 +1389,12 @@ class SeriesService:
         content_rating_max = _normalize_content_rating_max(content_rating_max)
         rating_filter_active = _content_rating_filter_active(db_type, content_rating_max)
         if rated_series_page.supported(db_type, content_rating_max, search_query, normalized_genres, normalized_tags):
+            if series_list_snapshot.cacheable(library_id, 'asc'):
+                # The list page just read the same membership; count it instead of aggregating again.
+                _, membership = _rated_snapshot_membership(db_type, library_id, user_id, content_rating_max)
+                found = series_list_snapshot.latest(membership)
+                if found is not None:
+                    return series_list_snapshot.totals(found[1])
             totals = rated_series_page.fetch(db_type, library_id, user_id, content_rating_max, totals=True)
             return {key: int(value or 0) for key, value in totals.items()}
         scope = _list_security_scope(db_type, user_id)

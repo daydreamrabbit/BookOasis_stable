@@ -127,7 +127,7 @@ function chartDonut(title,rows){
 }
 
 function renderLibraryStatistics(data){
-  window.dispatchEvent(new Event('bookoasis:profile-rendering'));
+  window.dispatchEvent(new Event('kiwiki:profile-rendering'));
   const c=data.charts;
   const readingSeconds=Number(c.duration_seconds||0);
   const readingTime=readingSeconds>=3600?countText.hours(Math.round(readingSeconds/360)/10):countText.minutes(Math.round(readingSeconds/60));
@@ -143,8 +143,19 @@ function renderLibraryStatistics(data){
     ${profileYearChart('release',pt('profile.chart_release_years','출간 연도'),c.release_year_metrics,c.release_years)}${profileYearChart('reading',pt('profile.chart_reading_years','독서 연도'),c.reading_year_metrics,c.read_years)}`;
 }
 
+// 관리자가 별점 기능을 끄면(state.ratingsEnabled) '별점 높은 순'을 감추고, 고른 상태였다면 제목순으로 되돌린다.
+function syncProfileRatingSort(){
+  const select=document.getElementById('profile-list-sort');
+  const option=select?.querySelector('option[value="rating"]');if(!option)return;
+  const off=state.ratingsEnabled===false;
+  option.hidden=off;option.disabled=off;
+  if(off&&librarySort==='rating')librarySort='title';
+  if(select.value!==librarySort)select.value=librarySort;
+}
+
 export async function showProfileLibraryTab(tab,force=false,background=false){
   if(!background)currentLibraryTab=tab;
+  if(tab==='reading')syncProfileRatingSort();
   if(tab==='overview'){showProfileLibraryTab('statistics',false,true);return;}
   if(!libraryViews[tab])return;
   if(!force&&libraryResults.has(tab))return;
@@ -170,7 +181,7 @@ export async function showProfileLibraryTab(tab,force=false,background=false){
     }
     if(generation!==libraryGeneration||controller.signal.aborted)return;
     libraryResults.set(tab,data);
-    if(tab==='statistics')window.dispatchEvent(new CustomEvent('bookoasis:profile-charts-loaded',{detail:data.charts}));
+    if(tab==='statistics')window.dispatchEvent(new CustomEvent('kiwiki:profile-charts-loaded',{detail:data.charts}));
     // Render with the originating tab, even if another tab became active meanwhile.
     const activeTab=currentLibraryTab;currentLibraryTab=tab;
     try{({reading:renderReadingLibrary,favorites:renderLibraryFavorites,statistics:renderLibraryStatistics})[tab](data);libraryPagination(tab,data);}

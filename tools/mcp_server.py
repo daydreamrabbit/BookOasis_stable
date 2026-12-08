@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-mcp_server.py – BookOasis 서재 데이터를 Claude Code/Desktop 등 MCP 클라이언트에
+mcp_server.py – Kiwiki 서재 데이터를 Claude Code/Desktop 등 MCP 클라이언트에
 읽기 전용 진단 툴로 노출하는 로컬 stdio MCP 서버.
 
 tools/scanner_worker.py와 동일하게 Flask 앱과 분리된 별도 OS 프로세스로 실행되며,
@@ -32,7 +32,7 @@ except Exception as env_err:
 
 from mcp.server.mcpserver import MCPServer
 
-mcp = MCPServer("bookoasis")
+mcp = MCPServer("kiwiki")
 
 
 def _quiet(fn, *args, **kwargs):
@@ -206,7 +206,7 @@ def diagnose_book(db_type: str = "general", book_id: int = 0) -> dict:
 
 @mcp.tool()
 def get_version() -> dict:
-    """실행 중인 BookOasis의 버전을 반환합니다 (VERSION 파일 기준: dashboard 본체 버전,
+    """실행 중인 Kiwiki의 버전을 반환합니다 (VERSION 파일 기준: dashboard 본체 버전,
     state, 그리고 migrator/extensions/API/DBMS 등 컴포넌트별 버전)."""
     def _run():
         from services.mcp_admin_tools_service import McpAdminToolsService
@@ -243,7 +243,7 @@ def read_logs(log_name: str = "media_server.log", lines: int = 200, search: str 
 
 @mcp.tool()
 def call_api(path: str, query_params: dict = None, max_response_chars: int = 20000) -> dict:
-    """BookOasis의 기존 GET REST API를 그대로 호출합니다 (사용 가능한 경로 목록은
+    """Kiwiki의 기존 GET REST API를 그대로 호출합니다 (사용 가능한 경로 목록은
     docs/api_endpoints.md 참고). 예: path="/api/media/list", query_params={"type": "general",
     "library_id": "all", "limit": 5} (type을 꼭 넣을 것 - 생략하면 video 등 다른 타입이 섞여
     나올 수 있음. 도서 목록/최근 추가순은 가능하면 search_books를 쓰세요). 진단 툴이 커버하지 못하는 기존 기능(상세정보, 장르/태그

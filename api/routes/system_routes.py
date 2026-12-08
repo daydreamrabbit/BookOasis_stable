@@ -2,6 +2,9 @@
 """
 system_routes.py – 시스템 상태, 큐, 정보 조회 라우터
 """
+import copy
+import hashlib
+import hmac
 import os
 import re
 import json
@@ -13,15 +16,17 @@ import time
 import uuid
 import datetime
 from flask import Blueprint, after_this_request, request, jsonify, session
-from api.auth import _refresh_content_rating_session, admin_required, login_required, verify_webhook_token, webhook_token_required
+from api.auth import _refresh_content_rating_session, admin_required, check_adult_permission, login_required, verify_webhook_token, webhook_token_required
 from flask import render_template, current_app, send_from_directory
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from services.settings_service import DEFAULT_DASHBOARD_THEME, SettingsService
+from services.content_rating_service import LEVEL_PORN
 from api.helpers.validation import parse_media_id
 from utils.http_errors import failure_response, request_rejection
 from utils.media_types import MEDIA_DB_TYPES
 from utils.time_helper import queue_scan_time_iso
+from utils.env_compat import env
 import database
 
 system_bp = Blueprint('system', __name__)
@@ -149,14 +154,14 @@ def get_library_name(db_type, lib_id):
 def health():
     return jsonify({
         'status': 'healthy',
-        'service': 'BookOasis'
+        'service': 'Kiwiki'
     })
 
 
 @system_bp.route('/favicon.ico', methods=['GET'])
 def favicon():
     return send_from_directory(os.path.join(current_app.static_folder, 'images'),
-                               'icon-192.png', mimetype='image/png', max_age=86400)
+                               'favicon.ico', mimetype='image/vnd.microsoft.icon', max_age=86400)
 
 @system_bp.route('/', methods=['GET'])
 @system_bp.route('/media-library', methods=['GET'])
@@ -189,11 +194,18 @@ def index():
     # navigation controls or the core recent/history requests.
     home_widget_initial_data = {}
 
+    # The first sidebar paint shows 'Statistics' only when the admin switch and the account's
+    # sidebar choice both allow it (static/js/category/index.js redraws with the same rule).
+    from services.stats_service import stats_enabled
+    stats_menu_visible = stats_enabled() and str(
+        SettingsService.get_effective('SHOW_SIDEBAR_STATS', session['user_id'], '1')).strip() != '0'
+
     return render_template(
         'index.html', active_page='media_library', settings=settings,
         view_log_enabled=view_log_enabled, develop_mode=develop_mode, home_layout=home_layout,
         home_widget_initial_data=home_widget_initial_data,
         menu_has_categories=_menu_has_categories(),
+        stats_menu_visible=stats_menu_visible,
     )
 
 
@@ -212,6 +224,197 @@ def _menu_has_categories():
             print(f"[Index] Failed to count {db_type} categories for user {user_id}; keeping the tab visible: {error}")
     return result
 
+# Scan Activity (/api/system/status) is polled by every signed-in account. Queue entries carry server
+# paths (db_path, physical_path, target_path, a Drive copy's destination, a watched folder), the
+# names of libraries an account may not open and the names of series, books, folders and files above
+# its content rating, so non-admins get a copy without them. They keep what the page needs to tell
+# which list is being scanned (type, db_type, library_id, book_ids, times).
+_READER_TASK_FIELDS = frozenset({'id', 'type', 'key', 'kwargs', 'enqueued_at', 'started_at', 'finished_at',
+                                 'stage', 'status', 'elapsed_seconds', 'library_name'})
+_READER_TASK_KWARGS = frozenset({'db_type', 'library_id', 'book_ids', 'scope', 'scan_mode', 'force'})
+_PATH_TASK_TYPES = frozenset({'folder_watch', 'gdrive_copy'})  # their key and stage name a server folder
+_RATED_DB_TYPES = frozenset({'general', 'adult'})  # the stores whose lists apply content ratings
+_READER_NAME_LOOKUPS = 20  # series and book checks per reply; names past them are left out
+# Queue keys hash their target (scanner_queue._get_task_key), which a guessed series name or folder
+# reproduces. Non-admins get a keyed hash of the key, with its scope kept for the page.
+_READER_KEY_SCOPES = ('lazy_scan_series', 'lazy_scan_library', 'lazy_scan_books')
+_READER_KEY_FALLBACK_SECRET = os.urandom(32)  # only when the app has no secret key
+_STAGE_COUNT = r'(\d[\d,]*)'
+_STAGE_STORE = r'\[(general|adult|audiobook|video)\]'
+# Progress lines the queue writes (utils/library_scan_progress.py, tools/lazy_scanner.py,
+# services/scanner_queue.py) name the current folder, file or book. A non-admin gets a line only when
+# it matches one here, rebuilt from its fixed words and numbers; any other line is not sent.
+_READER_FIXED_STAGES = frozenset({
+    'book_scan', 'vfs_refresh', '처리 대상 도서 파일 없음 · 마무리 중', '자동 메타데이터 수집 중',
+    '워커 재기동 후 자동 이어서 수행', 'Worker restarted (Auto-Resumed)',
+    '서버 종료 · 선택 도서 스캔 재개 대기', '우선순위 작업 양보 · 자동 이어서 처리 대기',
+})
+_READER_STAGES = tuple((re.compile(pattern), template) for pattern, template in (
+    (rf'폴더 탐색 중 · {_STAGE_COUNT}개 방문', r'폴더 탐색 중 · \1개 방문'),
+    (rf'도서 파일 {_STAGE_COUNT}/{_STAGE_COUNT} \((\d+)%\) · 남음 0권 · DB 반영 중',
+     r'도서 파일 \1/\2 (\3%) · 남음 0권 · DB 반영 중'),
+    (rf'도서 파일 {_STAGE_COUNT}/{_STAGE_COUNT} \((\d+)%\) · 남음 {_STAGE_COUNT}권(?: · .*)?',
+     r'도서 파일 \1/\2 (\3%) · 남음 \4권'),
+    (rf'{_STAGE_STORE} 스캔 후보를 찾는 중', r'[\1] 스캔 후보를 찾는 중'),
+    (rf'{_STAGE_STORE} 이번 회차 대상 {_STAGE_COUNT}권 확인', r'[\1] 이번 회차 대상 \2권 확인'),
+    (rf'{_STAGE_STORE} 이번 회차 {_STAGE_COUNT}/{_STAGE_COUNT}권 처리 중(?: · .*)?', r'[\1] 이번 회차 \2/\3권 처리 중'),
+    (rf'선택 도서 스캔 {_STAGE_COUNT}/{_STAGE_COUNT} · .* \(완료 {_STAGE_COUNT}/{_STAGE_COUNT}\)',
+     r'선택 도서 스캔 \1/\2 (완료 \3/\4)'),
+    (rf'선택 도서 스캔 완료(?: · .*)? · 성공 {_STAGE_COUNT}/{_STAGE_COUNT}, 실패 {_STAGE_COUNT}',
+     r'선택 도서 스캔 완료 · 성공 \1/\2, 실패 \3'),
+    (rf'EPUB/PDF 표지 일괄 추출 시작 · {_STAGE_COUNT}/{_STAGE_COUNT}권', r'EPUB/PDF 표지 일괄 추출 시작 · \1/\2권'),
+    (r'시리즈 폴더 강제 스캔 중 · .* · 신규 권/메타데이터 탐색', '시리즈 폴더 강제 스캔 중 · 신규 권/메타데이터 탐색'),
+    (r'시리즈 폴더 강제 스캔 완료 · .* · 신규 권 검색 및 기존 권 갱신 완료',
+     '시리즈 폴더 강제 스캔 완료 · 신규 권 검색 및 기존 권 갱신 완료'),
+    (rf'(시간 한도|RAM 환수) 재기동 \(배치 #{_STAGE_COUNT}\)', r'\1 재기동 (배치 #\2)'),
+))
+
+
+def _reader_stage(stage):
+    """The progress line without names, or None when it is not a known line."""
+    text = str(stage or '').strip()
+    if text in _READER_FIXED_STAGES:
+        return text
+    for pattern, template in _READER_STAGES:
+        match = pattern.fullmatch(text)
+        if match:
+            return match.expand(template)
+    return None
+
+
+def _reader_task_key(task):
+    """Stable and distinct per task across polls, but not checkable against a guessed target."""
+    key = str(task.get('key') or '')
+    scope = next((scope for scope in _READER_KEY_SCOPES if key.startswith(scope + '_')), str(task.get('type') or 'task'))
+    secret = current_app.secret_key or _READER_KEY_FALLBACK_SECRET
+    if isinstance(secret, str):
+        secret = secret.encode('utf-8')
+    digest = hmac.new(secret, b'scan-activity-key\0' + key.encode('utf-8'), hashlib.sha256).hexdigest()[:16]
+    return f'{scope}_{digest}'
+
+
+class _ReaderView:
+    """What one non-admin account may see, looked up once per type, series and book for one status reply."""
+
+    def __init__(self, user_id, rating):
+        self.user_id = user_id
+        self.rating = rating
+        self._ids = {}
+        self._names = {}
+        self._keywords = None
+
+    def _adult_keywords(self):
+        # One settings read per reply for all its series and book checks.
+        if self._keywords is None:
+            from services.content_rating_service import ContentRatingService
+            self._keywords = ContentRatingService.get_adult_keywords()
+        return self._keywords
+
+    def can_open(self, db_type, library_id):
+        if library_id is None:
+            return False
+        db_type = str(db_type or 'general')
+        if db_type not in self._ids:
+            ids = frozenset()
+            try:
+                if db_type == 'general' or check_adult_permission(db_type):
+                    from repositories.category_repository import CategoryRepository
+                    ids = frozenset(str(library.get('id'))
+                                    for library in CategoryRepository.get_libraries_by_user_permissions(db_type, self.user_id))
+            except Exception as error:
+                # Unknown means hidden: the reply shows no name rather than a wrong one.
+                print(f"[Status] Library permissions for {db_type} unavailable: {type(error).__name__}")
+            self._ids[db_type] = ids
+        return str(library_id) in self._ids[db_type]
+
+    def _within_rating(self, key, lookup):
+        if key not in self._names:
+            if len(self._names) >= _READER_NAME_LOOKUPS:
+                return False
+            try:
+                self._names[key] = bool(lookup())
+            except Exception as error:
+                # Unknown means hidden, as for library permissions.
+                print(f"[Status] Content rating lookup unavailable: {type(error).__name__}")
+                self._names[key] = False
+        return self._names[key]
+
+    def series_visible(self, db_type, library_id, series_name):
+        """The rule of the series list and detail: an open library, and a folder group within the rating."""
+        db_type = str(db_type or 'general')
+        name = str(series_name or '')
+        if not name.strip() or not self.can_open(db_type, library_id):
+            return False
+        if db_type not in _RATED_DB_TYPES or self.rating >= LEVEL_PORN:
+            return True
+        from repositories.rated_series_page import series_name_within_rating
+        return self._within_rating(('series', db_type, str(library_id), name),
+                                   lambda: series_name_within_rating(db_type, int(library_id), name, self.rating,
+                                                                     self._adult_keywords()))
+
+    def book_visible(self, db_type, library_id, book_id):
+        db_type = str(db_type or 'general')
+        if not self.can_open(db_type, library_id):
+            return False
+        if db_type not in _RATED_DB_TYPES or self.rating >= LEVEL_PORN:
+            return True
+        from repositories.rated_series_page import book_within_rating
+        return self._within_rating(('book', db_type, str(library_id), str(book_id)),
+                                   lambda: book_within_rating(db_type, int(library_id), int(book_id),
+                                                              self.user_id, self.rating, self._adult_keywords()))
+
+
+def _task_for_reader(task, default_db_type, readable, recent=False):
+    if not isinstance(task, dict):
+        return task
+    kwargs = task.get('kwargs') if isinstance(task.get('kwargs'), dict) else {}
+    db_type = kwargs.get('db_type') or default_db_type
+    library_id = kwargs.get('library_id')
+    can_open = readable.can_open(db_type, library_id)
+    shown = {key: value for key, value in task.items() if key in _READER_TASK_FIELDS}
+    shown['kwargs'] = {key: value for key, value in kwargs.items() if key in _READER_TASK_KWARGS}
+    series_name = kwargs.get('series_name')
+    if series_name is not None and readable.series_visible(db_type, library_id, series_name):
+        shown['kwargs']['series_name'] = series_name
+    book_title = kwargs.get('book_title')
+    # The page shows a title only on a finished single-book scan (scan_activity_status.js
+    # getScanActivityTaskInfo), so running and queued tasks leave it out without a lookup.
+    if book_title is not None and recent:
+        book_ids = kwargs.get('book_ids')
+        if kwargs.get('scan_mode') == 'force_series_path':
+            # A series folder scan carries the series name as its title.
+            title_visible = 'series_name' in shown['kwargs'] and str(book_title).strip() == str(series_name).strip()
+        else:
+            title_visible = (isinstance(book_ids, list) and len(book_ids) == 1
+                             and readable.book_visible(db_type, library_id, book_ids[0]))
+        if title_visible:
+            shown['kwargs']['book_title'] = book_title
+    if task.get('type') in _PATH_TASK_TYPES:
+        shown['key'] = task.get('type')
+    elif shown.get('key'):
+        shown['key'] = _reader_task_key(task)
+    # Progress lines name folders, files and books, also of tasks without one library (a whole-system
+    # lazy scan, a batch across libraries): only libraries the account can open get one, without names.
+    stage = _reader_stage(shown.get('stage')) if can_open and task.get('type') not in _PATH_TASK_TYPES else None
+    if stage:
+        shown['stage'] = stage
+    else:
+        shown.pop('stage', None)
+    if library_id is not None and not can_open:
+        shown.pop('library_name', None)
+    return shown
+
+
+def _activity_for_reader(activity, readable):
+    if not isinstance(activity, dict):
+        return activity
+    shown = {key: value for key, value in activity.items() if key != 'failure_reason'}
+    if not readable.can_open(activity.get('db_type'), activity.get('library_id')):
+        shown.pop('library_name', None)
+        shown.pop('stage', None)
+    return shown
+
+
 @system_bp.route('/api/system/status', methods=['GET'])
 @login_required
 def get_system_status():
@@ -221,18 +424,44 @@ def get_system_status():
         # 1. DB 튜닝 중 여부 (메모리 플래그)
         tuning_active = database.is_db_tuning(db_type)
         from services.scanner_queue import scanner_queue
-        status = scanner_queue.get_queue_status()
+        # The queue keeps this dict for 0.5 s and hands the same object to every caller: work on a copy,
+        # so names added below and the non-admin copy never reach another account's reply.
+        status = copy.deepcopy(scanner_queue.get_queue_status())
+        readable = None
+        if session.get('role') != 'admin':
+            # The rating the series list and detail apply to this account (series_service).
+            try:
+                rating = max(0, min(LEVEL_PORN, int(session.get('content_rating_max', 18))))
+            except (TypeError, ValueError):
+                rating = 18
+            readable = _ReaderView(session.get('user_id'), rating)
+
+        def shown_library_name(task_db_type, library_id):
+            if readable is not None and not readable.can_open(task_db_type, library_id):
+                return None
+            return get_library_name(task_db_type, library_id)
+
         try:
             from services.metadata_scan_activity import list_metadata_scan_activities
             metadata_activities = list_metadata_scan_activities()
         except Exception:
             metadata_activities = []
+        if readable is not None:
+            # Failure causes are admin-only, like scan history and Scan Activity details.
+            metadata_activities = [_activity_for_reader(activity, readable) for activity in metadata_activities]
         status['metadata_activities'] = metadata_activities
         if status.get('running'):
             running = status['running']
             running['elapsed_seconds'] = _elapsed_seconds_from_server_timestamp(
                 running.get('started_at') or running.get('enqueued_at')
             )
+        if readable is not None:
+            # The task lines below are written from this copy, so they name only what it keeps.
+            if status.get('running'):
+                status['running'] = _task_for_reader(status['running'], db_type, readable)
+            status['pending'] = [_task_for_reader(task, db_type, readable) for task in status.get('pending') or []]
+            for name in ('recent_book_scans', 'recent_library_scans'):
+                status[name] = [_task_for_reader(task, db_type, readable, recent=True) for task in status.get(name) or []]
 
         running_tasks = []
         has_running = False
@@ -248,8 +477,8 @@ def get_system_status():
             db_t = kwargs.get('db_type', db_type)
             lib_id = kwargs.get('library_id')
             
-            # 라이브러리 ID를 실제 명칭으로 치환
-            lib_name = get_library_name(db_t, lib_id)
+            # 라이브러리 ID를 실제 명칭으로 치환(관리자가 아니면 열 수 있는 서재만)
+            lib_name = shown_library_name(db_t, lib_id)
             target_disp = lib_name if lib_name else f"Library {lib_id}"
             
             if task_type == 'library_scan':
@@ -298,15 +527,21 @@ def get_system_status():
         def _add_library_name(task):
             if not task:
                 return task
+            if task.get('type') in ('library_delete', 'library_transfer'):
+                # A reader's copy has no stage left (_task_for_reader); an admin sees the progress line.
+                from services.category_service import category_stage_text
+                stage = category_stage_text(task.get('stage'))
+                if stage:
+                    task['stage'] = stage
             kwargs = task.get('kwargs', {})
             task_db_type = kwargs.get('db_type', db_type)
             library_id = kwargs.get('library_id')
+            # A task without a library gets no name here: the page titles a whole-system or book-id lazy
+            # scan in the screen language (notify.scan.whole_system, notify.scan.selected_books).
             if library_id is not None:
-                library_name = get_library_name(task_db_type, library_id)
+                library_name = shown_library_name(task_db_type, library_id)
                 if library_name:
                     task['library_name'] = library_name
-            elif task.get('type') == 'lazy_scan':
-                task['library_name'] = '전체 시스템'
             return task
 
         if status.get('running'):
@@ -371,6 +606,34 @@ def _queue_task_with_timestamps(task):
     return {**task, **timestamps}
 
 
+def _category_task_label(task):
+    """Name and stores of a category step. The name was kept at queue time: the library row goes away."""
+    kwargs = task.get('kwargs') or {}
+    db_type = kwargs.get('db_type', 'general')
+    library_id = kwargs.get('library_id')
+    name = kwargs.get('library_name') or get_library_name(db_type, library_id) or f'Library {library_id}'
+    stores = f"{db_type} → {kwargs['to_type']}" if task.get('type') == 'library_transfer' and kwargs.get('to_type') else db_type
+    return f'{name} ({stores})'
+
+
+def _failed_category_operations():
+    """Failed category steps for the admin queue page: a translated reason and a reference, no cause."""
+    from repositories.category_lifecycle import failed_operations
+    from services.category_service import category_failure_message
+    try:
+        failed = failed_operations()
+    except Exception as error:
+        current_app.logger.warning('Failed category steps unavailable (%s)', type(error).__name__)
+        return []
+    rows = []
+    for item in failed:
+        row = _queue_task_with_timestamps(item)
+        row['library_name'] = _category_task_label(row)
+        row['error'] = category_failure_message(item['error_code'])
+        rows.append(row)
+    return rows
+
+
 @system_bp.route('/api/media/system/queue', methods=['GET'])
 @admin_required
 def get_system_queue_status():
@@ -409,6 +672,12 @@ def get_system_queue_status():
                     task['library_name'] = f"{library_name} ({db_type})" if library_name else f"Library {library_id} ({db_type})"
                 else:
                     task['library_name'] = f"선택 도서 {len(kwargs.get('book_ids') or [])}권"
+            elif task['type'] in ('library_delete', 'library_transfer'):
+                from services.category_service import category_stage_text
+                task['library_name'] = _category_task_label(task)
+                stage = category_stage_text(task.get('stage'))
+                if stage:
+                    task['stage'] = stage
             return task
         
         if status['running']:
@@ -418,6 +687,7 @@ def get_system_queue_status():
         for key in ('recent_book_scans', 'recent_library_scans'):
             if key in status:
                 status[key] = [_queue_task_with_timestamps(task) for task in status[key]]
+        status['failed_category_operations'] = _failed_category_operations()
 
         response = jsonify({'success': True, 'queue': status})
         response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
@@ -446,6 +716,10 @@ def cancel_system_queue_task():
     task_id = request.args.get('task_id') or request.form.get('task_id')
     if not task_id:
         return jsonify(success=False, error='task_id가 필요합니다.', error_code='queue_task_id_required'), 400
+    from services.scanner_queue import is_category_task_key
+    if is_category_task_key(task_id):
+        # The library is already marked: only finishing the steps ends that state.
+        return request_rejection(409, 'category_operation_not_cancellable', 'api.library_operation.not_cancellable')
 
     try:
         from services.scanner_queue import scanner_queue
@@ -490,10 +764,6 @@ def _read_dashboard_versions():
     }
 
 
-def _github_updates_enabled():
-    return os.environ.get('BOOKOASIS_ENABLE_GITHUB_UPDATES', '').strip().lower() in ('1', 'true')
-
-
 def _fetch_github_update_target():
     now = time.monotonic()
     with _GITHUB_UPDATE_CACHE_LOCK:
@@ -502,29 +772,27 @@ def _fetch_github_update_target():
 
     version = commit = None
     try:
-        version_request = Request(
-            f'https://raw.githubusercontent.com/{_GITHUB_UPDATE_REPO}/main/VERSION',
-            headers={'User-Agent': 'BookOasis-Custom-Updater/1.0'}
-        )
-        with urlopen(version_request, timeout=5) as response:
-            version_text = response.read(64 * 1024).decode('utf-8-sig', errors='replace')
-        match = re.search(r'"dashboard"\s*:\s*"([^"]+)"', version_text)
-        if match:
-            version = match.group(1).strip()
-
         commit_request = Request(
-            f'https://api.github.com/repos/{_GITHUB_UPDATE_REPO}/commits/main',
+            f'https://api.github.com/repos/{_GITHUB_UPDATE_REPO}/git/ref/heads/main',
             headers={
-                'User-Agent': 'BookOasis-Custom-Updater/1.0',
+                'User-Agent': 'Kiwiki-Custom-Updater/1.0',
                 'Accept': 'application/vnd.github+json',
                 'X-GitHub-Api-Version': '2022-11-28',
             }
         )
         with urlopen(commit_request, timeout=5) as response:
-            commit_data = json.loads(response.read(64 * 1024).decode('utf-8'))
-        candidate = str(commit_data.get('sha') or '').strip().lower()
+            branch_ref = json.loads(response.read(64 * 1024).decode('utf-8'))
+        candidate = str((branch_ref.get('object') or {}).get('sha') or '').strip().lower()
         if re.fullmatch(r'[0-9a-f]{40}', candidate):
-            commit = candidate
+            version_request = Request(
+                f'https://raw.githubusercontent.com/{_GITHUB_UPDATE_REPO}/{candidate}/VERSION',
+                headers={'User-Agent': 'Kiwiki-Custom-Updater/1.0'}
+            )
+            with urlopen(version_request, timeout=5) as response:
+                version_text = response.read(64 * 1024).decode('utf-8-sig', errors='replace')
+            match = re.search(r'"dashboard"\s*:\s*"([^"]+)"', version_text)
+            if match:
+                version, commit = match.group(1).strip(), candidate
     except Exception as error:
         print(f'[Update] GitHub version check failed: {type(error).__name__}')
 
@@ -536,7 +804,7 @@ def _fetch_github_update_target():
 def _write_update_json(path, value):
     directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
-    fd, temp_path = tempfile.mkstemp(prefix='.bookoasis-update-', suffix='.tmp', dir=directory)
+    fd, temp_path = tempfile.mkstemp(prefix='.kiwiki-update-', suffix='.tmp', dir=directory)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as temp_file:
             json.dump(value, temp_file, ensure_ascii=False)
@@ -574,16 +842,13 @@ def get_about_info():
         return jsonify({'success': False, 'error': 'Login required'}), 401
 
     versions = _read_dashboard_versions()
-    runner_managed = os.environ.get('BOOKOASIS_UPDATE_MODE') == 'runner'
-    github_dashboard_ver, github_commit = None, None
+    runner_managed = env('UPDATE_MODE') == 'runner'
     if runner_managed:
-        update_reason = 'managed_by_runner'
-    elif not _github_updates_enabled():
-        update_reason = 'github_updates_disabled'
+        github_dashboard_ver, github_commit = None, None
     else:
         github_dashboard_ver, github_commit = _fetch_github_update_target()
-        update_reason = 'github_version_unavailable'
     can_update = False
+    update_reason = 'managed_by_runner' if runner_managed else 'github_version_unavailable'
     if github_dashboard_ver:
         try:
             can_update = _dashboard_version_order(versions['dashboard']) < _dashboard_version_order(github_dashboard_ver)
@@ -596,7 +861,7 @@ def get_about_info():
 
     update = {'can_update': can_update, 'reason': update_reason}
     if runner_managed:
-        revision = os.environ.get('BOOKOASIS_RELEASE_COMMIT', '')
+        revision = env('RELEASE_COMMIT', '')
         if re.fullmatch(r'[0-9a-f]{40}', revision):
             update['installed_commit'] = revision
     response = jsonify({
@@ -618,13 +883,9 @@ def request_github_update():
     if not origin_host or origin_host != request.host.lower():
         return jsonify(success=False, error='요청 출처를 확인하지 못했습니다.'), 403
 
-    if os.environ.get('BOOKOASIS_UPDATE_MODE') == 'runner':
+    if env('UPDATE_MODE') == 'runner':
         return jsonify(success=False, error_code='managed_by_runner',
                        error='이 서버의 업데이트는 배포 러너에서 관리합니다.'), 409
-    if not _github_updates_enabled():
-        from utils.i18n import _t
-        return jsonify(success=False, error_code='github_updates_disabled',
-                       error=_t('settings.update_disabled')), 409
 
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -744,25 +1005,13 @@ def client_log():
 
     if not request.is_json:
         return reply(False, 415, 'expected_json')
-    request.max_content_length = min(request.max_content_length or (32 * 1024), 32 * 1024)
+    request.max_content_length = min(request.max_content_length or 4096, 4096)
     try:
         data = request.get_json(silent=True)
     except RequestEntityTooLarge:
         return reply(False, 413, 'diagnostic_too_large')
     except RecursionError:
         return reply(False, 400, 'invalid_diagnostic')
-    if isinstance(data, dict) and isinstance(data.get('lines'), list):
-        # Preserve the server's temporary, rate-limited viewer layout diagnostics.
-        from utils import client_diag_log
-        if not client_diag_log.is_enabled():
-            return reply()
-        items = [line for line in data['lines'][:20] if isinstance(line, dict)]
-        user_id = session.get('user_id', 'unknown')
-        written = sum(
-            1 for item in items
-            if client_diag_log.write(user_id, item.get('tag', 'client'), item.get('message', ''))
-        )
-        return jsonify(success=True, written=written)
     if not isinstance(data, dict) or not isinstance(data.get('tag'), str):
         return reply(False, 400, 'invalid_diagnostic')
 
@@ -795,36 +1044,6 @@ def client_log():
         fields['action'] = values['action']
     print(f'[CLIENT-LOG:{tag}] {json.dumps(fields, sort_keys=True)}')
     return reply()
-
-
-@system_bp.route('/api/client-log/state', methods=['GET'])
-@login_required
-def client_log_state():
-    from utils import client_diag_log
-    status = client_diag_log.state()
-    response = jsonify(success=True, enabled=status['enabled'], remaining_sec=status['remaining_sec'])
-    response.headers['Cache-Control'] = 'no-store'
-    return response
-
-
-@system_bp.route('/api/admin/client-diag', methods=['GET', 'POST'])
-@admin_required
-def admin_client_diag():
-    from utils import client_diag_log
-    try:
-        if request.method == 'GET':
-            return jsonify(success=True, **client_diag_log.state(force=True))
-        data = request.get_json(silent=True) or {}
-        if data.get('off'):
-            status = client_diag_log.disable()
-        else:
-            try:
-                status = client_diag_log.enable(data.get('hours', 24))
-            except ValueError as error:
-                return jsonify(success=False, error=str(error)), 400
-        return jsonify(success=True, **status)
-    except Exception as error:
-        return failure_response(error, 500, 'client_diag_failed', 'api.err_internal')
 
 
 @system_bp.route('/api/webhook/scan', methods=['GET', 'POST'])
@@ -871,6 +1090,7 @@ def trigger_scan_via_webhook():
 
     # 2-1. path가 지정된 경우: 시리즈/폴더 단위 즉시 동기 스캔 (전체 스캔 큐를 타지 않음)
     if rel_path:
+        from repositories.category_lifecycle import LibraryNotWritable
         try:
             from api.routes.scan_routes import _resolve_library_scoped_path, get_db_path_for_scan
             target_path = _resolve_library_scoped_path(physical_path, rel_path)
@@ -889,6 +1109,8 @@ def trigger_scan_via_webhook():
             })
         except FileNotFoundError:
             return request_rejection(404, 'scan_path_not_found', 'api.scan_request.path_not_found')
+        except LibraryNotWritable as error:
+            return request_rejection(409, error.code, error.key)
         except Exception as error:
             return failure_response(error, 500, 'scan_webhook_path_failed', 'api.err_internal')
 

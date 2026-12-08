@@ -2,6 +2,8 @@
 // new Function('pluginId', 'container', ...)로 실행되므로 import 없이 window 전역 API만 사용 가능.
 
 (function () {
+  // 플러그인 폴더는 앱을 이전 버전으로 되돌려도 남는다. 이름을 바꾸기 전의 앱은 API를 옛 이름으로만 두므로 새 이름으로도 가리킨다.
+  if (!window.KiwikiPlugin && window.BookOasisPlugin) window.KiwikiPlugin = window.BookOasisPlugin; // kiwiki-rename: keep
   const openBtn = container.querySelector('#gb-open-webview-btn');
   const downloadBtn = container.querySelector('#gb-download-btn');
   const urlInput = container.querySelector('#gb-download-url');
@@ -34,10 +36,10 @@
 
   if (openBtn) {
     openBtn.addEventListener('click', () => {
-      if (window.BookOasisPlugin && typeof window.BookOasisPlugin.openWebview === 'function') {
-        window.BookOasisPlugin.openWebview('https://www.gutenberg.org/');
+      if (window.KiwikiPlugin && typeof window.KiwikiPlugin.openWebview === 'function') {
+        window.KiwikiPlugin.openWebview('https://www.gutenberg.org/');
       } else {
-        console.error('[GutenbergBrowser] window.BookOasisPlugin.openWebview API를 찾을 수 없습니다.');
+        console.error('[GutenbergBrowser] window.KiwikiPlugin.openWebview API를 찾을 수 없습니다.');
       }
     });
   }
@@ -55,7 +57,7 @@
         setStatus('대상 라이브러리를 선택해주세요.', true);
         return;
       }
-      if (!window.BookOasisPlugin || typeof window.BookOasisPlugin.downloadToLibrary !== 'function') {
+      if (!window.KiwikiPlugin || typeof window.KiwikiPlugin.downloadToLibrary !== 'function') {
         setStatus('다운로드 API를 사용할 수 없습니다.', true);
         return;
       }
@@ -63,7 +65,7 @@
       setStatus('다운로드 중...');
       downloadBtn.disabled = true;
       try {
-        const result = await window.BookOasisPlugin.downloadToLibrary(url, {
+        const result = await window.KiwikiPlugin.downloadToLibrary(url, {
           libraryId,
           dbType: 'general'
         });

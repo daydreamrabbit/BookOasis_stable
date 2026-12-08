@@ -399,6 +399,17 @@ _SCHEMA_SQL = """
         UNIQUE(audiobook_id, track_id, user_id)
     );
 
+    -- 오디오북을 들은 시간(초)을 날짜별로 모은다. 진행 저장 사이에 재생 위치가 실제로 나아간 만큼만 더한다
+    -- (services/audiobook_listening.py). 통계 화면의 '이번 주 들은 시간'이 이 표를 읽는다.
+    CREATE TABLE IF NOT EXISTS audiobook_listen_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        audiobook_id INTEGER REFERENCES audiobooks(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL,
+        listen_date DATE NOT NULL,
+        listened_seconds INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(audiobook_id, user_id, listen_date)
+    );
+
     -- 음악 카테고리 앨범의 외부 정보 조회 결과 (lookup_music_album 플러그인 폴백). 스캔이 덮어쓰지 않도록 따로 두고,
     -- 화면에는 audiobooks의 빈 칸에만 겹쳐 보여 준다. status: found | not_found | skipped
     CREATE TABLE IF NOT EXISTS audiobook_music_lookups (
@@ -415,7 +426,7 @@ _SCHEMA_SQL = """
     );
 
     -- KOReader 진행 동기화(kosync 호환 API, general DB에서만 사용). KOReader는 비밀번호의 MD5만 보내므로
-    -- BookOasis 로그인 비밀번호와 따로 '동기화 비밀번호'를 둔다(key_hash = 그 MD5의 해시).
+    -- Kiwiki 로그인 비밀번호와 따로 '동기화 비밀번호'를 둔다(key_hash = 그 MD5의 해시).
     CREATE TABLE IF NOT EXISTS kosync_credentials (
         user_id INTEGER PRIMARY KEY,
         key_hash TEXT NOT NULL,
@@ -534,6 +545,15 @@ _SCHEMA_SQL = """
         applied_token TEXT,
         payload_hash TEXT,
         PRIMARY KEY(book_id, user_id)
+    );
+
+    -- 서재 이동으로 다른 DB로 옮겨진 책: 옛 ID -> (대상 DB, 새 ID). 이동 중이나 이동 뒤에
+    -- 늦게 도착한 진도 저장이 새 책에 기록되게 한다(repositories/book_transfer_map.py).
+    CREATE TABLE IF NOT EXISTS book_transfer_map (
+        book_id INTEGER PRIMARY KEY,
+        target_db_type TEXT NOT NULL,
+        target_book_id INTEGER NOT NULL,
+        moved_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS tts_progress (
@@ -807,6 +827,7 @@ _INDEXES_SQL = """
     CREATE INDEX IF NOT EXISTS idx_mcp_pending_changes_status ON mcp_pending_changes(status);
     CREATE INDEX IF NOT EXISTS idx_audiobook_tracks_audiobook_id ON audiobook_tracks(audiobook_id);
     CREATE INDEX IF NOT EXISTS idx_audiobook_track_progress_lookup ON audiobook_track_progress(audiobook_id, user_id, track_id);
+    CREATE INDEX IF NOT EXISTS idx_audiobook_listen_log_user_date ON audiobook_listen_log(user_id, listen_date);
     CREATE INDEX IF NOT EXISTS idx_audiobooks_library_id ON audiobooks(library_id);
     CREATE INDEX IF NOT EXISTS idx_audiobooks_title ON audiobooks(title);
     CREATE INDEX IF NOT EXISTS idx_video_episodes_video_id ON video_episodes(video_id);

@@ -61,6 +61,43 @@ def book_file(kind, book_id, user_id, *, reader_info=False):
         return dict(row) if row else None
 
 
+def progress_target(kind, book_id, user_id):
+    """(database, book id) a reader's progress save writes to now, or None if it must not.
+
+    An open shelf answers like book_file. While a library is being moved (2) or receives
+    a move (3), a reader who already has one of its books open keeps saving, if the grant
+    exists. A book that a move already took to the other database is followed through
+    book_transfer_map and checked again there. A library being deleted (1) and a trashed
+    book take no saves."""
+    import database
+    from repositories.book_transfer_map import MAX_HOPS, moved_to
+    from repositories.rated_series_page import _has_pending_delete_column
+    from utils.permission_clause import build_library_permission_clause
+
+    if not user_id:
+        return None
+    book_id = int(book_id)
+    for _ in range(MAX_HOPS + 1):
+        if book_file(kind, book_id, user_id):
+            return kind, book_id
+        with database.connection(kind) as conn:
+            cursor = conn.cursor()
+            cursor.execute('SELECT library_id FROM books WHERE id=?', (book_id,))
+            if cursor.fetchone():
+                if not _has_pending_delete_column(conn, kind):
+                    return None
+                clause, params = build_library_permission_clause(user_id, alias='b')
+                cursor.execute('SELECT 1 FROM books b JOIN libraries l ON l.id=b.library_id '
+                               'WHERE b.id=? AND COALESCE(b.is_deleted,0)=0 AND l.pending_delete IN (2,3)'
+                               + clause, (book_id, *params))
+                return (kind, book_id) if cursor.fetchone() else None
+            moved = moved_to(cursor, [book_id]).get(book_id)
+        if moved is None:
+            return None
+        kind, book_id = moved
+    return None
+
+
 def book_query(conn, cursor, kind, account, keywords, *, library_id=None, series_name=None,
                series_group=None, series_pattern=None, columns='b.*'):
     from repositories.rated_series_page import _rating_expressions

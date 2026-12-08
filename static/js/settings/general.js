@@ -15,14 +15,14 @@ import { beginPersonalSave } from './my_settings_feedback.js';
 import './shortcut_recorder.js';
 import { runVaapiCheck, triggerLazyScanNow } from './system_actions.js';
 import { loadHomeDashboardLayout } from '../dashboard.js';
-import { initClientDiagDelegation, loadClientDiagState } from './client_diag_settings.js';
 
 // 메타데이터 기능 사용 여부나 상세 화면 선택이 바뀌면 화면이 쓰는 시스템 설정을 다시 읽는다.
-window.addEventListener('bookoasis:metadata-settings-saved', event => {
+window.addEventListener('kiwiki:metadata-settings-saved', event => {
   if (event.detail?.runtime) loadInitialSystemSettings();
 });
 
 function initGeneralDelegation() {
+  // 화면 테마는 고르면 미리보기만 하고, '적용'을 누르면 savePersonalTheme으로 저장한다(theme_settings.js).
   initThemePicker({ save: savePersonalTheme });
   if (window.__generalDelegationBound) return;
 
@@ -175,8 +175,26 @@ export function applySettingsToUI(settings) {
   if (settings.SMART_RECOMMEND_ENABLED !== undefined) {
     state.smartRecommendEnabled = (settings.SMART_RECOMMEND_ENABLED !== '0');
   }
+  if (settings.STATS_ENABLED !== undefined) {
+    state.statsEnabled = (settings.STATS_ENABLED !== '0');
+  }
+  if (settings.SHOW_SIDEBAR_STATS !== undefined) {
+    state.showSidebarStats = (settings.SHOW_SIDEBAR_STATS !== '0');
+  }
   if (settings.BOOK_RECOMMEND_ENABLED !== undefined) {
     state.bookRecommendEnabled = (settings.BOOK_RECOMMEND_ENABLED !== '0');
+  }
+  if (settings.RATINGS_ENABLED !== undefined) {
+    state.ratingsEnabled = (settings.RATINGS_ENABLED !== '0');
+    // 별점을 끄면 정렬 메뉴에서 '내 별점' 정렬이 빠진다. 저장해 둔 그 정렬도 가나다순으로 되돌린다.
+    if (!state.ratingsEnabled && String(state.currentSortDirection || '').startsWith('rating_')) {
+      state.currentSortDirection = 'asc';
+      try { localStorage.setItem('library_sort_direction', 'asc'); } catch (e) { /* 저장소를 쓸 수 없어도 화면 상태는 바꾼다 */ }
+      // 서재 화면이 있으면(book_list.js는 이미 불러와 있다) 정렬 버튼 이름표도 바꾼다.
+      if (typeof document !== 'undefined' && document.getElementById('btn-lib-sort')) {
+        import('../book_list.js').then(list => list.updateSortButtonUI?.()).catch(() => {});
+      }
+    }
   }
   if (settings.HOME_DASHBOARD_PLUGIN_MODE !== undefined) {
     state.homeDashboardPluginMode = (settings.HOME_DASHBOARD_PLUGIN_MODE === '1');
@@ -269,6 +287,8 @@ export async function loadInitialSystemSettings() {
     const res = await api.fetchPublicUiSettings();
     if (load !== publicLoadVersion) return;
     if (res.success && res.settings) {
+      // 별점이 꺼진 줄 아는 상세 화면은 이 시각부터 1분 동안 설정을 다시 묻지 않는다(api.refreshRatingsEnabled).
+      state.publicSettingsReadAt = Date.now();
       state.activeDetailViewProviders = res.active_detail_view_providers || {};
       if (revision === widthRevision) applyCardWidth(res.settings.BOOK_THUMBNAIL_WIDTH);
       applyEffectiveSettings({ DASHBOARD_THEME: DEFAULT_DASHBOARD_THEME, SHOW_DASHBOARD_INSIGHTS: '1', ...res.settings }, requestedAt);
@@ -336,8 +356,6 @@ let generalLoadVersion = 0;
 
 export async function loadGeneralSettings() {
   initGeneralDelegation();
-  initClientDiagDelegation();
-  loadClientDiagState();
   const panel = document.getElementById('settings-general-form');
   if (!panel || !isAdminUser()) return;
   const version = ++generalLoadVersion;
@@ -417,13 +435,27 @@ export async function submitGeneralSettings(event) {
   } else {
     status.textContent = i18n.t(saved.length ? 'settings.advanced_saved' : 'settings.advanced_no_changes');
   }
-  if (saved.some(name => ['BOOK_THUMBNAIL_WIDTH', 'PAGE_LIMIT', 'HDD_AGGRESSIVE_WARMUP', 'RECENT_BOOKS_LIMIT'].includes(name))) {
+  if (saved.some(name => ['BOOK_THUMBNAIL_WIDTH', 'PAGE_LIMIT', 'HDD_AGGRESSIVE_WARMUP', 'RECENT_BOOKS_LIMIT', 'STATS_ENABLED'].includes(name))) {
     await loadInitialSystemSettings();
     window.loadLibraries?.();
+  } else if (saved.includes('RATINGS_ENABLED')) {
+    await loadInitialSystemSettings();
   }
 }
 
 let personalLoadVersion = 0;
+
+// The viewer module adds custom fonts to this list only after a book has been opened, so Settings
+// lists them itself. (A saved font that is not listed is still shown by loadSection.)
+function addViewerFontOptions(select, customFonts) {
+  if (!select || !customFonts?.success || !Array.isArray(customFonts.fonts)) return;
+  const names = customFonts.fonts.map(font => String(font?.name || '').trim()).filter(Boolean);
+  // Same order and label (the file name) as viewer.js loadCustomFontsList.
+  names.sort((a, b) => b.localeCompare(a, undefined, { sensitivity: 'base' }));
+  names.forEach(name => {
+    if (!Array.from(select.options).some(option => option.value === name)) select.add(new Option(name, name));
+  });
+}
 
 export async function loadMySettings() {
   initGeneralDelegation();
@@ -442,25 +474,13 @@ export async function loadMySettings() {
     ]);
     if (load !== personalLoadVersion) return;
     if (!res?.success || !res.settings) throw new Error(res?.error);
-    const fontSelect = form.querySelector('#my-setting-viewer-font-family');
-    if (fontSelect && customFonts?.success && Array.isArray(customFonts.fonts)) {
-      const savedFont = String(res.settings.VIEWER_FONT_FAMILY || '');
-      customFonts.fonts.forEach(font => {
-        const name = String(font?.name || '').trim();
-        if (!name || Array.from(fontSelect.options).some(option => option.value === name)) return;
-        const label = /서정적인/.test(name) ? '서정적인 연필 명조' : name;
-        fontSelect.add(new Option(label, name));
-      });
-      if (savedFont && !Array.from(fontSelect.options).some(option => option.value === savedFont)) {
-        fontSelect.add(new Option(savedFont, savedFont));
-      }
-    }
     const s = { ...res.settings };
     s.DASHBOARD_THEME ??= DEFAULT_DASHBOARD_THEME;
     s.SHOW_DASHBOARD_INSIGHTS ??= '1';
     s.AUDIO_MINI_PLAYER_MODE = s.AUDIO_MINI_PLAYER_MODE === 'right_dock' ? 'right_dock' : 'mini';
     if (s.VIEWER_FONT_FAMILY === 'sans-serif') s.VIEWER_FONT_FAMILY = 'pretendard';
     if (s.VIEWER_FONT_FAMILY === 'serif') s.VIEWER_FONT_FAMILY = 'batang';
+    addViewerFontOptions(form.querySelector('#my-setting-viewer-font-family'), customFonts);
     applyEffectiveSettings(s, requestedAt, true);
     loadSection(form, s);
     personalOverrides = res.overrides;

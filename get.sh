@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
-# Clone or fast-forward the configured BookOasis checkout, then run install.sh.
+# Clone or fast-forward the configured Kiwiki checkout, then run install.sh.
 set -euo pipefail
 
-REPO_URL="${BOOKOASIS_REPO_URL:-https://github.com/daydreamrabbit/BookOasis_stable.git}"
-REPO_BRANCH="${BOOKOASIS_REPO_BRANCH:-main}"
-SRC_DIR="${BOOKOASIS_SRC_DIR:-$HOME/.bookoasis/src}"
+# KIWIKI_* settings first; BOOKOASIS_* from before the rename still work.  # kiwiki-rename: keep
+REPO_URL="${KIWIKI_REPO_URL:-${BOOKOASIS_REPO_URL:-https://github.com/daydreamrabbit/BookOasis_stable.git}}"  # kiwiki-rename: keep
+REPO_BRANCH="${KIWIKI_REPO_BRANCH:-${BOOKOASIS_REPO_BRANCH:-main}}"  # kiwiki-rename: keep
+SRC_DIR="${KIWIKI_SRC_DIR:-${BOOKOASIS_SRC_DIR:-}}"  # kiwiki-rename: keep
+if [[ -z "$SRC_DIR" ]]; then
+    # Keep updating a checkout made before the rename instead of cloning a second copy.
+    SRC_DIR="$HOME/.kiwiki/src"
+    if [[ ! -e "$SRC_DIR" && -e "$HOME/.bookoasis/src/.git" ]]; then  # kiwiki-rename: keep
+        SRC_DIR="$HOME/.bookoasis/src"  # kiwiki-rename: keep
+    fi
+fi
 
 die() {
-    printf '[BookOasis] %s\n' "$*" >&2
+    printf '[Kiwiki] %s\n' "$*" >&2
     exit 1
 }
 

@@ -13,131 +13,45 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <link rel="icon" type="image/png" sizes="16x16" href="{{ static_asset_url('images/favicon-16.png') }}">
-    <link rel="icon" type="image/png" sizes="32x32" href="{{ static_asset_url('images/favicon-32.png') }}">
-    <link rel="icon" type="image/png" sizes="48x48" href="{{ static_asset_url('images/favicon-48.png') }}">
     <title>Kiwiki - 도서 보관함</title>
     <link rel="stylesheet" href="{{ static_asset_url('css/advanced_search.css') }}">
-    <!-- Resolve even cached parent-module imports to the deployed scan code.
-         Both aliases must share one URL so polling/event state is a singleton. -->
+    <!-- 첫 화면이 곧 받을 언어팩(이 브라우저가 고른 언어, kiwiki_lang 쿠키)과 공개 설정을 모듈 미리 받기보다 먼저
+         요청한다. i18n.js의 fetch()와 api.js의 fetchPublicUiSettings()가 이 응답을 그대로 쓴다. -->
+    {% set i18n_data = i18n_boot() %}
+    {% set boot_lang = request.cookies.get('kiwiki_lang') or request.cookies.get('bookoasis_lang', '') %}{# same rule as utils.i18n.request_language; kiwiki-rename: keep #}
+    {% if boot_lang in i18n_data.packs %}<link rel="preload" as="fetch" href="{{ i18n_data.packs[boot_lang] }}" crossorigin>{% endif %}
+    <link rel="preload" as="fetch" href="{{ request.script_root }}/api/media/settings/public" crossorigin>
+    <!-- Every module another module imports resolves to its content-hash URL (utils/module_graph.py):
+         one URL per module, so polling/event state stays a singleton, and an unchanged module is read
+         from the browser cache without a revalidation request. The entry modules' static imports are
+         preloaded so the browser fetches the graph in parallel instead of one import depth at a time. -->
+    {% set module_entries = ('session_notice.js', 'advanced_search.js', 'tab_media_library.js', 'dashboard_insights.js') %}
     <script type="importmap">
-    {% set module_aliases = {
-        '/static/js/category/kind_options.js': static_asset_url('js/category/kind_options.js'),
-        '/static/js/cover_fallback.js': static_asset_url('js/cover_fallback.js'),
-        '/static/js/detail/history_navigation.js': static_asset_url('js/detail/history_navigation.js'),
-        '/static/js/library_type_toggle.js': static_asset_url('js/library_type_toggle.js'),
-        '/static/js/sidebar_manager.js': static_asset_url('js/sidebar_manager.js'),
-        '/static/js/view_manager.js': static_asset_url('js/view_manager.js'),
-        '/static/js/viewer/ridi_panels.js': static_asset_url('js/viewer/ridi_panels.js'),
-        '/static/js/state.js': static_asset_url('js/state.js'),
-        '/static/js/scheduler.js': static_asset_url('js/scheduler.js'),
-        '/static/js/settings/metadata_history.js': static_asset_url('js/settings/metadata_history.js'),
-        '/static/js/settings/metadata_settings.js': static_asset_url('js/settings/metadata_settings.js'),
-        '/static/js/settings/metadata_settings_model.js': static_asset_url('js/settings/metadata_settings_model.js'),
-        '/static/js/settings/metadata_settings_api.js': static_asset_url('js/settings/metadata_settings_api.js'),
-        '/static/js/settings/metadata_settings_dom.js': static_asset_url('js/settings/metadata_settings_dom.js'),
-        '/static/js/settings/metadata_operations.js': static_asset_url('js/settings/metadata_operations.js'),
-        '/static/js/settings/plugins.js': static_asset_url('js/settings/plugins.js'),
-        '/static/js/folder_watch.js': static_asset_url('js/folder_watch.js'),
-        '/static/js/settings_tab.js': static_asset_url('js/settings_tab.js'),
-        '/static/js/reader_loader.js': static_asset_url('js/reader_loader.js'),
-        '/static/js/viewer.js': static_asset_url('js/viewer.js'),
-        '/static/js/viewer/display_mode.js': static_asset_url('js/viewer/display_mode.js'),
-        '/static/js/viewer/tap_direction.js': static_asset_url('js/viewer/tap_direction.js'),
-        '/static/js/viewer/seekbar_direction.js': static_asset_url('js/viewer/seekbar_direction.js'),
-        '/static/js/viewer/epub_image_layout.js': static_asset_url('js/viewer/epub_image_layout.js'),
-        '/static/js/viewer/txt_render.js': static_asset_url('js/viewer/txt_render.js'),
-        '/static/js/viewer/txt_settings_apply.js': static_asset_url('js/viewer/txt_settings_apply.js'),
-        '/static/js/viewer/txt_page_utils.js': static_asset_url('js/viewer/txt_page_utils.js'),
-        '/static/js/viewer/epub_loader.js': static_asset_url('js/viewer/epub_loader.js'),
-        '/static/js/viewer/seekbar_controller.js': static_asset_url('js/viewer/seekbar_controller.js'),
-        '/static/js/utils/lazy_module.js': static_asset_url('js/utils/lazy_module.js'),
-        '/static/js/utils/script_loader.js': static_asset_url('js/utils/script_loader.js'),
-        '/static/js/app_boot_guard.js': static_asset_url('js/app_boot_guard.js'),
-        '/static/js/viewer/open_session.js': static_asset_url('js/viewer/open_session.js'),
-        '/static/js/viewer/tts_sync.js': static_asset_url('js/viewer/tts_sync.js'),
-        '/static/js/viewer/text_position_utils.js': static_asset_url('js/viewer/text_position_utils.js'),
-        '/static/js/viewer_pdf.js': static_asset_url('js/viewer_pdf.js'),
-        '/static/js/viewer_progress.js': static_asset_url('js/viewer_progress.js'),
-        '/static/js/viewer_txt.js': static_asset_url('js/viewer_txt.js'),
-        '/static/js/detail/book_actions.js': static_asset_url('js/detail/book_actions.js'),
-        '/static/js/modal.js': static_asset_url('js/modal.js'),
-        '/static/js/search_filters.js': static_asset_url('js/search_filters.js'),
-        '/static/js/advanced_search.js': static_asset_url('js/advanced_search.js'),
-        '/static/js/dashboard.js': static_asset_url('js/dashboard.js'),
-        '/static/js/dashboard_welcome.js': static_asset_url('js/dashboard_welcome.js'),
-        '/static/js/home_welcome_banner.js': static_asset_url('js/home_welcome_banner.js'),
-        '/static/js/reading_activity.js': static_asset_url('js/reading_activity.js'),
-        '/static/js/user_profile.js': static_asset_url('js/user_profile.js'),
-        '/static/js/settings/shortcut_recorder.js': static_asset_url('js/settings/shortcut_recorder.js'),
-        '/static/js/search_shortcut_manager.js': static_asset_url('js/search_shortcut_manager.js'),
-        '/static/js/settings/general.js': static_asset_url('js/settings/general.js'),
-        '/static/js/settings/core_detail_options.js': static_asset_url('js/settings/core_detail_options.js'),
-        '/static/js/profile_library.js': static_asset_url('js/profile_library.js'),
-        '/static/js/profile_messages.js': static_asset_url('js/profile_messages.js'),
-        '/static/js/profile_bio.js': static_asset_url('js/profile_bio.js'),
-        '/static/js/profile_guestbook.js': static_asset_url('js/profile_guestbook.js'),
-        '/static/js/profile_tooltip.js': static_asset_url('js/profile_tooltip.js'),
-        '/static/js/book_card_genres.js': static_asset_url('js/book_card_genres.js'),
-        '/static/js/shelf_drag.js': static_asset_url('js/shelf_drag.js'),
-        '/static/js/book_list.js': static_asset_url('js/book_list.js'),
-        '/static/js/library_sort_menu.js': static_asset_url('js/library_sort_menu.js'),
-        '/static/js/library_search_preview.js': static_asset_url('js/library_search_preview.js'),
-        '/static/js/viewer/reader_settings.js': static_asset_url('js/viewer/reader_settings.js'),
-        '/static/js/viewer/lifecycle_controller.js': static_asset_url('js/viewer/lifecycle_controller.js'),
-        '/static/js/viewer_next_episode.js': static_asset_url('js/viewer_next_episode.js'),
-        '/static/js/book_selection.js': static_asset_url('js/book_selection.js'),
-        '/static/js/index_scrollbar.js': static_asset_url('js/index_scrollbar.js'),
-        '/static/js/genre_tag_filter.js': static_asset_url('js/genre_tag_filter.js'),
-        '/static/js/viewer/fullscreen_controller.js': static_asset_url('js/viewer/fullscreen_controller.js'),
-        '/static/js/viewer/platform_profile.js': static_asset_url('js/viewer/platform_profile.js'),
-        '/static/js/account_menu.js': static_asset_url('js/account_menu.js'),
-        '/static/js/audio_player_modules/lifecycle_shortcuts.js': static_asset_url('js/audio_player_modules/lifecycle_shortcuts.js'),
-        '/static/js/audio_player.js': static_asset_url('js/audio_player.js'),
-        '/static/js/audio_player_modules/chapter_drawer.js': static_asset_url('js/audio_player_modules/chapter_drawer.js'),
-        '/static/js/audio_player_modules/lyrics_panel.js': static_asset_url('js/audio_player_modules/lyrics_panel.js'),
-        '/static/js/audio_player_modules/mini_player_ui.js': static_asset_url('js/audio_player_modules/mini_player_ui.js'),
-        '/static/js/audio_player_modules/track_cover.js': static_asset_url('js/audio_player_modules/track_cover.js'),
-        '/static/js/category/crud_controller.js': static_asset_url('js/category/crud_controller.js'),
-        '/static/js/category/index.js': static_asset_url('js/category/index.js'),
-        '/static/js/detail/header_view.js': static_asset_url('js/detail/header_view.js'),
-        '/static/js/detail/index.js': static_asset_url('js/detail/index.js'),
-        '/static/js/detail_render.js': static_asset_url('js/detail_render.js'),
-        '/static/js/detail/interactions.js': static_asset_url('js/detail/interactions.js'),
-        '/static/js/detail/volume_audiobook_view.js': static_asset_url('js/detail/volume_audiobook_view.js'),
-        '/static/js/kosync_settings.js': static_asset_url('js/kosync_settings.js'),
-        '/static/js/tab_media_library.js': static_asset_url('js/tab_media_library.js'),
-        '/static/js/utils/cover_ratio.js': static_asset_url('js/utils/cover_ratio.js'),
-        '/static/js/series_cover_ratio.js': static_asset_url('js/series_cover_ratio.js'),
-        '/static/js/scan_activity_status.js': static_asset_url('js/scan_activity_status.js'),
-        '/static/js/ui.js': static_asset_url('js/ui.js'),
-        '/static/js/library_auto_refresh.js': static_asset_url('js/library_auto_refresh.js'),
-        '/static/js/api.js': static_asset_url('js/api.js'),
-        '/static/js/settings/queue.js': static_asset_url('js/settings/queue.js'),
-        '/static/js/book_context_menu.js': static_asset_url('js/book_context_menu.js'),
-        '/static/js/embedded_metadata_refresh.js': static_asset_url('js/embedded_metadata_refresh.js'),
-        '/static/js/viewer/input_controller.js': static_asset_url('js/viewer/input_controller.js'),
-        '/static/js/viewer/inline_tts.js': static_asset_url('js/viewer/inline_tts.js'),
-        '/static/js/viewer/renderer.js': static_asset_url('js/viewer/renderer.js')
-    } %}
+    {% set module_aliases = module_import_map(*module_entries) %}
     {"imports": {
         {%- for alias, target in module_aliases.items() %}
         {{ (request.script_root ~ alias) | tojson }}: {{ target | tojson }}{{ "," if not loop.last }}
         {%- endfor %}
     }}
     </script>
+    {%- for href in module_preloads(*module_entries) %}
+    <link rel="modulepreload" href="{{ href }}">
+    {%- endfor %}
     <!-- 로그인이 풀렸을 때의 안내. api.js의 첫 401 이벤트보다 먼저 듣도록 다른 모듈보다 앞에 둔다. -->
     <script type="module" src="{{ static_asset_url('js/session_notice.js') }}"></script>
     <script type="module" src="{{ static_asset_url('js/advanced_search.js') }}"></script>
-    <!-- Favicon -->
-    <!-- PWA 매니페스트 + 홈 화면 아이콘 (여백 없이 꽉 채운 전용 아이콘 — logo.png는 여백이
-         커서 그대로 쓰면 안드로이드/iOS가 홈 화면에 추가할 때 이중으로 여백이 생겨 유독
-         작아 보인다는 실사용자 리포트로 확인, 2026-08-22) -->
+    <!-- 탭 아이콘: 16px은 화소를 하나하나 찍은 그림, 32·48px은 선을 굵게 한 작은 판이다. -->
+    <link rel="icon" type="image/png" sizes="16x16" href="{{ static_asset_url('images/favicon-16.png') }}">
+    <link rel="icon" type="image/png" sizes="32x32" href="{{ static_asset_url('images/favicon-32.png') }}">
+    <link rel="icon" type="image/png" sizes="48x48" href="{{ static_asset_url('images/favicon-48.png') }}">
+    <!-- PWA 매니페스트와 홈 화면 아이콘. 홈 화면용은 바탕을 꽉 채운 전용 아이콘이다. 여백이 있는 logo.png를 쓰면
+         안드로이드/iOS가 홈 화면에 추가할 때 여백이 겹쳐 작아 보였다(2026-08-22). -->
     <link rel="manifest" href="{{ static_asset_url('manifest.json') }}">
     <link rel="apple-touch-icon" href="{{ static_asset_url('images/apple-touch-icon.png') }}">
     <!-- FontAwesome 아이콘 패키지 추가 (Local) -->
     <link rel="stylesheet" href="{{ static_asset_url('lib/font-awesome/css/all.min.css') }}">
-    <!-- i18n 다국어 지원 엔진 -->
+    <!-- i18n 다국어 지원 엔진. 언어 목록과 언어팩의 내용 지문 URL을 먼저 실어, i18n.js가 읽는 즉시 팩을 받기 시작한다. -->
+    <script type="application/json" id="i18n-boot">{{ i18n_data | tojson }}</script>
     <script src="{{ static_asset_url('js/i18n.js') }}"></script>
     <!-- 외부 라이브러리 (로컬 다운로드 버전) -->
     <script src="{{ static_asset_url('lib/Sortable.min.js') }}"></script>
@@ -154,7 +68,6 @@
             has_download_access: Number({{ session.get('has_download_access', 0) | tojson }}),
             content_rating_max: Number({{ session.get('content_rating_max', 18) | tojson }})
         };
-        window.bookOasisConsoleLog = typeof console.log === 'function' ? console.log.bind(console) : function() {};
         
         // 🌟 VIEW_LOG 환경변수에 따른 전역 콘솔 로그 제어 (Monkey Patch)
         window.VIEW_LOG = "{{ 'true' if view_log_enabled else 'false' }}" === "true";
@@ -174,8 +87,6 @@
             --color-accent-hover: #a855f7cc;
             --bg-glow-1: #a855f733;
             --bg-glow-2: #3b82f633;
-            --bookoasis-engine-mark-a17f3c9: rgba(168, 85, 247, 0.12);
-            --boe-copyright-whisper-a17f3c9: rgba(148, 163, 184, 0.72);
         }
 
         /* html 요소에도 overflow: hidden 필수 */
@@ -207,10 +118,6 @@
             flex-direction: column;
         }
     </style>
-    <script>
-        window.bookOasisConsoleLog("%c📚 Powered by BookOasis Engine v1.0", "color: #a855f7; font-size: 20px; font-weight: bold; text-shadow: 1px 1px 2px black; padding: 10px; border-radius: 5px; border: 2px solid #a855f7;");
-        window.bookOasisConsoleLog("Licensed under GNU AGPLv3. https://github.com/leeyj/BookOasis_stable");
-    </script>
 </head>
 <body>
 

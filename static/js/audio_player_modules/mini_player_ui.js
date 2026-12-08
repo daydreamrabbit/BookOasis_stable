@@ -785,7 +785,7 @@ export function createMiniPlayerUiController(deps) {
     const trackListEl = document.getElementById('audio-mini-track-list');
 
     if (titleEl) titleEl.textContent = meta.series_name || playerText('audio_player.default_title', '오디오북');
-    if (subtitleEl) subtitleEl.textContent = track ? (track.title || trackNumberText(track.track_number || getCurrentTrackIndex() + 1)) : (meta.author || 'BookOasis');
+    if (subtitleEl) subtitleEl.textContent = track ? (track.title || trackNumberText(track.track_number || getCurrentTrackIndex() + 1)) : (meta.author || 'Kiwiki');
 
     if (trackFooterEl) {
       if (track) {

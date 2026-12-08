@@ -1,8 +1,9 @@
 // my_settings_feedback.js - 설정 > 내 설정의 저장 결과 표시와 초점 복귀
 //
 // general.js의 savePersonalFields가 저장 한 번마다 beginPersonalSave()를 부른다.
-// - 결과는 alert 대신 폼 안의 상태 줄(role="status")에 쓴다. 바로 저장되는 컨트롤(테마, 홈 독서 통계)은
+// - 결과는 alert 대신 폼 안의 상태 줄(role="status")에 쓴다. 바로 저장되는 컨트롤(홈 독서 통계)은
 //   그 컨트롤 아래 [data-status-for="<설정 이름>"]에, '설정 저장' 버튼은 그 옆 #my-settings-save-status에 쓴다.
+//   화면 테마는 미리보기 뒤 '적용'으로 따로 저장하고 결과도 따로 쓴다(theme_settings.js).
 // - 서버 오류는 "<번역된 안내> [<문의 번호>]" 모양이다. 안내에서 번호를 떼고 번호는 따로 한 줄로 한 번만 보인다.
 //   서버 글자는 textContent로만 넣는다.
 // - 저장하는 동안 fieldset이 잠기면 누른 컨트롤의 초점이 body로 빠진다. 끝나면 그 컨트롤로 돌려준다.

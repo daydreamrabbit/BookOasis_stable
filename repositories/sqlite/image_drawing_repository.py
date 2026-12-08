@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """SQLite image viewer drawing layer CRUD."""
 import database
+from repositories.book_transfer_map import write_book
 
 
 class ImageDrawingRepository:
@@ -24,9 +25,9 @@ class ImageDrawingRepository:
 
     @staticmethod
     def save_page_drawing(db_type, book_id, user_id, page_key, strokes_json):
-        conn = database.get_connection(db_type)
-        try:
-            cursor = conn.cursor()
+        """A book that a category move took to the other database is written on its new
+        row; a removed book raises BookGone (repositories/book_transfer_map.write_book)."""
+        def write(cursor, _kind, book):
             cursor.execute(
                 """
                 INSERT INTO image_drawings
@@ -36,28 +37,18 @@ class ImageDrawingRepository:
                     strokes_json = excluded.strokes_json,
                     updated_at = CURRENT_TIMESTAMP
                 """,
-                (book_id, user_id, page_key, strokes_json),
+                (book, user_id, page_key, strokes_json),
             )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+
+        write_book(db_type, book_id, write, maria=False)
 
     @staticmethod
     def delete_page_drawing(db_type, book_id, user_id, page_key):
-        conn = database.get_connection(db_type)
-        try:
-            cursor = conn.cursor()
+        def write(cursor, _kind, book):
             cursor.execute(
                 "DELETE FROM image_drawings WHERE book_id = ? AND user_id = ? AND page_key = ?",
-                (book_id, user_id, page_key),
+                (book, user_id, page_key),
             )
-            conn.commit()
             return cursor.rowcount > 0
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+
+        return write_book(db_type, book_id, write, maria=False)

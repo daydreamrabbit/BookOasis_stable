@@ -13,7 +13,7 @@ class StatsDashboardMetadataProvider(BaseMetadataProvider):
     dashboard_widget = {
         "title": "독서 통계",
         "subtitle": "주간/월간 독서 및 라이브러리 요약",
-        "provider": "BookOasis",
+        "provider": "Kiwiki",
         "icon": "fa-solid fa-chart-column",
         "limit": 3,
         "all_desk_tab": True,
@@ -24,7 +24,7 @@ class StatsDashboardMetadataProvider(BaseMetadataProvider):
     home_widget = {
         "title": "독서 통계",
         "subtitle": "주간/월간 독서 및 라이브러리 요약",
-        "provider": "BookOasis",
+        "provider": "Kiwiki",
         "icon": "fa-solid fa-chart-column",
         "order": 60,
         "limit": 3,
@@ -37,9 +37,8 @@ class StatsDashboardMetadataProvider(BaseMetadataProvider):
     }
     update_manifest = {
         "enabled": True,
-        "provider": "github-raw",
-        "raw_base_url": "https://raw.githubusercontent.com/leeyj/BookOasis_stable/main/plugins/metadata/stats_dashboard",
-        "files": ["stats_dashboard.py", "__init__.py", "VERSION"],
+        "provider": "bookoasis-release",
+        "files": ["stats_dashboard.py", "__init__.py", "index.html", "style.css", "script.js", "VERSION"],
         "version_file": "VERSION",
         "version_key": "plugin version",
         "show_sample_update_button": True,

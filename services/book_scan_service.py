@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 from repositories.book_scan_repository import BookScanRepository
+from repositories.category_lifecycle import LibraryNotWritable, library_writable
 from utils.redis_helper import redis_delete_pattern
 from utils.i18n import _t
 from tools.scanner import (
@@ -161,7 +162,7 @@ class BookScanService:
         paused = False
         reported = {}
         try:
-            with tempfile.TemporaryDirectory(prefix='bookoasis-document-covers-') as temp_dir:
+            with tempfile.TemporaryDirectory(prefix='kiwiki-document-covers-') as temp_dir:
                 result_path = os.path.join(temp_dir, 'covers.json')
                 returncode, paused = _run_document_scan(
                     [*command, '--document-cover-results', result_path], base_dir,
@@ -192,6 +193,7 @@ class BookScanService:
                             db_type, book_id, book.get('series_name') or '', cover,
                             {'author': '', 'publisher': '', 'link': '', 'score': 0,
                              'summary': '', 'release_date': ''},
+                            library_id=book.get('library_id'),
                         )
                     except Exception as sync_error:
                         print(f"[BookScanService WARNING] 시리즈 표지 동기화 실패 (book_id={book_id}): {sync_error}")
@@ -260,6 +262,9 @@ class BookScanService:
             series_name = book['series_name']
             file_format = book['file_format']
             print(f"[BookScanService] 대상 도서 매칭 성공: Title='{book['title']}', Path='{file_path}'")
+            # 삭제·이동 중인 서재의 책은 파일을 받거나 표지를 뽑기 전에 멈춘다. 쓰기 직전에도 다시 확인한다.
+            if library_id is not None and not library_writable(db_type, library_id):
+                raise LibraryNotWritable()
 
             from utils.drive_helper import is_remote_path
             is_remote_file = is_remote_path(file_path, book.get('library_is_remote'))
@@ -368,7 +373,8 @@ class BookScanService:
                 book_id,
                 real_series_name,
                 cover_image,
-                merged_meta
+                merged_meta,
+                library_id=library_id,
             )
 
             # 사용자가 직접 요청한 즉시 스캔에서만 파일 내장 메타데이터(CBZ의 ComicInfo.xml, EPUB의 OPF)로
@@ -380,7 +386,7 @@ class BookScanService:
                 embedded_metadata = read_embedded_metadata(file_path, file_format)
                 if embedded_metadata:
                     embedded_filled = BookScanRepository.fill_empty_book_metadata(
-                        db_type, book_id, embedded_metadata
+                        db_type, book_id, embedded_metadata, library_id=library_id
                     )
                     if embedded_filled:
                         print(f"[BookScanService] 파일 내장 메타데이터로 빈 칸 채움: {', '.join(embedded_filled)}")
@@ -405,7 +411,8 @@ class BookScanService:
                 message += _t('api.scan_request.book_metadata_filled', count=len(embedded_filled))
             return True, message, cover_image
             
-        except BookScanRequestError:
+        except (BookScanRequestError, LibraryNotWritable):
+            # 서재 삭제·이동과 겹친 스캔은 실패가 아니다: 요청은 409, 큐 작업은 취소로 끝난다.
             raise
         except Exception as e:
             if raise_on_error:

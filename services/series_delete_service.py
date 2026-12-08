@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""시리즈 DB 데이터와 BookOasis 생성 이미지만 안전하게 삭제한다."""
+"""시리즈 DB 데이터와 Kiwiki 생성 이미지만 안전하게 삭제한다."""
 import os
 
 from repositories.series_delete_repository import SeriesDeleteRepository

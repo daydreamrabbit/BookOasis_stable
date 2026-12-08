@@ -14,6 +14,7 @@ from tools.scanner.metadata import (
 )
 from tools.scanner.cover import get_series_cover_fallback, get_imgdir_cover, extract_cover_from_b64, download_cover_from_url, get_folder_banner, get_folder_batch_cover
 from tools.scanner.folder_image import COMMON_BANNER_NAMES, find_common_banner
+from utils.folder_sidecar import page_image_files
 from tools.scanner.offset import collect_zip_offsets_data
 from tools.scanner.path_utils import canonical_path, join_canonical
 from embedded_metadata_version import EMBEDDED_METADATA_FORMATS, needs_comicinfo_rating_refresh
@@ -240,7 +241,8 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
         key=natural_sort_key,
     )
     image_files = [f for f in files if f.lower().endswith(SUPPORTED_IMAGE_FORMATS)]
-    has_imgdir_candidate = bool(image_files) and not media_files
+    # 표지·배너 같은 부속 이미지(cover.jpg 등)만 있는 폴더는 책이 아니다(utils.folder_sidecar).
+    has_imgdir_candidate = bool(page_image_files(image_files, SUPPORTED_IMAGE_FORMATS)) and not media_files
     if not media_files and not has_imgdir_candidate:
         print(f"[Scanner-DEBUG-Task] 📁 Unsupported folder (skip) - folder: '{root}'")
         return None

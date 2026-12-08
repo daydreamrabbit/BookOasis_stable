@@ -8,7 +8,7 @@
 //   - 열려 있는 동안 뒤 화면은 inert라서 Tab으로도 닿지 않는다.
 // 이 파일은 modal.style.display를 바꾸지 않는다(scheduler.js 등이 그 값을 직접 비교한다).
 
-const GLOBAL_KEY = 'bookOasisFocus';
+const GLOBAL_KEY = 'kiwikiFocus';
 const MODAL_CLASS = 'library-modal';
 const CLOSE_SELECTOR = '.library-modal-close';
 const FOCUSABLE_SELECTOR = [
@@ -565,7 +565,7 @@ function createFocusManager() {
     // 닫기 표시의 이름은 번역 사전이 준비된 뒤와 언어를 바꾼 뒤에 다시 붙인다.
     const refreshDialogLabels = () => { for (const modal of modals) prepareDialog(modal); };
     document.addEventListener('i18nReady', refreshDialogLabels);
-    window.addEventListener('bookoasis_language_changed', refreshDialogLabels);
+    window.addEventListener('kiwiki_language_changed', refreshDialogLabels);
     if (watchAllDialogs()) syncDialogs();
   }
 

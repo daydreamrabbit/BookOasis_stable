@@ -8,8 +8,8 @@ export const SORT_OPTIONS = [
   { value: 'desc', key: 'book_list.sort_desc', icon: 'fa-sort-alpha-up' },
   { value: 'date_desc', key: 'book_list.sort_date_desc', icon: 'fa-sort-numeric-down-alt' },
   { value: 'date_asc', key: 'book_list.sort_date_asc', icon: 'fa-sort-numeric-up' },
-  { value: 'rating_desc', label: '내 별점 높은 순', icon: 'fa-star' },
-  { value: 'rating_asc', label: '내 별점 낮은 순', icon: 'fa-star-half-stroke' },
+  { value: 'rating_desc', key: 'book_list.sort_rating_desc', icon: 'fa-star' },
+  { value: 'rating_asc', key: 'book_list.sort_rating_asc', icon: 'fa-star-half-stroke' },
 ];
 
 // 정렬 버튼이 메뉴를 연다는 것과 지금 펼쳐져 있는지를 알린다(버튼은 템플릿에 있다).
@@ -42,7 +42,8 @@ export function toggleLibrarySortMenu(anchor, { current, onSelect }) {
   const list = document.createElement('ul');
   list.className = 'context-menu-list';
   for (const option of SORT_OPTIONS) {
-    if (option.value.startsWith('rating_') && !['general','adult'].includes(state.currentLibraryType)) continue;
+    // 별점 정렬은 앱의 별점이 있는 일반·성인 서재에서, 관리자가 별점 기능을 켜 두었을 때만 보인다.
+    if (option.value.startsWith('rating_') && (!['general','adult'].includes(state.currentLibraryType) || state.ratingsEnabled === false)) continue;
     const item = document.createElement('li');
     item.className = 'context-menu-item';
     item.dataset.sort = option.value;

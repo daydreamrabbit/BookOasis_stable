@@ -41,7 +41,7 @@ SUPPORTED_RELATION_TYPES = {
 
 def request(url):
     return urllib.request.Request(url, headers={
-        'User-Agent': 'BookOasis-Rabbit-Series-Refresh/1.0',
+        'User-Agent': 'Kiwiki-Rabbit-Series-Refresh/1.0',
         'Cache-Control': 'no-cache',
     })
 

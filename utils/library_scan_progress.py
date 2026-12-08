@@ -12,6 +12,8 @@ import os
 import threading
 import time
 
+from utils.folder_sidecar import page_image_files
+
 
 def format_library_scan_progress(phase, *, count=0, completed=0, total=0, current='', event=None, **_extra):
     """스캔 활동창에 보여줄 한 줄 진행 문구. 전체 경로는 노출하지 않고 폴더 이름만 쓴다."""
@@ -37,12 +39,15 @@ def format_library_scan_progress(phase, *, count=0, completed=0, total=0, curren
 
 
 def count_scan_units(filenames, media_extensions, image_extensions):
-    """한 폴더의 진행 단위 수: 도서 파일 수, 도서 파일 없이 이미지만 있으면(이미지 폴더 책) 1권."""
+    """한 폴더의 진행 단위 수: 도서 파일 수, 도서 파일 없이 페이지 이미지만 있으면(이미지 폴더 책) 1권.
+
+    cover.jpg·banner.png 같은 부속 이미지만 있는 폴더는 책이 아니므로 0이다(utils.folder_sidecar).
+    """
     names = [str(name).lower() for name in (filenames or [])]
     media_count = sum(1 for name in names if name.endswith(tuple(media_extensions)))
     if media_count:
         return media_count
-    return 1 if any(name.endswith(tuple(image_extensions)) for name in names) else 0
+    return 1 if page_image_files(names, image_extensions) else 0
 
 
 class LibraryScanProgress:

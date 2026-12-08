@@ -46,15 +46,15 @@
   const LANGUAGE_LISTENER = '__rabbitRecentBooksLanguageListener';
   function retranslateEmpty() {
     if (!shadowRoot.host?.isConnected) {
-      window.removeEventListener('bookoasis_language_changed', retranslateEmpty);
+      window.removeEventListener('kiwiki_language_changed', retranslateEmpty);
       if (window[LANGUAGE_LISTENER] === retranslateEmpty) window[LANGUAGE_LISTENER] = null;
       return;
     }
     row.querySelectorAll('[data-empty-kind]').forEach(node => { node.textContent = emptyText(node.dataset.emptyKind); });
   }
-  if (window[LANGUAGE_LISTENER]) window.removeEventListener('bookoasis_language_changed', window[LANGUAGE_LISTENER]);
+  if (window[LANGUAGE_LISTENER]) window.removeEventListener('kiwiki_language_changed', window[LANGUAGE_LISTENER]);
   window[LANGUAGE_LISTENER] = retranslateEmpty;
-  window.addEventListener('bookoasis_language_changed', retranslateEmpty);
+  window.addEventListener('kiwiki_language_changed', retranslateEmpty);
 
   const libraries = [];
   const librariesById = new Map();

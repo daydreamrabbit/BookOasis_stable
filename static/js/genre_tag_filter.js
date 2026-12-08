@@ -79,7 +79,7 @@ export async function initFloatingFilter() {
         label.append(text, mode); searchInput?.parentElement?.after(label);
     }
     // 칩·고른 칩·알림 바는 그때그때 만드는 글자라 언어를 바꾸면 다시 그린다.
-    window.addEventListener('bookoasis_language_changed', () => {
+    window.addEventListener('kiwiki_language_changed', () => {
         renderChips();
         renderSelectedChips();
         updateActiveFilterBar();
@@ -99,7 +99,7 @@ export async function initFloatingFilter() {
         event.stopPropagation();
         closeFilterModal();
     });
-    window.addEventListener('bookoasis:view-changing', event => {
+    window.addEventListener('kiwiki:view-changing', event => {
         if (event.detail?.viewName !== 'grid') closeFilterModal();
     });
     window.addEventListener('library:category-selected', closeFilterModal);

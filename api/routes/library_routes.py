@@ -2,6 +2,7 @@
 """
 library_routes.py – 라이브러리(카테고리) CRUD 및 스케줄 관리 라우터
 """
+import re
 import threading
 from flask import Blueprint, abort, current_app, request, jsonify
 from apscheduler.triggers.cron import CronTrigger
@@ -9,6 +10,7 @@ from services.category_service import COVER_ASPECT_RATIOS, CategoryService, Libr
 from services.scheduler_service import run_scan_job, SchedulerService, normalize_cron_expression
 from api.auth import admin_api_error, admin_mutation_json, admin_required, parse_account_access_flag
 from api.query_errors import database_busy, query_failure
+from utils import category_operation_lock
 from utils.http_errors import failure_response, protect_reference, request_rejection
 from utils.request_reference import request_reference
 from utils.time_helper import library_scan_time_iso
@@ -41,6 +43,10 @@ def library_watch(library_id):
                            error='라이브러리를 찾을 수 없습니다.'), 404
         key = f'{db_type}:{library_id}'
         if request.method == 'POST':
+            # A delete or move owns the library: its step removes or carries the watch, so a save
+            # now would be left behind. Refused like the other library edits.
+            if int(lib.get('pending_delete') or 0):
+                return request_rejection(409, 'library_pending', 'api.library_operation.pending')
             try:
                 data = request.get_json(silent=True)
                 if not isinstance(data, dict):
@@ -276,9 +282,25 @@ def _library_id_from_form():
     return library_id
 
 
+# Library states, not form mistakes: the request may succeed later or never.
+_LIBRARY_STATE_STATUS = {
+    'library_not_found': 404,
+    'library_pending': 409,
+    'library_scan_active': 409,
+    'category_operation_state_changed': 409,
+    'category_transfer_inconsistent': 409,
+    'category_operation_missing': 404,
+    'category_operation_active': 409,
+    'category_operation_already_done': 409,
+}
+_TRANSFER_TYPES = ('general', 'adult')
+# Queue keys of category steps (services/scanner_queue.py _get_task_key).
+_CATEGORY_TASK_KEY = re.compile(r'library_(delete|transfer)_(general|adult|audiobook|video)_[1-9][0-9]{0,18}')
+
+
 def _library_write_failure(error, operation):
     if isinstance(error, LibraryFormError):
-        return _library_form_rejection(error.code, str(error))
+        return _library_form_rejection(error.code, str(error), _LIBRARY_STATE_STATUS.get(error.code, 400))
     if isinstance(error, ValueError):
         return _library_form_rejection('invalid_library_settings', _t('api.library_mutation.invalid_form'))
     if operation != 'delete' and database.is_unique_constraint_error(error):
@@ -471,47 +493,48 @@ def delete_media_library():
         return jsonify({'success': False, 'error': _t('api.err_library_id_required')}), 400
     
     try:
+        # Marks the library and queues the delete steps (services/category_service.py).
         CategoryService.delete_library(db_type, library_id)
-        SchedulerService.remove_job(db_type, library_id)
-        return jsonify({'success': True, 'queued': True})
     except Exception as error:
         return _library_write_failure(error, 'delete')
-
-
-@library_bp.route('/api/media/libraries/operations/retry', methods=['POST'])
-@admin_required
-def retry_category_operation():
-    try:
-        from repositories.category_lifecycle import retry_operation
-        payload = request.get_json(silent=True) or {}
-        key = payload.get('task_key')
-        if not isinstance(key, str) or not key.startswith(('library_delete_', 'library_transfer_')):
-            raise ValueError('카테고리 작업 키가 올바르지 않습니다.')
-        queued = retry_operation(key)
-        return jsonify({'success': bool(queued), 'queued': bool(queued)})
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
-    except Exception as error:
-        return failure_response(error, 500, 'category_operation_retry_failed', 'api.library_operation.retry_failed')
+    SchedulerService.remove_job(db_type, library_id)
+    return jsonify(success=True, queued=True, message=_t('api.library_operation.delete_queued'))
 
 
 @library_bp.route('/api/media/libraries/transfer', methods=['POST'])
 @admin_required
 def transfer_media_library():
-    library_id = request.form.get('id')
-    from_type = request.form.get('from_type', 'general')
-    to_type = request.form.get('to_type', 'adult')
-    if not library_id:
-        return jsonify({'success': False, 'error': '필수 매개변수(id)가 누락되었습니다.'}), 400
+    """Move a library between the general and adult stores through the scanner queue."""
+    library_id = _library_id_from_form()
+    from_type = request.form.get('from_type', '')
+    to_type = request.form.get('to_type', '')
+    if from_type not in _TRANSFER_TYPES or to_type not in _TRANSFER_TYPES or from_type == to_type:
+        return _library_form_rejection('library_transfer_types', _t('api.library_operation.transfer_types'))
     try:
-        CategoryService.move_library(from_type, to_type, int(library_id))
-        SchedulerService.remove_job(from_type, int(library_id))
-        SchedulerService.reload_all_jobs()
-        return jsonify({'success': True, 'queued': True})
-    except ValueError as error:
-        return jsonify({'success': False, 'error': str(error)}), 400
+        CategoryService.move_library(from_type, to_type, library_id)
     except Exception as error:
-        return failure_response(error, 500, 'library_transfer_failed', 'api.err_library_transfer_unavailable')
+        return _library_write_failure(error, 'transfer')
+    # The source's schedule ends now. The receiver's schedule is loaded and skips runs until the move is done.
+    SchedulerService.remove_job(from_type, library_id)
+    try:
+        SchedulerService.reload_all_jobs()
+    except Exception as error:
+        current_app.logger.warning('Schedule reload after a library move deferred (%s)', type(error).__name__)
+    return jsonify(success=True, queued=True, message=_t('api.library_operation.move_queued'))
+
+
+@library_bp.route('/api/media/libraries/operations/retry', methods=['POST'])
+@admin_required
+def retry_category_operation():
+    """Queue a failed category delete or move again (JSON {"task_key": ...})."""
+    task_key = admin_mutation_json().get('task_key')
+    if not isinstance(task_key, str) or not _CATEGORY_TASK_KEY.fullmatch(task_key):
+        return _library_form_rejection('invalid_category_task_key', _t('api.library_operation.invalid_task_key'))
+    try:
+        CategoryService.retry_category_operation(task_key)
+    except Exception as error:
+        return _library_write_failure(error, 'retry')
+    return jsonify(success=True, queued=True, message=_t('api.library_operation.retry_queued'))
 
 @library_bp.route('/api/media/libraries/schedules', methods=['GET'])
 @admin_required
@@ -565,6 +588,28 @@ def _sync_saved_library_schedule(db_type, library_id, message_code, **fields):
         return failure_response(error, 503, 'library_schedule_apply_failed', 'api.err_internal')
 
 
+def _save_library_schedule(db_type, library_id, save, message_code, **fields):
+    """Check the library, save and set the timer, all under the category lock: a delete or move
+    cannot mark the library before the save, and its timer cleanup comes after ours. save(row)
+    writes and returns None, or returns the answer that refuses the request."""
+    try:
+        with category_operation_lock.operation_guard():
+            row = CategoryRepository.get_library_by_id(db_type, library_id)
+            if not row:
+                return admin_api_error('library_not_found', _t('api.err_library_not_found'), 404)
+            if int(row.get('pending_delete') or 0):
+                # A move's receiver already copied the schedule, so a save on the source would be lost.
+                return _library_form_rejection('library_pending', _t('api.library_operation.pending'), 409)
+            rejection = save(row)
+            if rejection is not None:
+                return rejection
+            return _sync_saved_library_schedule(db_type, library_id, message_code, **fields)
+    except category_operation_lock.CategoryOperationBusy as error:
+        return query_failure(error)
+    except Exception as error:
+        return failure_response(error, 503, 'library_schedule_save_failed', 'api.err_internal')
+
+
 @library_bp.route('/api/media/libraries/<int:library_id>/schedule', methods=['POST'])
 @admin_required
 def update_library_schedule(library_id):
@@ -589,15 +634,12 @@ def update_library_schedule(library_id):
     rclone_url = normalize_rclone_url(rclone_url)
     vfs_refresh = parse_account_access_flag(data.get('vfs_refresh_before_scan'))
 
+    def save(_row):
+        CategoryRepository.update_schedule(db_type, library_id, cron, vfs_refresh, rclone_url)
+
     with _library_schedule_updates:
-        try:
-            if not CategoryRepository.get_library_by_id(db_type, library_id):
-                return admin_api_error('library_not_found', _t('api.err_library_not_found'), 404)
-            CategoryRepository.update_schedule(db_type, library_id, cron, vfs_refresh, rclone_url)
-        except Exception as error:
-            return failure_response(error, 503, 'library_schedule_save_failed', 'api.err_internal')
-        return _sync_saved_library_schedule(db_type, library_id, 'library_schedule_updated',
-                                            message=_t('api.msg_schedule_updated'))
+        return _save_library_schedule(db_type, library_id, save, 'library_schedule_updated',
+                                      message=_t('api.msg_schedule_updated'))
 
 
 @library_bp.route('/api/media/libraries/<int:library_id>/schedule-enabled', methods=['POST'])
@@ -612,19 +654,16 @@ def update_library_schedule_enabled(library_id):
         return admin_api_error('invalid_access_flag', _t('api.invalid_access_flag'), 400)
     enabled = bool(parse_account_access_flag(data.get('enabled')))
 
+    def save(row):
+        if enabled and row['cron_schedule']:
+            invalid = _cron_validation_error(row['cron_schedule'])
+            if invalid is not None:
+                return invalid
+        CategoryRepository.update_schedule_enabled(db_type, library_id, enabled)
+        return None
+
     with _library_schedule_updates:
-        try:
-            row = CategoryRepository.get_library_by_id(db_type, library_id)
-            if not row:
-                return admin_api_error('library_not_found', _t('api.err_library_not_found'), 404)
-            if enabled and row['cron_schedule']:
-                invalid = _cron_validation_error(row['cron_schedule'])
-                if invalid is not None:
-                    return invalid
-            CategoryRepository.update_schedule_enabled(db_type, library_id, enabled)
-        except Exception as error:
-            return failure_response(error, 503, 'library_schedule_save_failed', 'api.err_internal')
-        return _sync_saved_library_schedule(db_type, library_id, 'library_schedule_enabled_updated')
+        return _save_library_schedule(db_type, library_id, save, 'library_schedule_enabled_updated')
 
 
 def _format_library_row(r):

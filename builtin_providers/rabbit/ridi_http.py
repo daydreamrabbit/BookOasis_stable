@@ -1,5 +1,6 @@
 """Shared, bounded Ridi request cache and rate-limit gate for plugin workers."""
 from .runtime_user import runtime_user_id
+from contextvars import ContextVar
 import re
 import json
 from urllib.parse import urlparse
@@ -23,6 +24,15 @@ JITTER_MAX = 2.0
 
 class RidiDeferred(requests.RequestException):
     """Do not interpret a deferred provider as an empty metadata result."""
+
+
+class RidiBusy(RidiDeferred):
+    """Another worker holds the request gate; Ridi itself has not failed."""
+
+
+# Set when a request in this context gave up on a busy gate. Callers reset it
+# around one search to tell a busy gate apart from a failing Ridi.
+busy = ContextVar('rabbit_ridi_gate_busy', default=False)
 
 
 def _retry_delay(value, failures, now):
@@ -141,7 +151,8 @@ def _get_once(url, **kwargs):
         return response
     except sqlite3.OperationalError as error:
         if 'locked' in str(error).lower() or 'busy' in str(error).lower():
-            raise RidiDeferred('Ridi 요청 처리 중; 잠시 후 다시 조회') from error
+            busy.set(True)
+            raise RidiBusy('Ridi 요청 처리 중; 잠시 후 다시 조회') from error
         raise requests.RequestException(f'리디 로컬 캐시 저장 오류: {error}') from error
     finally:
         db.close()
@@ -156,6 +167,21 @@ def cooling_down():
             return bool(row and row[1] and row[0] > time.time())
     except sqlite3.OperationalError:
         return True
+
+
+def cooldown_until():
+    """Return when the current Ridi cooldown ends (epoch seconds), or 0."""
+    if not CACHE_PATH.exists():
+        return 0.0
+    try:
+        db = sqlite3.connect(str(CACHE_PATH), timeout=1)
+        try:
+            row = db.execute('SELECT next_at, failures FROM gate WHERE id=1').fetchone()
+        finally:
+            db.close()
+    except sqlite3.OperationalError:
+        return 0.0
+    return float(row[0]) if row and row[1] and row[0] > time.time() else 0.0
 
 
 def invalidate_series_cache(titles, links):

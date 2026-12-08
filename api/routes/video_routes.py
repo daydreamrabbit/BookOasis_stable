@@ -474,6 +474,7 @@ def get_video_episode_subtitle(vid, eid):
 @login_required
 def video_progress_api(vid):
     from repositories.video_repository import VideoRepository
+    from repositories.book_transfer_map import BookGone
 
     try:
         title = VideoRepository.get_video_by_id(vid)
@@ -506,6 +507,8 @@ def video_progress_api(vid):
         )
         return jsonify(success=True, episode_id=update.part_id, episode_progress_pct=part_pct,
                        episode_is_completed=part_completed)
+    except BookGone:
+        return request_rejection(404, 'media_progress_item_not_found', 'api.media_progress.item_not_found')
     except ProgressInputError as error:
         reason = str(error)
         return request_rejection(400, f'media_progress_{reason}', f'api.media_progress.{reason}')

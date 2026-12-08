@@ -106,7 +106,7 @@ export async function requestJson(url, options, policy) {
 async function finishScanRequest(res, type = state.currentLibraryType || 'general') {
   const data = await readJsonWithStatus(res);
   if ((data?.success && data.scan_queued !== false) || data?.already_queued) {
-    window.dispatchEvent(new CustomEvent('bookoasis:scan-queued', {
+    window.dispatchEvent(new CustomEvent('kiwiki:scan-queued', {
       detail: { type: String(type || 'general') }
     }));
   }
@@ -139,8 +139,10 @@ export function rememberLibraryKinds(type, kinds) {
 // 그때의 빈 kinds는 '유형이 하나도 없다'가 아니라 '이번에 못 읽었다'는 뜻이므로, 전에 받은 목록으로
 // 채우고 kinds_kept: true를 붙인다. 그래야 사이드바·설정·서재 편집이 유형을 잃지 않고 편집도 막히지 않는다.
 // 실패 응답에는 http_status와 문의 번호를 덧붙인다.
-export async function fetchLibraries(type) {
-  const res = await safeFetch(`/api/media/libraries?type=${type}&_=${Date.now()}`, {cache: 'no-store'});
+// counts: false면 서재별 작품·권수(book_count·series_count·trash_count) 없이 받는다. 수를 세는 쿼리는 볼 수 있는
+// 책을 모두 훑으므로, 사이드바의 첫 그림은 이것으로 그리고 수는 refreshLibraryCounts()로 따로 채운다.
+export async function fetchLibraries(type, {counts = true} = {}) {
+  const res = await safeFetch(`/api/media/libraries?type=${type}${counts ? '' : '&counts=0'}&_=${Date.now()}`, {cache: 'no-store'});
   const data = await readJsonWithStatus(res);
   if (data && typeof data === 'object' && data.success) {
     const key = String(type || 'general');
@@ -157,7 +159,8 @@ export async function fetchLibraries(type) {
 
 // redirectOnUnauthorized: false를 주면 401일 때 로그인 화면으로 바로 넘기지 않고 응답 본문
 // (http_status, error_code 포함)을 돌려준다. 목록 화면이 그 자리에서 '다시 로그인' 안내를 띄울 때 쓴다.
-export async function fetchBooksList({type, libraryId, page, limit, append, search, sort, genres = [], tags = [], groupBy, authorKey, includeHasMetadata = false, signal, advanced = null, filterMode = 'and', readFilter = state.readFilter || '', redirectOnUnauthorized = true}) {
+// snapshot: 첫 쪽 응답의 순서 표 토큰. 다음 쪽을 같은 순서에서 받는다(서버가 지원하는 일반 목록에서만 붙는다).
+export async function fetchBooksList({type, libraryId, page, limit, append, search, sort, genres = [], tags = [], groupBy, authorKey, includeHasMetadata = false, signal, advanced = null, filterMode = 'and', readFilter = state.readFilter || '', redirectOnUnauthorized = true, snapshot = null}) {
   const request = redirectOnUnauthorized ? safeFetch : fetchApi;
   const filtered = filteredSearchUrl('list', {type,libraryId,page,limit,search,sort,genres,tags,advanced,filterMode,includeHasMetadata,readFilter});
   if (filtered) return readJsonWithStatus(await request(filtered,{cache:'no-store',signal}));
@@ -168,7 +171,8 @@ export async function fetchBooksList({type, libraryId, page, limit, append, sear
   const groupByQuery = groupBy ? `&group_by=${encodeURIComponent(groupBy)}` : '';
   const authorKeyQuery = authorKey ? `&author_key=${encodeURIComponent(authorKey)}` : '';
   const metadataQuery = (includeHasMetadata ? '&include_has_metadata=1' : '') + `&read_filter=${encodeURIComponent(readFilter)}`;
-  const url = `/api/media/list?type=${type}&library_id=${libraryId}&page=${page}&limit=${limit}${searchQuery}${sortQuery}${genresQuery}${tagsQuery}${groupByQuery}${authorKeyQuery}${metadataQuery}&_=${Date.now()}`;
+  const snapshotQuery = snapshot ? `&snapshot=${encodeURIComponent(snapshot)}` : '';
+  const url = `/api/media/list?type=${type}&library_id=${libraryId}&page=${page}&limit=${limit}${searchQuery}${sortQuery}${genresQuery}${tagsQuery}${groupByQuery}${authorKeyQuery}${metadataQuery}${snapshotQuery}&_=${Date.now()}`;
   const res = await request(url, {cache: 'no-store', signal});
   return readJsonWithStatus(res);
 }
@@ -239,8 +243,9 @@ async function readRatingResponse(res) {
   return data;
 }
 
-// 상세 페이지 헤더의 정적 점수 별을 대체할 커뮤니티 별점 위젯 조회. 활성 provider가 없으면 404
-// (http_status 404)이고, 화면은 이 경우 정적 별을 그대로 둔다.
+// 상세 페이지 헤더의 정적 점수 별을 대체할 별점(평균·인원·내 별점) 조회. 일반·성인 서재는 앱의 별점이 답하고,
+// 오디오북·영상 강좌는 별점 플러그인이 있을 때만 답한다. 별점을 쓸 수 없으면(플러그인 없음, 관리자가 끔 ratings_disabled)
+// 404(http_status 404)이고, 화면은 이 경우 정적 별을 그대로 둔다.
 export async function fetchRatingWidget(type, context) {
   const params = new URLSearchParams({
     type,
@@ -269,7 +274,7 @@ export async function submitRating(type, context, rating) {
     }),
   });
   const result = await readRatingResponse(res);
-  if (res.ok && result.success) window.dispatchEvent(new CustomEvent('bookoasis:rating-changed', {detail: {type}}));
+  if (res.ok && result.success) window.dispatchEvent(new CustomEvent('kiwiki:rating-changed', {detail: {type}}));
   return result;
 }
 
@@ -343,6 +348,15 @@ export async function editLibrary(formData) {
 
 export async function deleteLibrary(formData) {
   const res = await safeFetch('/api/media/libraries/delete', {
+    method: 'POST',
+    body: formData
+  });
+  return readJsonWithStatus(res);
+}
+
+// Queues a move between the General and Adult collections (form: id, from_type, to_type).
+export async function transferLibrary(formData) {
+  const res = await safeFetch('/api/media/libraries/transfer', {
     method: 'POST',
     body: formData
   });
@@ -548,7 +562,9 @@ export async function markBookAsUnread(type, bookId, options = {}) {
   });
   const result = await readJsonWithStatus(res);
   if (!res.ok) throw new ApiRequestError(result.error, result);
-  if (result.success) {
+  // TXT/EPUB keep a local resume position per book. Audiobook and video ids live in other DBs, so their
+  // numbers must not clear a book's saved position.
+  if (result.success && (type === 'general' || type === 'adult')) {
     const affectedIds = new Set([bookId, ...(Array.isArray(result.affected_book_ids) ? result.affected_book_ids : [])]
       .map(value => String(value ?? '').trim()).filter(Boolean));
     try {
@@ -754,9 +770,53 @@ export async function fetchSystemSettings() {
 
 // 관리자 여부와 무관하게 모든 로그인 사용자가 조회 가능한 공개 UI 설정값
 // (사이드바 표시, 스마트 추천 사용 여부 등 화면 동작에 필요한 값만 포함)
+// 첫 화면은 언어팩을 받는 동안 공개 설정도 받기 시작한다(tab_media_library.js). 다음 fetchPublicUiSettings() 한 번이
+// 그 응답을 쓴다. 실패도 그 호출이 받는다.
+let publicUiSettingsPrefetch = null;
+export function prefetchPublicUiSettings() {
+  if (!publicUiSettingsPrefetch) {
+    publicUiSettingsPrefetch = fetchApi('/api/media/settings/public').then((res) => readJsonWithStatus(res));
+    publicUiSettingsPrefetch.catch(() => {});
+  }
+  return publicUiSettingsPrefetch;
+}
+
 export async function fetchPublicUiSettings() {
+  const early = publicUiSettingsPrefetch;
+  if (early) {
+    publicUiSettingsPrefetch = null;
+    return early;
+  }
   const res = await fetchApi('/api/media/settings/public');
   return readJsonWithStatus(res);
+}
+
+// 상세 화면(코어, 내장 Rabbit)이 별점을 조회할지 정한다. 별점이 꺼진 줄 아는 탭은 조회하지 않는다(서버도 404로
+// 거절하고 콘솔 오류가 남는다). 그 사이 관리자가 다시 켰을 수 있으므로, 공개 설정을 마지막으로 읽은 지
+// (state.publicSettingsReadAt, settings/general.js가 적는다) 1분이 지났으면 공개 설정을 한 번 다시 읽고 그 값을 쓴다.
+// 켜진 줄 알면 묻지 않는다(그때는 별점 조회의 답이 서버의 결정이다). 다시 읽기가 실패하면 지금 값을 쓰고 1분 동안 묻지 않는다.
+const RATINGS_SETTING_MAX_AGE_MS = 60 * 1000;
+let ratingsSettingRead = null;
+let ratingsSettingAskedAt = 0;
+
+export function refreshRatingsEnabled() {
+  if (state.ratingsEnabled !== false) return Promise.resolve(true);
+  if (!ratingsSettingRead) {
+    const now = Date.now();
+    const lastRead = Math.max(Number(state.publicSettingsReadAt) || 0, ratingsSettingAskedAt);
+    if (now - lastRead < RATINGS_SETTING_MAX_AGE_MS) return Promise.resolve(false);
+    ratingsSettingAskedAt = now;
+    ratingsSettingRead = fetchPublicUiSettings().then((res) => {
+      if (!res?.success || !res.settings) return;
+      // 값이 없으면 서버 기본값(켜짐)이다(services/rating_service.py enabled()).
+      const value = String(res.settings.RATINGS_ENABLED ?? '1');
+      state.publicSettingsReadAt = Date.now();
+      // 뷰어를 닫을 때 state.systemSettings를 다시 적용하므로(viewer/lifecycle_controller.js) 그 값도 맞춘다.
+      if (state.systemSettings) state.systemSettings.RATINGS_ENABLED = value;
+      state.ratingsEnabled = value !== '0';
+    }).catch(() => {}).finally(() => { ratingsSettingRead = null; });
+  }
+  return ratingsSettingRead.then(() => state.ratingsEnabled !== false);
 }
 
 // 호출한 사용자 본인의 설정 오버라이드 + 전역 기본값을 병합한 유효값 조회
@@ -793,6 +853,7 @@ export async function fetchUserSettings({ fresh = false } = {}) {
   return JSON.parse(JSON.stringify(await userSettingsRequest));
 }
 
+// Fonts in static/fonts/custom (any signed-in user); no-store so a newly added font shows on reopen.
 export async function fetchCustomFonts() {
   return requestJson('/api/media/fonts', { cache: 'no-store' });
 }

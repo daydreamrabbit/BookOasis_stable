@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from repositories.category_lifecycle import LibraryNotWritable
 from repositories.category_repository import CategoryRepository
 from tools.scanner import scan_library_covers_only
 from datetime import datetime
@@ -31,6 +32,15 @@ class CoverScanService:
 
             msg = f"표지 전용 스캔 성공 완료 - DB={db_type}, LibraryID={library_id}, 소요시간={duration:.2f}초"
             print(f"[CoverScanner-Trigger] ✅ {msg}")
+            write_scan_log(msg)
+        except LibraryNotWritable:
+            # A category delete or move owns the library; nothing was written.
+            try:
+                CategoryRepository.update_library_scan_status(db_type, library_id, 'ready')
+            except Exception:
+                pass
+            msg = f"표지 전용 스캔 건너뜀 - DB={db_type}, LibraryID={library_id}: 서재를 삭제하거나 옮기는 중입니다."
+            print(f"[CoverScanner-Trigger] {msg}")
             write_scan_log(msg)
         except Exception as e:
             # 3. 실패 시 'failed' 기록

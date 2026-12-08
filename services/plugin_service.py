@@ -8,7 +8,7 @@ from pathlib import Path
 import ast
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from builtin_providers import RABBIT_PROVIDER_ID
+from builtin_providers import RABBIT_PROVIDER_ID, superseded_feature
 from utils import file_lock
 from utils.http_errors import failure_details
 from utils.i18n import _t
@@ -96,7 +96,7 @@ class PluginService:
 
     @classmethod
     def _fetch_text(cls, url, timeout=8):
-        req = Request(url, headers={'User-Agent': 'BookOasis/1.0'})
+        req = Request(url, headers={'User-Agent': 'Kiwiki/1.0'})
         with urlopen(req, timeout=timeout) as resp:
             return resp.read().decode('utf-8', errors='replace')
 
@@ -155,7 +155,7 @@ class PluginService:
 
         results = []
         for name in sorted(os.listdir(samples_root)):
-            if name.startswith('__') or name.casefold() == RABBIT_PROVIDER_ID:
+            if name.startswith('__') or name.casefold() == RABBIT_PROVIDER_ID or superseded_feature(name):
                 continue
             try:
                 plugin_dir = cls._get_sample_plugin_dir(name)
@@ -181,6 +181,9 @@ class PluginService:
             return False, {'error': _t('api.plugin_request.invalid_id'), 'error_code': 'plugin_id_invalid'}
         if plugin_id.casefold() == RABBIT_PROVIDER_ID:
             return False, {'error': _t('api.plugin_request.builtin_install'), 'error_code': 'builtin_plugin', 'builtin': True}
+        if superseded_feature(plugin_id):
+            return False, {'error': _t('api.plugin_request.builtin_feature'), 'error_code': 'builtin_feature',
+                           'builtin': True, 'feature': superseded_feature(plugin_id)}
 
         source_dir = cls._get_sample_plugin_dir(plugin_id)
         if not os.path.isdir(source_dir):
@@ -250,8 +253,12 @@ class PluginService:
         provider = manifest.get('provider')
         raw_base_url = str(manifest.get('raw_base_url', '')).strip().rstrip('/')
         if provider == 'github-raw' and raw_base_url and raw_base_url == _LEGACY_SAMPLE_ORIGINS.get(plugin_id):
-            provider = 'bookoasis-release'
-        if provider not in ('github-raw', 'bookoasis-release'):
+            provider = 'kiwiki-release'
+        # Installed plugins keep the manifest they were installed with, so both names of the
+        # release provider are accepted and treated as the current one.
+        if provider in ('kiwiki-release', 'bookoasis-release'):  # kiwiki-rename: keep
+            provider = 'kiwiki-release'
+        if provider not in ('github-raw', 'kiwiki-release'):
             raise SampleUpdateValidationError('Unsupported plugin update provider')
         files = manifest.get('files') or []
         version_file = str(manifest.get('version_file', 'VERSION')).strip() or 'VERSION'
@@ -274,7 +281,7 @@ class PluginService:
         except ValueError as error:
             raise SampleUpdateValidationError('Invalid sample update manifest path') from error
 
-        if provider == 'bookoasis-release':
+        if provider == 'kiwiki-release':
             bundle_dir = cls._get_sample_plugin_dir(plugin_id)
             # Older manifests omitted the screens used by the packaged Python module.
             for name in ('index.html', 'style.css', 'script.js'):
@@ -300,6 +307,9 @@ class PluginService:
             return False, {'error': _t('api.plugin_request.invalid_id'), 'error_code': 'plugin_id_invalid'}
         if plugin_id.casefold() == RABBIT_PROVIDER_ID:
             return False, {'error': _t('api.plugin_request.builtin_update'), 'error_code': 'builtin_plugin', 'builtin': True}
+        if superseded_feature(plugin_id):
+            return False, {'error': _t('api.plugin_request.builtin_feature'), 'error_code': 'builtin_feature',
+                           'builtin': True, 'feature': superseded_feature(plugin_id)}
 
         from services.metadata_factory import MetadataFactory
 
@@ -327,7 +337,7 @@ class PluginService:
             version_key=spec['version_key'],
         )
         bundle_dir = None
-        if spec['provider'] == 'bookoasis-release':
+        if spec['provider'] == 'kiwiki-release':
             bundle_dir = cls._get_sample_plugin_dir(plugin_id)
         if bundle_dir:
             source_version = provider_path(bundle_dir, spec['version_file'])
@@ -404,7 +414,7 @@ class PluginService:
     def _replace_update_files(plugin_dir, downloaded):
         # Stage the entire package before changing it. VERSION is committed last so
         # an interrupted process can safely retry against the old version.
-        with tempfile.TemporaryDirectory(dir=plugin_dir, prefix='.bookoasis-update-') as staging:
+        with tempfile.TemporaryDirectory(dir=plugin_dir, prefix='.kiwiki-update-') as staging:
             files = []
             for index, (name, content) in enumerate(downloaded.items()):
                 target = provider_path(plugin_dir, name)

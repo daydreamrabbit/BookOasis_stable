@@ -1,14 +1,28 @@
 <section class="ds" aria-label="도서 상세">
   <div class="ds-backdrop" aria-hidden="true"><div class="ds-colorscape"><img data-colorscape-image alt=""></div></div>
   <div class="ds-banner" data-banner hidden aria-hidden="true"><img alt=""></div>
-  <div class="ds-page">
+  <main class="ds-page">
+    <!-- 보류 안내와 제목은 사이드바보다 앞에 둔다. 상세를 열면 키보드 초점이 제목으로 가고(script.js focusTitleWhenLost)
+         다음 Tab이 '정보'(좁은 화면)·도서 메뉴·읽기 단추로 이어진다. 화면에서는 CSS가 둘을 본문 열 맨 위에 놓는다. -->
+    <section class="ds-metadata-hold" data-metadata-hold hidden aria-label="자동 메타데이터 수집 보류">
+      <div class="ds-metadata-hold-head">
+        <div><strong>자동 메타데이터 적용 보류</strong><p>동명 작품 후보의 작가가 달라 직접 확인이 필요합니다.</p></div>
+        <div class="ds-metadata-hold-actions">
+          <button type="button" class="ds-button" data-action="metadata-search-toggle">후보 확인</button>
+          <button type="button" class="ds-button ds-primary" data-action="metadata-confirm-same-work">동일 작품</button>
+        </div>
+      </div>
+      <ul data-metadata-hold-candidates></ul>
+    </section>
+
+    <header class="ds-heading">
+      <div class="ds-library-path" data-library-path></div>
+      <h1 data-title tabindex="-1"></h1>
+      <p class="ds-original-title" data-original-title hidden></p>
+    </header>
+
     <aside class="ds-sidebar">
-      <!-- 상세를 연 화면으로 돌아간다. 처리와 이름(돌아갈 곳)은 코어 static/js/detail/index.js가 맡는다. -->
-      <button type="button" class="ds-back" data-role="detail-back-to-list">
-        <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
-        <span data-detail-back-label>목록으로 돌아가기</span>
-      </button>
-      <!-- 좁은 화면에서 돌아가기 단추와 같은 줄에 보인다. 키보드 순서도 그 줄을 따르도록 여기에 둔다. -->
+      <!-- 좁은 화면에서 맨 윗줄 오른쪽(서재 경로 옆)에 보인다. 제목 다음 키보드 순서가 되도록 사이드바 맨 앞에 둔다. -->
       <button type="button" class="ds-mobile-info-toggle" data-action="mobile-info-toggle" aria-expanded="false" aria-controls="ds-info-panel">정보</button>
       <div class="ds-cover">
         <img data-cover alt="">
@@ -76,25 +90,7 @@
       <p class="ds-notice" data-notice role="status" aria-live="polite" hidden></p>
     </aside>
 
-    <main class="ds-main">
-      <section class="ds-metadata-hold" data-metadata-hold hidden aria-label="자동 메타데이터 수집 보류">
-        <div class="ds-metadata-hold-head">
-          <div><strong>자동 메타데이터 적용 보류</strong><p>동명 작품 후보의 작가가 달라 직접 확인이 필요합니다.</p></div>
-          <div class="ds-metadata-hold-actions">
-            <button type="button" class="ds-button" data-action="metadata-search-toggle">후보 확인</button>
-            <button type="button" class="ds-button ds-primary" data-action="metadata-confirm-same-work">동일 작품</button>
-          </div>
-        </div>
-        <ul data-metadata-hold-candidates></ul>
-      </section>
-
-      <header class="ds-heading">
-        <div class="ds-library-path" data-library-path></div>
-        <h1 data-title></h1>
-        <p class="ds-original-title" data-original-title hidden></p>
-      </header>
-
-
+    <div class="ds-main">
       <section class="ds-description" aria-label="책 소개">
         <div class="ds-section-heading ds-description-heading">
           <div><h2>작품 소개</h2></div>
@@ -182,7 +178,7 @@
         </div>
         <div class="ds-books" data-recommendations></div>
       </section>
-    </main>
-  </div>
+    </div>
+  </main>
   <div class="ds-mobile-info-backdrop" data-mobile-info-backdrop hidden></div>
 </section>

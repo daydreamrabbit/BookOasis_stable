@@ -27,7 +27,7 @@ if [ "$PUID" -ne 0 ]; then
     fi
 fi
 
-# Validate every BookOasis bind target on each container start. Compose's
+# Validate every Kiwiki bind target on each container start. Compose's
 # volume-check service performs the same check before initial startup; this
 # second layer also protects direct container restarts.
 echo "[Entrypoint] Checking configured bind-mounted paths..."
@@ -183,7 +183,7 @@ else
         echo "   chmod 664 <host_db_path>/*.db 2>/dev/null || true"
         echo ""
         echo " Synology NAS 예시:"
-        echo "   chmod -R 755 /path/to/bookoasis/db"
+        echo "   chmod -R 755 /volume1/docker/BookOasis/db"
         echo ""
         echo " 또는 docker-compose.yml에 PUID/PGID를 설정하세요:"
         echo "   environment:"
@@ -212,7 +212,7 @@ fi
 
 # ── [최신 스키마 강제 동기화 의무화] ──
 echo "[Entrypoint] 데이터베이스 최신 스키마 자동 동기화(db_schema_updater.py) 실행 중..."
-unset BOOKOASIS_SCHEMA_BOOT_RECEIPT
+unset KIWIKI_SCHEMA_BOOT_RECEIPT BOOKOASIS_SCHEMA_BOOT_RECEIPT  # kiwiki-rename: keep (never trust an inherited receipt under either name)
 if schema_boot_receipt=$(python3 tools/db_schema_updater.py --startup-receipt); then
     echo "[Entrypoint] ✅ 최신 스키마 동기화 완료."
 else
@@ -243,7 +243,7 @@ if [ "$PUID" -ne 0 ]; then
     
     # gosu를 사용하여 권한을 강등한 후 명령어 실행 (백그라운드)
     echo "[Entrypoint] Starting application as media_user..."
-    BOOKOASIS_SCHEMA_BOOT_RECEIPT="$schema_boot_receipt" gosu media_user "$@" &
+    KIWIKI_SCHEMA_BOOT_RECEIPT="$schema_boot_receipt" gosu media_user "$@" &
     WEB_PID=$!
     WEB_IDENTITY=$(child_identity "$WEB_PID")
 else
@@ -255,7 +255,7 @@ else
     start_worker_after_health ""
     
     # 백그라운드 구동
-    BOOKOASIS_SCHEMA_BOOT_RECEIPT="$schema_boot_receipt" "$@" &
+    KIWIKI_SCHEMA_BOOT_RECEIPT="$schema_boot_receipt" "$@" &
     WEB_PID=$!
     WEB_IDENTITY=$(child_identity "$WEB_PID")
 fi

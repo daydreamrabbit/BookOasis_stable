@@ -83,7 +83,7 @@ YES24_WEB_NOVEL_SECTIONS = frozenset({
 # ``new books`` and ``scan completed`` events are intentionally independent in
 # the core).  Automatic collection must therefore serialize its database and
 # remote-provider work.  The lock is process-local, which is sufficient for a
-# single BookOasis worker and avoids starting a second nested daemon thread.
+# single Kiwiki worker and avoids starting a second nested daemon thread.
 _AUTO_COLLECT_LOCK = threading.Lock()
 _COMPLETION_SCAN_MARKERS = deque(maxlen=512)
 _COVER_PREFERENCE_LOCK = threading.Lock()
@@ -568,7 +568,7 @@ def _kyobo_product_url(code):
 def _metadata_book_folder_identity(value, content_kind):
     """Split a media folder's ``시리즈명 [작가명]`` convention.
 
-    BookOasis stores the folder basename as ``series_name``.  For book
+    Kiwiki stores the folder basename as ``series_name``.  For book
     libraries, manga, novels, and webtoons, a trailing bracket group can be
     the author's disambiguator.  Known source/status/resolution markers keep
     their previous meaning and are not treated as authors.
@@ -1246,16 +1246,92 @@ def _read_series_dates(gateway, key):
         return {}
 
 
+_COMPLETION_NOTE = re.compile(r'완결|完結|^\s*(?:완|完|end|fin)\s*$', re.I)
+
+
+def _local_file_name(value):
+    """The file name of a local or Google Drive path (Drive appends ``?gid=<id>``)."""
+    return os.path.basename(str(value or '').split('?gid=', 1)[0].replace('\\', '/'))
+
+
+def _file_chapter_range(name):
+    """Read a trailing chapter range such as ``1-351 (완결)`` from a file name.
+
+    Mirrors ``fileChapterRange`` in the Rabbit detail script: a pair glued to
+    a preceding number and dash is a date or ISBN tail, and a range must start
+    at 1 or later and not run backwards. Returns ``(start, end, completed)``.
+    """
+    base = _local_file_name(name)
+    base = re.sub(r'\.(?:txt|epub3?|pdf|html?|mobi|azw3?)$', '', base, flags=re.I).strip()
+    match = re.search(
+        r'(?<!\d)(?<!\d[-~～–—−])(\d{1,7})\s*[-~～–—−]\s*(\d{1,7})(?:\s*(?:화|회))?'
+        r'((?:\s*(?:\([^)]*\)|\[[^\]]*\]|【[^】]*】))*)\s*$', base)
+    if not match:
+        return None
+    start, end = int(match.group(1)), int(match.group(2))
+    if not 0 < start <= end <= 1000000:
+        return None
+    notes = re.findall(r'[(\[【]([^)\]】]*)[)\]】]', match.group(3) or '')
+    return start, end, any(_COMPLETION_NOTE.search(note) for note in notes)
+
+
+def _novel_file_kind(row):
+    """Classify a novel file as ``volume``, ``episodes`` (a bundle) or ``''``.
+
+    The same split the Rabbit detail uses for its holdings rows: a name with
+    ``N권`` or ``Vol.N`` is a volume, a chapter range or ``N화`` without one
+    is an episode bundle, and any other non-TXT file is a volume.
+    """
+    names = [_local_file_name(row.get(key)) for key in ('file_path', 'title_alias', 'title')]
+    names = [name for name in names if name]
+    if any(re.search(r'(?<!\d)\d+(?:\.\d+)?\s*권', name)
+           or re.search(r'(?<![a-z])vol(?:ume)?\.?\s*\d', name, re.I) for name in names):
+        return 'volume'
+    if any(_file_chapter_range(name) or re.search(r'(?<!\d)\d+\s*화(?!\d)', name) for name in names):
+        return 'episodes'
+    extension = os.path.splitext(_local_file_name(row.get('file_path')))[1].casefold()
+    return 'volume' if extension and extension != '.txt' else ''
+
+
+def _novel_volume_held(rows):
+    """Whether a novel series holds only volumes (a single-volume edition).
+
+    No episode bundle, and either a volume named ``N권``/``Vol.N`` or at least
+    two volume files. Other files must be unnumbered TXT extras. A serial's
+    chapter total does not describe such a series.
+    """
+    rows = list(rows or ())
+    kinds = [_novel_file_kind(row) for row in rows]
+    if not rows or 'episodes' in kinds:
+        return False
+    volumes = [row for row, kind in zip(rows, kinds) if kind == 'volume']
+    named = any(_row_explicit_volume_key(row) or re.search(
+        r'(?<![a-z])vol(?:ume)?\.?\s*\d', _local_file_name(row.get('file_path')), re.I)
+        for row in volumes)
+    if not (named or len(volumes) >= 2):
+        return False
+    return all(kind == 'volume' or not re.search(
+        r'\d', os.path.splitext(_local_file_name(row.get('file_path') or row.get('title')))[0])
+        for row, kind in zip(rows, kinds))
+
+
 def _chapter_file_coverage(files, total):
-    """Compare positive episode numbers; episode zero is an optional prologue."""
+    """Compare positive episode numbers; episode zero is an optional prologue.
+
+    When a file name marks the work complete (``1-351 (완결)``), the files'
+    last chapter is the total: a provider total that differs, such as 352 with
+    a prologue or notice counted, would otherwise show a chapter the files do
+    not number.
+    """
     try:
         total = int(total)
     except (ValueError, TypeError):
         return {}
     if not 0 < total <= 1000000:
         return {}
-    intervals = []
+    ranges = []
     unknown = False
+    completed = False
     for row in files:
         if str(row.get('file_format') or '').lower() not in {'txt', 'text', 'epub'}:
             unknown = True
@@ -1269,8 +1345,12 @@ def _chapter_file_coverage(files, total):
         if end < start:
             unknown = True
             continue
-        if end >= 1 and start <= total:
-            intervals.append((max(1, start), min(total, end)))
+        ranges.append((start, end))
+        completed = completed or bool((_file_chapter_range(name) or (0, 0, False))[2])
+    if completed and ranges:
+        total = max(end for _start, end in ranges)
+    intervals = [(max(1, start), min(total, end)) for start, end in ranges
+                 if end >= 1 and start <= total]
     merged = []
     for start, end in sorted(intervals):
         if merged and start <= merged[-1][1] + 1:
@@ -1639,7 +1719,7 @@ def _load_core_dependencies():
         from api import auth as auth_api
     except ImportError as exc:
         return None, (
-            f'Rabbit Plugins {PLUGIN_VERSION} requires BookOasis core main '
+            f'Rabbit Plugins {PLUGIN_VERSION} requires Kiwiki core main '
             f'{REQUIRED_CORE_COMMIT} or later; api.auth could not be loaded ({exc}).'
         )
 
@@ -1669,9 +1749,9 @@ def _load_core_dependencies():
     if missing:
         missing_names = ', '.join(missing)
         return None, (
-            f'Rabbit Plugins {PLUGIN_VERSION} requires BookOasis core main '
+            f'Rabbit Plugins {PLUGIN_VERSION} requires Kiwiki core main '
             f'{REQUIRED_CORE_COMMIT} or later. Missing core API: {missing_names}. '
-            'Please update BookOasis or switch to the core detail renderer.'
+            'Please update Kiwiki or switch to the core detail renderer.'
         )
     return dependencies, None
 
@@ -1829,6 +1909,7 @@ def _metadata_source_variant_score(candidate, content_kind, book_type):
         for key in ('title', 'variant_label', 'genre')
     ).casefold()
     url = str(candidate.get('url') or '').casefold()
+    kind = _metadata_content_kind(content_kind)
     score = 0
     if source == 'ridi':
         if book_type == 'webtoon' and '웹툰' in title:
@@ -1839,6 +1920,15 @@ def _metadata_source_variant_score(candidate, content_kind, book_type):
             score += 4
         elif book_type == 'novel' and ('소설' in title or '라이트노벨' in title):
             score += 4
+    elif source == 'naver' and kind == 'novel':
+        # Naver Series lists a novel's serial and e-book editions under
+        # /novel/. The edition the file names carry is only a preference.
+        if '/novel/' in urlparse(url).path:
+            score += 4
+        chapters, volumes = _naver_edition_markers(candidate.get('title'))
+        if (book_type == 'single' and volumes and not chapters
+                or book_type == 'series' and chapters and not volumes):
+            score += 2
     elif source == 'naver':
         path = urlparse(url).path
         expected = {
@@ -1853,6 +1943,13 @@ def _metadata_source_variant_score(candidate, content_kind, book_type):
     return score
 
 
+def _naver_edition_markers(title):
+    """Return whether a Naver Series title marks chapters and volumes."""
+    title = str(title or '').casefold()
+    return (bool(re.search(r'(?:총\s*\d+\s*화|웹툰|연재)', title)),
+            bool(re.search(r'(?:총\s*\d+\s*권|단행본)', title)))
+
+
 def _metadata_source_variant_allowed(candidate, content_kind, book_type):
     """Reject a clearly different Naver product type during auto collection."""
     source = str(candidate.get('source') or '').casefold()
@@ -1861,13 +1958,61 @@ def _metadata_source_variant_allowed(candidate, content_kind, book_type):
     title = str(candidate.get('title') or '').casefold()
     if re.search(r'(?:세트|합본)', title):
         return False
-    has_chapter_marker = bool(re.search(r'(?:총\s*\d+\s*화|웹툰|연재)', title))
-    has_volume_marker = bool(re.search(r'(?:총\s*\d+\s*권|단행본)', title))
+    if _metadata_content_kind(content_kind) == 'novel':
+        # A novel's file names select its e-book or serial edition only as a
+        # preference (_metadata_source_variant_score). Naver titles without a
+        # count marker, or a held serial for volume files, stay candidates.
+        return True
+    has_chapter_marker, has_volume_marker = _naver_edition_markers(title)
     if book_type == 'single':
         return has_volume_marker and not has_chapter_marker
     if book_type in {'series', 'webtoon'}:
         return has_chapter_marker and not has_volume_marker
     return True
+
+
+_SERIAL_NOVEL_SOURCES = frozenset({'kakaopage', 'munpia', 'novelpia'})
+
+
+def _metadata_candidate_edition(candidate):
+    """Return ``serial``, ``volume`` or ``''`` from a candidate's clear edition marker."""
+    source = str(candidate.get('source') or '').casefold()
+    if source in _SERIAL_NOVEL_SOURCES:
+        return 'serial'
+    if source == 'naver':
+        chapters, volumes = _naver_edition_markers(candidate.get('title'))
+    elif source == 'ridi':
+        values = candidate.get('metadata') if isinstance(candidate.get('metadata'), dict) else {}
+        text = ' '.join(str(value or '') for value in (
+            candidate.get('title'), candidate.get('variant_label'), candidate.get('genre'),
+            values.get('genre'))).casefold()
+        # Ridi files a serial under 웹소설 or 연재 and an e-book under '… e북'.
+        volumes = 'e북' in text or '단행본' in text
+        chapters = '연재' in text or ('웹소설' in text and not volumes)
+    else:
+        return ''
+    if chapters and not volumes:
+        return 'serial'
+    if volumes and not chapters:
+        return 'volume'
+    return ''
+
+
+def _order_selected_by_edition(selected, content_kind, book_type):
+    """Put novel candidates whose edition contradicts the files last.
+
+    The configured source order decides which provider's fields win. For a
+    novel whose file names mark its edition, a provider that only had the
+    other edition (a serial for 권 files, an e-book for 화 files) no longer
+    wins over a later provider with the matching edition; it still fills
+    fields the others lack. The order is otherwise unchanged.
+    """
+    if _metadata_content_kind(content_kind) != 'novel' or book_type not in ('single', 'series'):
+        return selected
+    other = 'serial' if book_type == 'single' else 'volume'
+    return sorted(selected, key=lambda candidate: (
+        str(candidate.get('source') or '').casefold() != 'series_db'
+        and _metadata_candidate_edition(candidate) == other))
 
 
 def _volume_number(value):
@@ -3188,7 +3333,16 @@ def _metadata_book_type(content_kind, title='', file_path=''):
             return 'single'
         return 'webtoon'
     if kind == 'novel':
-        if volume_file or '단행본' in text or 'e북' in text:
+        # A series can hold both kinds of names: TXT episode bundles beside an
+        # EPUB side story, or EPUB volumes beside a TXT extra. The kind most
+        # file names carry wins, and a tie goes to the serial, whose chapter
+        # total the episode coverage uses.
+        names = file_name or title_text
+        episode_names = len(re.findall(r'(?<!\d)\d+(?:[.,]\d+)?\s*화(?:\D|$)', names, re.I))
+        volume_names = len(re.findall(r'(?<!\d)\d+(?:[.,]\d+)?\s*권(?:\D|$)', names, re.I))
+        if episode_names and episode_names >= volume_names:
+            return 'series'
+        if volume_names or volume_file or '단행본' in text or 'e북' in text:
             return 'single'
         if episode_file or '연재' in text:
             return 'series'
@@ -3383,6 +3537,10 @@ def _remote_search_page(source, query, content_kind, book_type='', limit=8,
     url = url_override or _remote_source_url(source, query, content_kind, book_type)
     if not url:
         return []
+    # File names can select a novel's e-book (single) or serial (series)
+    # edition. Ridi's novel tabs still mix in comic editions, so a novel
+    # library keeps the novel category filter and labels for every edition.
+    ridi_type = 'novel' if _metadata_content_kind(content_kind) == 'novel' else book_type
     try:
         import requests
         from . import ridi_http
@@ -3423,7 +3581,7 @@ def _remote_search_page(source, query, content_kind, book_type='', limit=8,
             # product in the same ``books`` array.  Automatic collection only
             # accepts exact titles; manual searches may use a shortened title.
             if (len(title) < 2 or _metadata_variant_excluded(title)
-                    or not _ridi_book_type_allowed(book_type, title, book, item)
+                    or not _ridi_book_type_allowed(ridi_type, title, book, item)
                     or not _metadata_title_matches(query, title,
                                                     allow_partial=allow_partial)):
                 continue
@@ -3444,7 +3602,7 @@ def _remote_search_page(source, query, content_kind, book_type='', limit=8,
             result.append({
                 'id': f'ridi:{book_id}', 'title': title[:500], 'url': href, 'link': href,
                 'source': 'ridi', 'source_label': METADATA_SOURCE_LABELS['ridi'],
-                'variant_label': _ridi_variant_label(title, book, item, book_type),
+                'variant_label': _ridi_variant_label(title, book, item, ridi_type),
                 'author': _join_terms(authors),
                 'publisher': str(publication.get('name') or item.get('publisher') or '').strip(),
                 'genre': category_genres,
@@ -3479,7 +3637,7 @@ def _remote_search_page(source, query, content_kind, book_type='', limit=8,
         seen.add(href)
         # The search page's og:image is a site-wide logo, not a product cover.
         cover = ''
-        variant_label = _ridi_variant_label(title, book_type=book_type) if source == 'ridi' else ''
+        variant_label = _ridi_variant_label(title, book_type=ridi_type) if source == 'ridi' else ''
         if source == 'naver':
             cover = _naver_search_cover(response.text, href)
             variant_label = _naver_variant_label(content_kind, title, href)
@@ -3981,7 +4139,8 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
 
     from services.media_settings_service import LEGACY_CONFIG_SCHEMA as config_schema
     detail_view = {'title': '통합 작품 상세', 'sessions': ['general', 'adult', 'audiobook', 'video'], 'initial_data_mode': 'files'}
-    rating_widget = {'title': '성인도서 별점', 'order': 10, 'sessions': ['adult']}
+    # Ratings for the general and adult libraries are built into the app
+    # (services/rating_service.py), which keeps reading this provider's adult keys.
     home_widget = {
         'title': '라이브러리별 신규 도서',
         'subtitle': '선택한 라이브러리의 최근 추가 작품',
@@ -4001,7 +4160,7 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
     def start_background_service(self, db_type):
         """Keep external cover overwrite authoritative after remote Lazy scans.
 
-        BookOasis starts this hook once per application worker.  A process-wide
+        Kiwiki starts this hook once per application worker.  A process-wide
         guard plus an advisory file lock leaves one lightweight reconciler for
         the whole container.  It reads only saved DB preferences and never
         repeats provider HTTP requests.
@@ -4048,116 +4207,6 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
             daemon=True,
         ).start()
 
-    def _adult_rating_scope(self, db_type, context):
-        if db_type != 'adult' or not has_request_context() or not session.get('user_id'):
-            return None, '성인도서 별점을 사용할 수 없습니다.'
-        if session.get('has_adult_access') != 1 or session.get('is_default_password') == 1:
-            return None, '성인도서 접근 권한이 없습니다.'
-        try:
-            book_id = int((context or {}).get('book_id'))
-            user_id = int(session['user_id'])
-        except (TypeError, ValueError):
-            return None, '별점을 매길 도서를 찾을 수 없습니다.'
-        if book_id < 1 or user_id < 1:
-            return None, '별점을 매길 도서를 찾을 수 없습니다.'
-        gateway = self.get_db_gateway('adult')
-        book = gateway.fetch_one(
-            'SELECT id, library_id, series_name, books_lv, genre, tags FROM books '
-            'WHERE id = ? AND COALESCE(is_deleted, 0) = 0', (book_id,))
-        if not book:
-            return None, '별점을 매길 도서를 찾을 수 없습니다.'
-        library_id = (context or {}).get('library_id')
-        if library_id not in (None, ''):
-            try:
-                if int(library_id) != int(book['library_id']):
-                    return None, '도서와 서재가 일치하지 않습니다.'
-            except (TypeError, ValueError):
-                return None, '서재 정보를 확인해 주세요.'
-        if session.get('role') != 'admin' and not gateway.fetch_one(
-            'SELECT 1 AS allowed FROM user_category_permissions '
-            'WHERE user_id = ? AND library_id = ? AND has_access = 1',
-            (user_id, book['library_id'])):
-            return None, '이 서재에 접근할 수 없습니다.'
-        from services.content_rating_service import ContentRatingService
-        try:
-            max_level = int(session.get('content_rating_max', 18))
-        except (TypeError, ValueError):
-            max_level = 18
-        level = ContentRatingService.compute_effective_level(
-            book.get('books_lv'), book.get('genre'), book.get('tags'))
-        if level > max_level:
-            return None, '이 도서의 연령등급을 볼 수 없습니다.'
-        identity = json.dumps([int(book['library_id']), str(book['series_name'])], ensure_ascii=False)
-        series_hash = hashlib.sha256(identity.encode()).hexdigest()
-        return (gateway, f'rabbit_plugins:adult_rating:{series_hash}:', user_id), ''
-
-    @staticmethod
-    def _adult_rating_summary(gateway, prefix, user_id):
-        escaped = prefix.replace('!', '!!').replace('%', '!%').replace('_', '!_') + '%'
-        rows = gateway.fetch_all(
-            "SELECT `key`, `value` FROM settings WHERE `key` LIKE ? ESCAPE '!'", (escaped,))
-        ratings = []
-        mine = None
-        own_key = prefix + str(user_id)
-        for row in rows:
-            try:
-                rating = float(row.get('value'))
-            except (TypeError, ValueError):
-                continue
-            if rating not in {step / 2 for step in range(1, 11)}:
-                continue
-            ratings.append(rating)
-            if row.get('key') == own_key:
-                mine = rating
-        return {'success': True, 'average': round(sum(ratings) / len(ratings), 1) if ratings else 0,
-                'count': len(ratings), 'my_rating': mine}
-
-    def get_rating_widget_data(self, db_type, context):
-        scope, error = self._adult_rating_scope(db_type, context)
-        if error:
-            return {'success': False, 'error': error}
-        return self._adult_rating_summary(*scope)
-
-    def get_sort_ratings(self, db_type):
-        if db_type != 'adult' or not has_request_context() or not session.get('user_id'):
-            return {'success': False, 'error': '별점 정렬 권한이 없습니다.'}
-        user = int(session['user_id'])
-        rows = self.get_db_gateway('adult').fetch_all(
-            "SELECT `key`,`value` FROM settings WHERE `key` LIKE ? ESCAPE '!'",
-            (f'rabbit!_plugins:adult!_rating:%:{user}',))
-        values = {}
-        for row in rows:
-            key = str(row.get('key') or '').split(':')
-            try:
-                value = float(row.get('value'))
-            except (ValueError, TypeError):
-                continue
-            if len(key) == 4 and key[3] == str(user) and len(key[2]) == 64 and value in {step / 2 for step in range(1, 11)}:
-                values[key[2]] = value
-        return {'success': True, 'identity': 'adult_series', 'ratings': values}
-
-    def submit_rating(self, db_type, context, rating):
-        scope, error = self._adult_rating_scope(db_type, context)
-        if error:
-            return {'success': False, 'error': error}
-        try:
-            value = float(rating)
-        except (TypeError, ValueError):
-            return {'success': False, 'error': '별점은 0.5점 단위로 선택해 주세요.'}
-        if value not in {step / 2 for step in range(1, 11)}:
-            return {'success': False, 'error': '별점은 0.5점 단위로 선택해 주세요.'}
-        gateway, prefix, user_id = scope
-        gateway.set_setting(prefix + str(user_id), str(value))
-        return self._adult_rating_summary(gateway, prefix, user_id)
-
-    def cancel_rating(self, db_type, context):
-        scope, error = self._adult_rating_scope(db_type, context)
-        if error:
-            return {'success': False, 'error': error}
-        gateway, prefix, user_id = scope
-        gateway.execute('DELETE FROM settings WHERE `key` = ?', (prefix + str(user_id),))
-        return self._adult_rating_summary(gateway, prefix, user_id)
-
     def search(self, db_type, query):
         return self.search_with_status(db_type, query)['results']
 
@@ -4193,9 +4242,10 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
 
     def _search_metadata(self, query, config, db_type='general', content_kind=None,
                          book_type='', manual=False, ebook_code='', author_hint='', refresh=False,
-                         yes24_edition='', original_title=''):
+                         yes24_edition='', original_title='', known_author=''):
         from . import ridi_http
         collection_history.priority_failed.set('')
+        collection_history.ridi_fallback.set(False)
         priority = next((source for source in _metadata_source_order(config)
                          if source != 'series_db' and _metadata_source_supports_kind(source, content_kind or 'manga')), '')
         ebook_code = _metadata_ebook_code(ebook_code or query)
@@ -4240,6 +4290,39 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
             and _metadata_source_supports_kind('ridi', content_kind)
             and ridi_http.cooling_down()
         )
+        # Without Ridi, the priority source, an automatic search has no Ridi
+        # card to cross-check a same-title work by another author, and its
+        # values would fill the fields first. Other providers stand in only
+        # for a known author (folder hint, or the author saved on the book).
+        fallback_author = '' if manual else (author_hint or str(known_author or '').strip())
+
+        def without_ridi(reason, wait=False):
+            """Go on without Ridi; False means the automatic search waits for it."""
+            nonlocal author_hint
+            collection_history.fetch_failed.set(True)
+            if not manual:
+                until = ridi_http.cooldown_until()
+                if until:
+                    collection_history.retry_not_before.set(max(
+                        float(collection_history.retry_not_before.get() or 0), until))
+            if manual or priority != 'ridi':
+                print(f'[RabbitPlugins-Metadata] ridi {reason}: 이 제공처만 건너뛰고 다음 제공처를 검색합니다.')
+                return True
+            if wait or not fallback_author:
+                collection_history.priority_failed.set('ridi')
+                print(f'[RabbitPlugins-Metadata] 우선 제공처 ridi {reason}: '
+                      + ('잠시 후 다시 조회합니다.' if wait else '작가를 알 수 없어 하위 제공처 적용 보류'))
+                return False
+            author_hint = fallback_author
+            collection_history.ridi_fallback.set(True)
+            print(f'[RabbitPlugins-Metadata] 우선 제공처 ridi {reason}: '
+                  f'작가 {fallback_author!r}의 작품만 다른 제공처에서 찾습니다.')
+            return True
+
+        if ridi_blocked and not manual and priority == 'ridi' and not fallback_author:
+            # Nothing could be applied, so do not query the other providers.
+            without_ridi('조회 대기 중')
+            return []
         # Manual searches must query every selected provider on every submit.
         # Caching a successful Naver response while Ridi is temporarily
         # unreachable makes the missing Ridi card look permanent for the next
@@ -4258,10 +4341,11 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
             if not _metadata_source_supports_kind(source, content_kind):
                 continue
             if source == 'ridi' and (ridi_blocked or ridi_http.cooling_down()):
-                collection_history.fetch_failed.set(True)
-                print('[RabbitPlugins-Metadata] ridi 조회 대기 중: 이 제공처만 건너뛰고 다음 제공처를 검색합니다.')
+                if not without_ridi('조회 대기 중'):
+                    return []
                 continue
             failure_token = collection_history.fetch_failed.set(False)
+            busy_token = ridi_http.busy.set(False) if source == 'ridi' else None
             if source in SOURCE_KINDS:
                 try:
                     candidates = search_additional_provider(
@@ -4338,14 +4422,22 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                               if source == 'ridi' else finder(query, bool(manual)))
             source_failed = collection_history.fetch_failed.get()
             collection_history.fetch_failed.reset(failure_token)
+            ridi_busy = False
+            if busy_token is not None:
+                ridi_busy = ridi_http.busy.get()
+                ridi_http.busy.reset(busy_token)
             if source_failed:
                 collection_history.fetch_failed.set(True)
                 if source == priority and source != 'ridi':
                     collection_history.priority_failed.set(source)
                     print(f'[RabbitPlugins-Metadata] 우선 제공처 {source} 조회 실패: 하위 제공처 적용 보류')
                     return []
-                if source == 'ridi':
-                    print('[RabbitPlugins-Metadata] ridi 조회 실패: 이 제공처만 건너뛰고 다음 제공처를 검색합니다.')
+                # Another worker holding Ridi's request gate is no outage:
+                # wait for Ridi rather than fill the fields from elsewhere.
+                if source == 'ridi' and not (
+                        without_ridi('요청 처리 중', wait=True) if ridi_busy
+                        else without_ridi('조회 실패')):
+                    return []
             for candidate in candidates:
                 if (author_hint and _metadata_candidate_author(candidate)
                         and not _metadata_author_matches(author_hint, _metadata_candidate_author(candidate))):
@@ -4356,8 +4448,14 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                 source = str(candidate.get('source') or '').casefold()
                 title_key = _metadata_match_key(
                     candidate.get('title') or (candidate.get('metadata') or {}).get('title'))
+                # A novel's Naver serial and e-book editions share a title key.
+                # Keep one of each, as for YES24, so automatic selection can
+                # prefer the edition the files carry and a manual search or a
+                # held candidate still finds the other.
                 work_key = ((source, title_key, _yes24_edition(candidate.get('title')))
                             if source == 'yes24' and title_key else
+                            (source, title_key, _naver_edition_markers(candidate.get('title')))
+                            if source == 'naver' and content_kind == 'novel' and title_key else
                             (source, title_key) if source in METADATA_SOURCES and source != 'series_db' and title_key
                             else None)
                 if work_key and work_key in seen_work_keys:
@@ -4566,7 +4664,27 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                         if source == 'ridi' and detail.get('_fetch_error'):
                             # Ridi detail failures must not hide a separately
                             # configured provider that can verify the same work.
+                            # The unread candidate is not applied, but its
+                            # search-card author still joins the same-title
+                            # author check below: an unavailable page is no
+                            # proof that another provider's work is this one.
+                            # When Ridi is the priority source, what the other
+                            # providers give only fills empty fields.
                             print('[RabbitPlugins-Metadata] ridi 상세 조회 실패: 해당 후보를 건너뛰고 다른 제공처 후보를 확인합니다.')
+                            if next((item for item in ordered_sources
+                                     if item != 'series_db'
+                                     and _metadata_source_supports_kind(item, content_kind or 'manga')),
+                                    '') == 'ridi':
+                                collection_history.ridi_fallback.set(True)
+                            author = _metadata_candidate_author(candidate)
+                            if author and not author_hint:
+                                identities.append(author)
+                                author_candidates.append({
+                                    'source': source,
+                                    'title': str(candidate.get('title') or '').strip(),
+                                    'author': author,
+                                    'url': str(candidate.get('url') or '').strip(),
+                                })
                             continue
                         search_author = _metadata_candidate_author(candidate)
                         detail_author = str(detail.get('author') or '').strip()
@@ -4646,7 +4764,7 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                 })
             print('[RabbitPlugins-Metadata] 동명 작품의 작가가 달라 자동 적용 보류: 수동 선택 필요')
             return []
-        return selected
+        return _order_selected_by_edition(selected, content_kind, book_type)
 
     def _merge_metadata_candidates(self, candidates, content_kind='', original_title=''):
         """Use source order as priority while filling fields absent in earlier results."""
@@ -5028,7 +5146,11 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
         return best[:2]
 
     def _apply_metadata(self, gateway, book_id, item_data, config, fields=None, manual=False,
-                        preserve_existing=False):
+                        preserve_existing=False, fill_only=False):
+        # fill_only: another provider stood in for Ridi. It may fill empty
+        # fields only, so it also keeps the saved cover, serial total, status
+        # label and row status that a held-candidate confirmation may update.
+        preserve_existing = preserve_existing or fill_only
         from . import ridi_http
         if collection_history.priority_failed.get():
             return False, _ProviderDeferredMessage(
@@ -5160,7 +5282,8 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                 or (manual and _metadata_manual_overwrite_enabled(config))
             )
         )
-        cover_overwrite = _metadata_cover_overwrite_enabled(config, content_kind, overwrite)
+        cover_overwrite = not fill_only and _metadata_cover_overwrite_enabled(
+            config, content_kind, overwrite)
         values = {}
         # A saved publisher conversion also normalizes an existing publisher.
         # This is a rename rule, so it must work when metadata overwrite is off.
@@ -5502,11 +5625,15 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
             for field, key in [('publication_start_date', 'start'), ('publication_end_date', 'end')]:
                 if field in selected and metadata.get(field) and (overwrite or not saved_dates.get(key)):
                     saved_dates[key] = metadata[field]
-            if 'publication_status' in selected and metadata.get('publication_status'):
+            if ('publication_status' in selected and metadata.get('publication_status')
+                    and not (fill_only and saved_dates.get('publication_status_label'))):
                 saved_dates['publication_status_label'] = metadata.get('publication_status_label', '')
-            if volume_series:
+            if _metadata_content_kind(content_kind) == 'novel' and _novel_volume_held(series_rows):
+                # A series of volumes only (단행본) has no serial chapter total. A
+                # series that also holds episode bundles keeps it for their coverage.
                 saved_dates.pop('total_chapters', None)
-            elif 'publication_status' in selected and metadata.get('total_chapters'):
+            elif ('publication_status' in selected and metadata.get('total_chapters')
+                    and not (fill_only and saved_dates.get('total_chapters'))):
                 saved_dates['total_chapters'] = metadata['total_chapters']
             if saved_dates.get('start') and saved_dates.get('end') and saved_dates['start'] > saved_dates['end']:
                 return False, '연재종료일이 시작일보다 빠릅니다.'
@@ -5539,7 +5666,8 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                     # not replace that embedded rating. Providers can still
                     # fill the field when the scanner left it blank.
                     continue
-                if overwrite or not existing or (field == 'publication_status' and existing in {'0', '1'}):
+                if overwrite or not existing or (
+                        field == 'publication_status' and existing in {'0', '1'} and not fill_only):
                     extra[field] = metadata[field]
             if any(field in selected and metadata.get(field) for field in ('publication_start_date', 'publication_end_date')):
                 # Do not open each CBZ during metadata application. On a remote
@@ -6107,13 +6235,27 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                     remote = _remote_fetch_metadata(url, 'ridi')
                     if remote.get('_fetch_error'):
                         ridi_link_failed = True
-                        print(f'[RabbitPlugins-Metadata] 기존 ridi 링크 조회 실패: 다른 설정 제공처를 검색합니다. series={series!r}')
                     elif _metadata_title_matches(search_title, remote.get('title')):
                         linked = {'source': 'ridi', 'title': remote['title'],
                                   'author': remote.get('author', ''), 'url': url, 'link': url,
                                   'metadata': remote, '_metadata_fetched': True}
                     else:
                         linked = _ridi_linked_volume_candidate(search_title, row.get('link'))
+                if ridi_link_failed:
+                    # The saved Ridi link identifies this work. While it cannot
+                    # be read, other providers may fill in only a work by the
+                    # known author (folder hint or the author saved on this
+                    # book); a title match alone could be a different work.
+                    # Without a known author, wait for Ridi as before.
+                    author_hint = author_hint or file_author
+                    if not author_hint:
+                        print(f'[RabbitPlugins-Metadata] 기존 ridi 링크 조회 실패: 작가를 확인할 수 없어 리디 재시도를 기다립니다. series={series!r}')
+                        report_progress('item_result', book_id=row['id'], title=series, status='skipped',
+                                        reason='기존 리디 링크 조회 실패; 작가를 확인할 수 없어 재검색하지 않고 재시도 대기')
+                        report_progress('progress', completed=processed, total=total_series,
+                                        matched=matched, updated=updated)
+                        continue
+                    print(f'[RabbitPlugins-Metadata] 기존 ridi 링크 조회 실패: 같은 작가의 작품만 다른 설정 제공처에서 찾습니다. series={series!r}')
                 search_config = config
                 search_sources = source_order
                 if linked or ridi_link_failed:
@@ -6121,9 +6263,10 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                     if search_sources:
                         search_config = {**config, 'metadata_sources': ','.join(search_sources)}
                 should_search = not (linked or ridi_link_failed) or bool(search_sources)
+                collection_history.ridi_fallback.set(False)
                 candidates = self._search_metadata(
                     search_title, search_config, db_type, content_kind, book_type,
-                    ebook_code=ebook_code, author_hint=author_hint,
+                    ebook_code=ebook_code, author_hint=author_hint, known_author=file_author,
                     yes24_edition=_yes24_local_edition(series_files.get(key, ())),
                     original_title=row.get('localized_series')) if should_search else []
                 if collection_history.priority_failed.get():
@@ -6132,6 +6275,13 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                     report_progress('progress', completed=processed, total=total_series,
                                     matched=matched, updated=updated)
                     continue
+                # Other providers stood in for an unreadable Ridi link or an
+                # unavailable priority Ridi. Their result was searched for the
+                # known author, and it only fills empty fields: the saved link
+                # and existing values stay until Ridi is read on the retry.
+                ridi_fallback = ridi_link_failed or collection_history.ridi_fallback.get()
+                if collection_history.ridi_fallback.get():
+                    author_hint = author_hint or file_author
                 if linked:
                     candidates.append(linked)
                 if ('ridi' in source_order and not ridi_link_failed
@@ -6153,6 +6303,8 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                     diagnostics=diagnostics,
                     original_title=row.get('localized_series'),
                 )
+                # A Ridi detail page that failed during the selection above.
+                ridi_fallback = ridi_fallback or collection_history.ridi_fallback.get()
                 hold_key = _metadata_hold_key(row['library_id'], series)
                 if diagnostics:
                     previous_hold = _read_metadata_hold(gateway, row['library_id'], series)
@@ -6175,7 +6327,8 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                         selected_candidates, content_kind,
                         original_title=row.get('localized_series'))
                     applied, message = self._apply_metadata(
-                        gateway, row['id'], selected, config, fields=selected_fields)
+                        gateway, row['id'], selected, config, fields=selected_fields,
+                        fill_only=ridi_fallback)
                     history['status'] = 'applied' if applied else 'retry'
                     if applied:
                         updated += 1
@@ -6202,11 +6355,14 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                           f'book_type={book_type!r}')
                     report_progress('item_result', book_id=row['id'], title=series,
                                     status='not_matched', sources=','.join(source_order),
+                                    # A saved hold waits for the administrator,
+                                    # so its reason comes first.
                                     reason=(
+                                        str(diagnostics[0].get('message') or diagnostics[0].get('reason') or '후보 검증 조건으로 자동 적용 보류')
+                                        if diagnostics else
                                         '응답하지 않은 제공처가 있어 확인된 대체 후보가 없습니다. 다음 작업에서 다시 확인합니다.'
                                         if provider_unavailable else
-                                        '자동 적용 조건에 맞는 후보 없음' if not diagnostics else
-                                        str(diagnostics[0].get('message') or diagnostics[0].get('reason') or '후보 검증 조건으로 자동 적용 보류')
+                                        '자동 적용 조건에 맞는 후보 없음'
                                     ))
                 report_progress(
                     'progress', completed=processed, total=total_series,
@@ -6258,6 +6414,12 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
             if locked.get('metadata_locked'):
                 return {'success': False, 'error': '잠긴 메타데이터입니다.'}
         sources = {item['source'] for item in expected}
+        from . import ridi_http
+        if 'ridi' in sources and ridi_http.cooling_down():
+            # The confirmed set names a Ridi product that cannot be read while
+            # Ridi is cooling down. Applying the other providers alone would
+            # drop part of the administrator's decision, so keep the hold.
+            return self._hold_deferred_response()
         # A hold is a saved set of candidates the administrator has already
         # reviewed. Keep its providers available even if settings changed
         # after the hold was created; current priority still determines the
@@ -6353,10 +6515,14 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
         if applied:
             return {'success': True, 'message': message}
         if isinstance(message, _ProviderDeferredMessage):
-            retry_message = _t('api.metadata_apply_deferred')
-            return {'success': False, 'error': retry_message, 'message': retry_message,
-                    'retryable': True, 'error_code': 'provider_deferred'}
+            return self._hold_deferred_response()
         return {'success': False, 'message': message, 'error': message}
+
+    @staticmethod
+    def _hold_deferred_response():
+        retry_message = _t('api.metadata_apply_deferred')
+        return {'success': False, 'error': retry_message, 'message': retry_message,
+                'retryable': True, 'error_code': 'provider_deferred'}
 
     def _queue_auto_collect(self, db_type, payload):
         config = self.get_plugin_config(db_type, {}) or {}
@@ -6429,8 +6595,8 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
         event['_rabbit_allow_overwrite'] = True
         result = self._queue_auto_collect(db_type, event)
         if event.get('force_rescan'):
-            # The forced scan has already committed fresh values to BookOasis.
-            # Invalidate the plugin-facing BookOasis list/summary caches even
+            # The forced scan has already committed fresh values to Kiwiki.
+            # Invalidate the plugin-facing Kiwiki list/summary caches even
             # when optional remote metadata collection is disabled or fails.
             result = dict(result or {})
             stats = dict(result.get('stats') or {})
@@ -7109,7 +7275,7 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                     (str(item.get('publication_status') or '').strip()
                      for item in volume_metadata if str(item.get('publication_status') or '').strip()),
                     '')
-            # The shared coverage helper is optional.  Newer BookOasis cores
+            # The shared coverage helper is optional.  Newer Kiwiki cores
             # provide it, while older/official cores do not.  Keep the detail
             # endpoint usable without turning the relation/recommendation
             # payload into a 500 response; the detail UI will use its local
@@ -7817,7 +7983,7 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                     value = float(key) if key else float('inf')
                 except (TypeError, ValueError):
                     value = float('inf')
-                # 100000 is BookOasis's sentinel for a standalone/special item,
+                # 100000 is Kiwiki's sentinel for a standalone/special item,
                 # not a real volume number in a multi-volume series.
                 return value if 0 < value < 100000 else float('inf')
 

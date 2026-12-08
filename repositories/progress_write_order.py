@@ -1,10 +1,15 @@
 """Order background progress and explicit reader actions in the same DB transaction."""
 import hashlib
 import database
+from repositories.book_transfer_map import hold_books
 
 
 BARRIER = 'bookoasis-barrier:'
 ACTIVITY = 'bookoasis-pages:'
+
+
+class ProgressBookGone(LookupError):
+    """The book left this database in a category delete or move before the save reached it."""
 
 
 def history_revision(kind, user):
@@ -58,7 +63,10 @@ def reserve(kind, user, book, epoch):
     with database.connection(kind) as conn:
         try:
             cursor = conn.cursor()
-            row = _locked(cursor, user, book, database.is_mariadb_mode())
+            maria = database.is_mariadb_mode()
+            if not hold_books(cursor, [book], maria=maria):
+                raise ProgressBookGone(book)
+            row = _locked(cursor, user, book, maria)
             if number(row['reserved_token'], BARRIER) != epoch:
                 conn.rollback()
                 return None
@@ -78,9 +86,30 @@ def reserve(kind, user, book, epoch):
             raise
 
 
+# Read-sync and TTS listening positions. Voice, steps and speed stay.
+_SYNC_POSITIONS = ', '.join(f'{kind}_{field}=NULL' for kind in ('listen', 'read')
+                            for field in ('chapter', 'offset', 'text_len', 'anchor', 'updated_ms'))
+
+
 def mark_unread(cursor, user, book_ids, maria):
-    for book in sorted(set(book_ids)):
+    books = sorted(set(book_ids))
+    for book in books:
         _barrier(cursor, user, book, _locked(cursor, user, book, maria))
+    if books:
+        # The reset marker clears on the next saved page. A device without its own
+        # last position would then follow these and reopen the old place.
+        cursor.execute(f"UPDATE tts_progress SET {_SYNC_POSITIONS} "
+                       f"WHERE user_id=? AND book_id IN ({','.join('?' * len(books))})", (user, *books))
+
+
+def reset_books(cursor, user, book_ids, maria):
+    """Mark these books unread for the user: the reset marker, then no position and no reading log.
+
+    The caller holds the books (book_transfer_map.write_books), so none of them is gone."""
+    mark_unread(cursor, user, book_ids, maria)
+    marks = ','.join('?' * len(book_ids))
+    cursor.execute(f'DELETE FROM user_progress WHERE user_id=? AND book_id IN ({marks})', (user, *book_ids))
+    cursor.execute(f'DELETE FROM user_reading_log WHERE user_id=? AND book_id IN ({marks})', (user, *book_ids))
 
 
 def prepare(cursor, data, maria):

@@ -11,9 +11,8 @@ from services.webhook_dispatcher import (
 )
 from utils.redis_helper import get_redis_client, make_key
 from services import progress_queue
-from utils.category_operation_lock import operation_guard
 
-logger = logging.getLogger("bookoasis")
+logger = logging.getLogger("kiwiki")
 
 
 def get_progress_flush_interval_seconds():
@@ -25,13 +24,25 @@ def get_progress_flush_interval_seconds():
 class ReadingProgressService:
     @staticmethod
     def record_progress(db_type: str, book_id, page_idx: int, total_pages: int, user_id=1,
-                        epub_session=None, flush_immediately=False):
-        """Queue a shared reader position or commit it directly if Redis is unavailable."""
+                        epub_session=None, flush_immediately=False, _hops=0):
+        """Queue a shared reader position or commit it directly if Redis is unavailable.
+
+        Returns None when the book is gone: a category delete removed it after the request
+        found it. A book that a category move took to the other database is saved there."""
         redis_client = get_redis_client()
         member = f'{db_type}:{user_id}:{book_id}'
         pending = progress_queue.read(redis_client, member)
         book_row = ReadingProgressRepository.get_progress_state(db_type, book_id, user_id)
-        state = book_row or {}
+        if book_row is None:
+            from repositories.book_transfer_map import MAX_HOPS, locate
+            moved = locate(db_type, book_id) if _hops < MAX_HOPS else None
+            if moved is None:
+                logger.info('Reader progress dropped: the book was removed')
+                return None
+            return ReadingProgressService.record_progress(
+                moved[0], moved[1], page_idx, total_pages, user_id=user_id, epub_session=epub_session,
+                flush_immediately=flush_immediately, _hops=_hops + 1)
+        state = book_row
 
         try:
             page_idx = int(page_idx)
@@ -125,8 +136,12 @@ class ReadingProgressService:
                 progress_queue.publish(redis_client, member, progress_payload, state)
                 queued = True
             except Exception as error:
-                logger.warning('Redis progress queue unavailable: %s', type(error).__name__)
-                from repositories.progress_write_order import BARRIER, number
+                from repositories.progress_write_order import BARRIER, ProgressBookGone, number
+                if isinstance(error, ProgressBookGone):
+                    # A category step removed the book meanwhile; the direct write follows it.
+                    logger.info('Reader progress book left during the save; writing directly')
+                else:
+                    logger.warning('Redis progress queue unavailable: %s', type(error).__name__)
                 progress_payload['_publish_epoch'] = number(state.get('reserved_token'), BARRIER)
         if not queued:
             # A direct commit is immediately visible to every worker. Its epoch
@@ -346,6 +361,11 @@ class ReadingProgressService:
         items = []
         for book_id in sorted(set(normalized_ids)):
             book_row = ReadingProgressRepository.get_book_for_progress(db_type, book_id)
+            if not book_row and db_type in ('general', 'adult'):
+                # 카테고리 이동이 방금 옮긴 권: 저장은 batch_flush_progress_items가 새 행으로 보낸다.
+                from repositories.book_transfer_map import locate
+                moved = locate(db_type, book_id)
+                book_row = ReadingProgressRepository.get_book_for_progress(*moved) if moved else None
             if not book_row:
                 continue
 
@@ -467,11 +487,9 @@ class ReadingProgressService:
         return 1
 
     @staticmethod
-    @operation_guard()
-    def flush_progress_cache(require_complete=False):
+    def flush_progress_cache():
         chunk_size = max(1, int(os.environ.get('PROGRESS_FLUSH_CHUNK_SIZE', '200') or '200'))
-        return progress_queue.flush(get_redis_client(), ReadingProgressRepository, chunk_size,
-                                    require_complete=bool(require_complete))
+        return progress_queue.flush(get_redis_client(), ReadingProgressRepository, chunk_size)
 
 
 def _flush_on_exit():

@@ -143,7 +143,9 @@ class VideoRepository:
         """Commit the title and its changed playback parts together."""
         with database.connection('video') as conn:
             try:
+                from repositories.book_transfer_map import hold_playback_item
                 cursor = conn.cursor()
+                hold_playback_item(cursor, 'videos', video_id, maria=True)
                 cursor.execute("""
                     REPLACE INTO video_progress (
                         video_id, user_id, current_episode_id, `current_time`, total_progress_pct,
@@ -447,6 +449,10 @@ class VideoRepository:
                 cursor.execute("DELETE FROM video_episodes WHERE id = %s", (existing_episodes_full[p]['id'],))
                 episode_deletes += 1
 
+            # A scan never adds to a library that a category delete took meanwhile.
+            if library_id is not None:
+                from repositories.category_lifecycle import require_library_writable
+                require_library_writable(cursor, library_id)
             conn.commit()
             return {
                 'video_id': video_id,

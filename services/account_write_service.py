@@ -122,8 +122,11 @@ def create_account(username, password_hash, role, adult, audiobook, video, downl
                         'has_adult_access, has_audiobook_access, has_video_access, has_download_access) '
                         'VALUES (?,?,?,?,?,?,?,?,?)',
                         (user_id, username, password_hash, role, int(not initial), adult, audiobook, video, download))
+            # A move's receiver (3) opens with the grants it holds, and the move carries grants on
+            # its source (2) over before the source goes, so an account created during a move keeps
+            # the access it would have had before or after it. A library being deleted (1) gets none.
             cur.execute(f'INSERT INTO {schema}.user_category_permissions (user_id,library_id,has_access) '
-                        f'SELECT ?, id, 1 FROM {schema}.libraries WHERE COALESCE(pending_delete,0)=0', (user_id,))
+                        f'SELECT ?, id, 1 FROM {schema}.libraries WHERE COALESCE(pending_delete,0)<>1', (user_id,))
         return user_id
 
 

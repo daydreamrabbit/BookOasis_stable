@@ -66,6 +66,32 @@ export function notifyCardsAppended() {
   pruneIfNeeded();
 }
 
+// 백그라운드 갱신(grid_reconcile.js)이 정리된 카드까지 포함해 목록 순서를 맞출 때 쓴다.
+// 화면 위쪽에서 떼어 둔 카드 엘리먼트를 화면 순서대로 돌려준다(복사본).
+export function getPrunedCards() {
+  return prunedElements.slice();
+}
+
+// 정리된 구간의 카드 목록을 새 목록으로 바꾼다. 카드 수가 바뀐 만큼 spacer 높이를 카드당 평균
+// 높이로 늘리거나 줄인다. 보이는 위치는 호출한 쪽이 화면에 보이던 카드를 기준으로 다시 맞춘다.
+// 반영했으면 true. 정리된 구간이 없던 목록에는 새로 만들지 않고 false를 돌려준다(호출한 쪽이 카드를 화면에 넣는다).
+export function setPrunedCards(elements) {
+  const next = Array.from(elements || []);
+  const before = prunedElements.length;
+  if (!next.length) {
+    topSpacer?.remove();
+    topSpacer = null;
+    prunedElements = [];
+    prunedHeight = 0;
+    return true;
+  }
+  if (!before || !topSpacer || !topSpacer.isConnected) return false;
+  prunedHeight = Math.max(0, prunedHeight * (next.length / before));
+  prunedElements = next;
+  topSpacer.style.height = `${Math.round(prunedHeight)}px`;
+  return true;
+}
+
 export function notifyCardsPrepended() {
   // 뗀 카드 재사용 방식으로 바뀌면서 순서 추적용 데이터 구조가 필요 없어져 할 일이 없다.
   // (기존 ui.js 호출부와의 인터페이스만 유지)

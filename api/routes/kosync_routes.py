@@ -6,7 +6,7 @@ KOReader: 설정 → 진행 상황 동기화 → 사용자 지정 동기화 서�
   GET  /kosync/users/auth                 (x-auth-user, x-auth-key = 동기화 비밀번호의 MD5)
   PUT  /kosync/syncs/progress             {document, progress, percentage, device, device_id}
   GET  /kosync/syncs/progress/<document>
-  POST /kosync/users/create               - BookOasis 계정을 쓰므로 가입은 받지 않는다
+  POST /kosync/users/create               - Kiwiki 계정을 쓰므로 가입은 받지 않는다
 /kosync는 세션 로그인 검사에서 빠져 있고(api/auth.py) 위 헤더로 직접 인증한다.
 
 웹(로그인 세션): GET/POST/DELETE /api/kosync/settings - 동기화 비밀번호 설정 상태/설정/해제
@@ -47,7 +47,7 @@ def _kosync_user():
 
 @kosync_bp.route('/kosync/users/create', methods=['POST'])
 def kosync_register():
-    return _reply({'message': 'BookOasis 계정을 사용합니다. 웹의 계정 메뉴 → KOReader 동기화에서 동기화 비밀번호를 정한 뒤 로그인하세요.'}, 402)
+    return _reply({'message': 'Kiwiki 계정을 사용합니다. 웹의 계정 메뉴 → KOReader 동기화에서 동기화 비밀번호를 정한 뒤 로그인하세요.'}, 402)
 
 
 @kosync_bp.route('/kosync/users/auth', methods=['GET'])

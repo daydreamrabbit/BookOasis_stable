@@ -7,14 +7,14 @@ gd-poller CommandDispatcher는 설정된 command 뒤에 [action, file|directory,
 그대로 argv로 append해서 실행하므로, curl을 직접 command로 쓸 수 없다 (경로가 쿼리스트링이 아닌
 위치 인자로 붙어버림). 이 스크립트가 그 argv를 받아 실제 변경된 파일의 "부모 폴더(시리즈 단위)"를
 라이브러리 physical_path 기준 상대경로로 변환하고, 짧은 시간 내 동일 폴더 중복 호출을 디바운스한 뒤
-BookOasis의 /api/webhook/scan 에 path 파라미터를 실어 호출한다.
+Kiwiki의 /api/webhook/scan 에 path 파라미터를 실어 호출한다.
 
 사용 예 (gd-poller config.yaml):
 
     - class: CommandDispatcher
       command: >-
         python3 /path/to/tools/gdpoller_scan_bridge.py
-        --base-url http://your-bookoasis-ip:5930
+        --base-url http://your-kiwiki-ip:5930
         --token oasis_secure_api_token_1234
         --library-id 25
         --type general
@@ -32,7 +32,7 @@ import urllib.request
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--base-url', required=True, help='BookOasis 서버 URL (예: http://ip:5930)')
+    parser.add_argument('--base-url', required=True, help='Kiwiki 서버 URL (예: http://ip:5930)')
     parser.add_argument('--token', required=True, help='.env의 WEBHOOK_TOKEN 값')
     parser.add_argument('--library-id', required=True, type=int)
     parser.add_argument('--type', default='general', choices=['general', 'adult'])
@@ -65,7 +65,7 @@ def to_relative_path(root, target_dir):
 def is_debounced(rel_path, debounce_seconds):
     if debounce_seconds <= 0:
         return False
-    state_dir = os.path.join(tempfile.gettempdir(), 'bookoasis_gdpoller_bridge')
+    state_dir = os.path.join(tempfile.gettempdir(), 'kiwiki_gdpoller_bridge')
     os.makedirs(state_dir, exist_ok=True)
     key = hashlib.sha1(rel_path.encode('utf-8')).hexdigest()
     marker = os.path.join(state_dir, key)

@@ -2,7 +2,7 @@
 """
 music_itunes.py - 음악 앨범 정보 조회 샘플 플러그인 (iTunes Search API, 키 불필요)
 
-lookup_music_album 계약(BookOasis 2.8.4+)의 참조 구현이다. 오디오북 세션의 '음악' 카테고리에서
+lookup_music_album 계약(Kiwiki 2.8.4+)의 참조 구현이다. 오디오북 세션의 '음악' 카테고리에서
 album.yaml이 없는 앨범을 코어가 스캔 뒤 백그라운드로 천천히 물어보면, iTunes에서 앨범을 찾아
 아티스트/발매 연도/장르/커버(600px)를 돌려준다. 코어는 이 값을 앨범의 빈 칸에만 보여 준다.
 
@@ -19,7 +19,7 @@ import urllib.request
 from plugins.metadata.base import BaseMetadataProvider
 
 _SEARCH_URL = 'https://itunes.apple.com/search'
-_HEADERS = {'User-Agent': 'BookOasis-music-itunes/1.0'}
+_HEADERS = {'User-Agent': 'Kiwiki-music-itunes/1.0'}
 _LEADING_BRACKETS_RE = re.compile(r'^(?:\s*[\[\(【][^\]\)】]*[\]\)】]\s*)+')
 # 꼬리: 대괄호 묶음은 전부([MQA], [XRCD], [FLAC]), 괄호는 알려진 잡음 단어나 연도가 든 것만
 # ('(Digital Single)', '(2011)', '(JVC, 2010)') - '(Feat. ...)' 같은 제목 일부는 남긴다.

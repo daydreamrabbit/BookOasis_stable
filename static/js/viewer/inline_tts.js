@@ -65,7 +65,7 @@ function syncPlayerTheme() {
 
 function postToPlayer(message) {
   if (!frame?.contentWindow) return false;
-  frame.contentWindow.postMessage({ source: 'bookoasis-viewer', ...message }, window.location.origin);
+  frame.contentWindow.postMessage({ source: 'kiwiki-viewer', ...message }, window.location.origin);
   return true;
 }
 
@@ -73,11 +73,11 @@ function unlockPlayerAudio() {
   // postMessage callbacks run after the reader's user gesture has ended.
   // Keep the audio element unlock in the same call stack as the user's tap.
   if (!playerPaused) return;
-  try { frame?.contentWindow?.dispatchEvent(new Event('bookoasis-tts-unlock')); } catch (_) { /* frame not ready */ }
+  try { frame?.contentWindow?.dispatchEvent(new Event('kiwiki-tts-unlock')); } catch (_) { /* frame not ready */ }
 }
 
 function clearHighlight() {
-  try { window.CSS?.highlights?.delete('bookoasis-tts-current'); } catch (_) { /* CSS Highlights 미지원 */ }
+  try { window.CSS?.highlights?.delete('kiwiki-tts-current'); } catch (_) { /* CSS Highlights 미지원 */ }
   activeHighlight = null;
 }
 
@@ -186,7 +186,7 @@ async function applyTtsPosition(message) {
   activeHighlight = range;
   try {
     if (window.CSS?.highlights && typeof window.Highlight === 'function') {
-      window.CSS.highlights.set('bookoasis-tts-current', new window.Highlight(range));
+      window.CSS.highlights.set('kiwiki-tts-current', new window.Highlight(range));
     }
   } catch (_) { /* 구형 브라우저에서는 위치 이동만 유지 */ }
   let visible = false;
@@ -205,7 +205,7 @@ async function applyTtsPosition(message) {
 function onPlayerMessage(event) {
   if (!frame || event.source !== frame.contentWindow || event.origin !== window.location.origin) return;
   const message = event.data;
-  if (!message || message.source !== 'bookoasis-tts') return;
+  if (!message || message.source !== 'kiwiki-tts') return;
   if (message.type === 'prepare-position') {
     backgroundPosition = message;
     if (document.hidden) {
@@ -394,7 +394,7 @@ export function closeInlineTts() {
   positionSequence += 1;
   window.removeEventListener('message', onPlayerMessage);
   // Stop synchronously: a postMessage can be discarded when its iframe is removed.
-  try { frame?.contentWindow?.dispatchEvent(new Event('bookoasis-tts-dispose')); } catch (_) { /* unloading frame */ }
+  try { frame?.contentWindow?.dispatchEvent(new Event('kiwiki-tts-dispose')); } catch (_) { /* unloading frame */ }
   const sheet = settingsPanel?.shadowRoot?.getElementById('settingsSheet');
   if (sheet && frame?.contentDocument?.body) frame.contentDocument.body.append(sheet);
   host?.remove();

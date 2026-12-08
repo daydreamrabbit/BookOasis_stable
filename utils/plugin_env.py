@@ -2,7 +2,7 @@
 """
 비공개(private) 플러그인의 선택적 활성화를 위한 ADD_PLUGIN 유틸.
 
-베타 테스트 단계라 우선 고정된 단일 plugin_id("security-bookoasis-plugin")만 지원한다.
+베타 테스트 단계라 우선 고정된 단일 plugin_id("security-kiwiki-plugin")만 지원한다.
 운영자가 .env/docker-compose override 또는 DB 설정값(ADD_PLUGIN)에 정확히 이 값을
 설정해두지 않는 한, 해당 비공개 플러그인은 스스로 비활성 상태로 남아야 한다.
 이 판단은 플러그인 코드 스스로가 api/routes/plugin_routes.py의
@@ -11,7 +11,9 @@
 import os
 
 # 베타 테스트 기간 동안 허용되는 유일한 비공개 plugin_id (고정값)
-SUPPORTED_ADD_PLUGIN_ID = 'security-bookoasis-plugin'
+SUPPORTED_ADD_PLUGIN_ID = 'security-kiwiki-plugin'
+# 제품 이름을 바꾸기 전의 id도 같은 플러그인으로 본다. 이미 설치한 플러그인과 기존 .env의 ADD_PLUGIN 값이 그대로 동작한다.
+ACCEPTED_ADD_PLUGIN_IDS = ('security-kiwiki-plugin', 'security-bookoasis-plugin')  # kiwiki-rename: keep
 
 
 def _get_add_plugin_value(db_type='general'):
@@ -33,8 +35,8 @@ def is_plugin_in_add_plugin_list(plugin_id, db_type='general'):
         return False
 
     target = str(plugin_id).strip().lower()
-    if target != SUPPORTED_ADD_PLUGIN_ID:
+    if target not in ACCEPTED_ADD_PLUGIN_IDS:
         return False
 
     raw_value = str(_get_add_plugin_value(db_type=db_type) or '').strip().lower()
-    return raw_value == SUPPORTED_ADD_PLUGIN_ID
+    return raw_value in ACCEPTED_ADD_PLUGIN_IDS

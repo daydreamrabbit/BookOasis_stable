@@ -219,7 +219,7 @@ class WebhookNewBooksNotifyMetadataProvider(BaseMetadataProvider):
 
         if channel_format == "discord":
             return {
-                "username": "BookOasis",
+                "username": "Kiwiki",
                 "content": message[:1900],
             }
 
@@ -247,7 +247,7 @@ class WebhookNewBooksNotifyMetadataProvider(BaseMetadataProvider):
 
         # generic: 프로그램적으로 파싱하는 소비자를 위해 원본 payload도 함께 실어 보낸다.
         return {
-            "source": "bookoasis",
+            "source": "bookoasis",  # kiwiki-rename: keep (receivers may filter on this value)
             "event": "scan.new_books_detected",
             "message": message,
             "payload": event_payload or {},
@@ -261,7 +261,7 @@ class WebhookNewBooksNotifyMetadataProvider(BaseMetadataProvider):
         # Discord/Cloudflare 등은 urllib 기본 User-Agent("Python-urllib/x.x")를
         # 403(에러 1010)으로 차단하는 경우가 있어 명시적으로 지정한다.
         # (대상별 headers에서 직접 지정했다면 그 값을 그대로 존중)
-        headers.setdefault("User-Agent", "BookOasis-Webhook/1.0")
+        headers.setdefault("User-Agent", "Kiwiki-Webhook/1.0")
         body = self._build_body_for_target(db_type, target, event_payload)
 
         req_url = url

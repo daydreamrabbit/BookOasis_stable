@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# --- BookOasis 미디어 서버 관리 스크립트 ---
+# --- Kiwiki 미디어 서버 관리 스크립트 ---
 SCRIPT_PATH=""
 if [ -n "$BASH_VERSION" ]; then
     eval 'SCRIPT_PATH="${BASH_SOURCE[0]}"'
@@ -95,7 +95,7 @@ start() {
     # ── [최신 스키마 강제 동기화 의무화] ──
     echo "[*] 데이터베이스 최신 스키마 자동 동기화(db_schema_updater.py) 실행 중..."
     local schema_boot_receipt
-    unset BOOKOASIS_SCHEMA_BOOT_RECEIPT
+    unset KIWIKI_SCHEMA_BOOT_RECEIPT BOOKOASIS_SCHEMA_BOOT_RECEIPT  # kiwiki-rename: keep (never trust an inherited receipt under either name)
     if schema_boot_receipt=$(python3 tools/db_schema_updater.py --startup-receipt); then
         echo "[+] 최신 스키마 동기화 완료."
     else
@@ -111,7 +111,7 @@ start() {
     
     # Gunicorn을 통해 5930 포트로 백그라운드 기동 (Docker CMD와 동일하게 스레드 12개 — 스레드 4개일 때
     # 한 요청이 파일 락 대기로 오래 묶이면 다른 사용자 요청 전부가 막히는 사고가 있었다)
-    nohup env PYTHONUNBUFFERED=1 BOOKOASIS_ENABLE_EMBEDDED_WORKER=false BOOKOASIS_SCHEMA_BOOT_RECEIPT="$schema_boot_receipt" python3 -m gunicorn -w 1 --threads 12 --max-requests 1000 --max-requests-jitter 100 --timeout 300 -b 0.0.0.0:5930 core:app > "$LOG_FILE" 2>&1 &
+    nohup env PYTHONUNBUFFERED=1 KIWIKI_ENABLE_EMBEDDED_WORKER=false KIWIKI_SCHEMA_BOOT_RECEIPT="$schema_boot_receipt" python3 -m gunicorn -w 1 --threads 12 --max-requests 1000 --max-requests-jitter 100 --timeout 300 -b 0.0.0.0:5930 core:app > "$LOG_FILE" 2>&1 &
 
 
     

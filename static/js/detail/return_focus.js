@@ -1,6 +1,6 @@
 // return_focus.js – 상세 화면을 닫고 목록·홈으로 돌아올 때 키보드 초점을 열었던 카드로 돌려놓는다.
 //
-// 상세 화면이 가려지면 그 안에 있던 초점(뒤로 버튼, 상태 블록의 버튼 등)은 BODY로 떨어진다.
+// 상세 화면이 가려지면 그 안에 있던 초점(작품 제목, 상태 블록의 버튼 등)은 BODY로 떨어진다.
 // 키보드·화면 낭독기 사용자는 그러면 페이지 처음부터 다시 찾아가야 한다.
 // 그래서 상세를 열 때 초점이 있던 요소(또는 누른 카드)를 기억해 두고, 상세가 아닌 화면으로 바뀐 뒤
 // 초점이 갈 곳을 잃었을 때만 그 요소로 돌려놓는다. 그 요소가 다시 그려져 사라졌으면 같은 작품의
@@ -70,11 +70,11 @@ export function restoreFocusAfterDetail(detailView) {
   });
 }
 
-// 상세가 보이는 동안 다른 화면으로 바뀌면(뒤로 버튼, 브라우저 뒤로, 홈으로) 초점을 돌려놓는다.
+// 상세가 보이는 동안 다른 화면으로 바뀌면(브라우저 뒤로, 상태 블록의 뒤로, 홈으로) 초점을 돌려놓는다.
 export function installDetailReturnFocus() {
-  if (window.__bookOasisDetailReturnFocus) return;
-  window.__bookOasisDetailReturnFocus = true;
-  window.addEventListener('bookoasis:view-changing', (event) => {
+  if (window.__kiwikiDetailReturnFocus) return;
+  window.__kiwikiDetailReturnFocus = true;
+  window.addEventListener('kiwiki:view-changing', (event) => {
     const viewName = event.detail?.viewName;
     const detailView = document.getElementById('book-detail-view');
     if (viewName === 'detail' || !detailView) return;

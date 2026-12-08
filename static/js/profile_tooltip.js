@@ -111,7 +111,7 @@ export function initProfileTooltips(){
     root.addEventListener('scroll',onScroll,true);
   }
   bindRoot(document);
-  window.addEventListener('resize',hide);window.addEventListener('bookoasis:view-changing',hide);
-  window.addEventListener('bookoasis:profile-rendering',hide);
-  window.addEventListener('bookoasis:activity-rendering',hide);
+  window.addEventListener('resize',hide);window.addEventListener('kiwiki:view-changing',hide);
+  window.addEventListener('kiwiki:profile-rendering',hide);
+  window.addEventListener('kiwiki:activity-rendering',hide);
 }

@@ -1,20 +1,90 @@
-"""Cross-process serialization for category moves and image reference cleanup."""
-from contextlib import contextmanager
+"""One category delete or move step at a time, across every Kiwiki process.
+
+Only category work takes this lock. Reader saves and scans never wait for it:
+they check the category's marker inside their own write transaction instead,
+so a busy delete or move cannot slow down page turns.
+"""
+from contextlib import closing, contextmanager
+import hashlib
 import os
+from pathlib import Path
 import threading
 import time
 
 import database
+from utils import file_lock
 
 _local = threading.local()
+
+
+class CategoryOperationBusy(TimeoutError):
+    """Another category delete or move step holds the lock. The request may be retried."""
 
 
 def operation_guard_held():
     return bool(getattr(_local, 'depth', 0))
 
 
+def _lock_name():
+    # GET_LOCK names are global to the MariaDB server, which several installs may share.
+    prefix = os.environ.get('MARIADB_DATABASE_PREFIX', 'media_').casefold()
+    return 'kiwiki:category_operations:' + hashlib.sha256(prefix.encode('utf-8')).hexdigest()[:32]
+
+
+def _lock_path():
+    general = Path(database.get_db_path('general')).resolve()
+    return general.with_name(f'.{general.name}.category-operations.lock')
+
+
+def _acquire_mariadb(timeout):
+    # GET_LOCK belongs to a session. A connection of its own keeps the lock out of the
+    # pool, and closing it releases the lock even if RELEASE_LOCK cannot be sent.
+    connection = database._create_raw_mariadb_connection('general')
+    try:
+        with closing(connection.cursor()) as cursor:
+            cursor.execute('SELECT GET_LOCK(%s, %s) AS acquired', (_lock_name(), float(timeout)))
+            row = cursor.fetchone()
+    except Exception:
+        connection.close()
+        raise
+    if not row or row['acquired'] != 1:
+        connection.close()
+        raise CategoryOperationBusy('category operation lock is held')
+
+    def release():
+        try:
+            with closing(connection.cursor()) as cursor:
+                cursor.execute('SELECT RELEASE_LOCK(%s)', (_lock_name(),))
+        except Exception:
+            pass
+        finally:
+            connection.close()
+    return release
+
+
+def _acquire_file(timeout):
+    path = _lock_path()
+    handle = open(path, 'a+b')
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                file_lock.flock(handle, file_lock.LOCK_EX | file_lock.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise CategoryOperationBusy('category operation lock is held') from None
+                time.sleep(0.025)
+    except BaseException:
+        handle.close()
+        raise
+    # Closing the descriptor releases the lock.
+    return handle.close
+
+
 @contextmanager
 def operation_guard(timeout=5):
+    """Hold the category lock; nested use in the same thread does not lock again."""
     if operation_guard_held():
         _local.depth += 1
         try:
@@ -22,41 +92,10 @@ def operation_guard(timeout=5):
         finally:
             _local.depth -= 1
         return
-    conn = handle = None
-    acquired = False
+    release = _acquire_mariadb(timeout) if database.is_mariadb_mode() else _acquire_file(timeout)
+    _local.depth = 1
     try:
-        if database.is_mariadb_mode():
-            conn = database.get_connection('general')
-            q = conn.cursor()
-            q.execute('SELECT GET_LOCK(?,?) AS acquired', ('bookoasis:category_operations:v1', timeout))
-            row = q.fetchone()
-            acquired = bool(row and int(row['acquired'] or 0) == 1)
-        else:
-            import fcntl
-            root = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'cache')
-            os.makedirs(root, exist_ok=True)
-            handle = open(os.path.join(root, 'category_operations.lock'), 'a')
-            deadline = time.monotonic() + timeout
-            while True:
-                try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    acquired = True
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        break
-                    time.sleep(.025)
-        if not acquired:
-            raise TimeoutError('카테고리 정리 작업이 진행 중입니다. 잠시 후 다시 시도해 주세요.')
-        _local.depth = 1
         yield
     finally:
         _local.depth = 0
-        if conn is not None:
-            try:
-                if acquired:
-                    conn.cursor().execute('SELECT RELEASE_LOCK(?)', ('bookoasis:category_operations:v1',))
-            finally:
-                conn.close()
-        if handle is not None:
-            handle.close()
+        release()

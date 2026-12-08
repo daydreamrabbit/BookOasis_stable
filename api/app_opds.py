@@ -30,6 +30,7 @@ from api.opds_common.xml import private_atom_response, get_page_params
 from api.opds_common.xml_app_opds import build_app_opds_xml
 from api.app_opds_handlers import AppOpdsHandlers
 from api.reader_requests import ReaderInput, integer, json_object, progress_values, unavailable
+from repositories.book_transfer_map import BookGone
 from services.opds_service import (
     EMPTY_SERIES_TOKEN,
 )
@@ -56,7 +57,7 @@ def _check_auth_cached(is_adult: bool = False) -> bool:
 
 
 def _unauthorized():
-    return unauthorized_response('BookOasis App OPDS')
+    return unauthorized_response('Kiwiki App OPDS')
 
 
 # ─── Atom XML 생성 ────────────────────────────────────────────
@@ -128,26 +129,24 @@ def reader_book(view):
             book_id = integer(book_id if book_id is not None else data.get('book_id'))
         except ReaderInput:
             return jsonify(success=False, error=_t('api.err_book_id_required')), 400
+        saves_progress = view.__name__ in ('app_opds_progress_compat', 'app_opds_unread_compat')
+        account, row, error = authorize_book(kind, book_id, _unauthorized, progress=saves_progress)
+        if error is not None:
+            return error
+        if saves_progress:
+            # A save or reset for a book that a category move took to the other database lands there.
+            kind, book_id = row['db_type'], row['book_id']
         try:
-            if request.method == 'POST':
-                from utils.category_operation_lock import operation_guard
-                with operation_guard():
-                    account, _, error = authorize_book(kind, book_id, _unauthorized)
-                    if error is not None:
-                        return error
-                    return view(kind, book_id, account, data)
-            account, _, error = authorize_book(kind, book_id, _unauthorized)
-            if error is not None:
-                return error
             return view(kind, book_id, account, data)
-        except TimeoutError:
-            return jsonify(success=False, error='카테고리 정리 작업 중입니다. 잠시 후 다시 시도해 주세요.'), 503
         except ReaderInput as error:
             return error.response()
         except HTTPException:
             raise
         except FileNotFoundError:
             return jsonify(success=False, error=_t('api.err_file_not_found')), 404
+        except BookGone:
+            # A category delete removed the book after the request found it.
+            return jsonify(success=False, error=_t('api.err_book_not_found')), 404
         except Exception as error:
             return unavailable(error)
     return wrapped
@@ -284,6 +283,8 @@ def app_opds_progress_compat(kind, book_id, account, data):
     page, total, epub, urgent = progress_values(data)
     persisted = viewer_save_progress(kind, book_id, page, total, epub_session=epub, user_id=account['id'],
                                      flush_immediately=urgent)
+    if persisted is None:
+        return jsonify(success=False, error=_t('api.err_book_not_found')), 404
     if urgent and not persisted:
         return unavailable(RuntimeError('progress flush'))
     return jsonify(success=True)

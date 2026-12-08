@@ -5,6 +5,7 @@ book_scan_repository.py – MariaDB 전용 도서(books) 및 오프셋(book_offs
 import database
 from embedded_metadata_version import CURRENT_EMBEDDED_METADATA_VERSION
 from repositories.book_metadata_fill import empty_guard_sql, is_empty_value, sanitize_fill_candidates
+from utils.db_retry import is_db_locked_error, run_write_with_retry
 
 class BookScanRepository:
     @staticmethod
@@ -25,10 +26,12 @@ class BookScanRepository:
         return dict(row) if row else None
 
     @staticmethod
-    def update_book_scanned_metadata(db_type, book_id, series_name, cover_image, meta):
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
+    def update_book_scanned_metadata(db_type, book_id, series_name, cover_image, meta, library_id=None):
+        """library_id(책을 찾은 서재)를 주면 책의 서재를 삭제·이동하는 중일 때 쓰지 않고
+        LibraryNotWritable을 낸다."""
+
+        def write(conn):
+            cursor = conn.cursor()
             cursor.execute(
                 """
                 UPDATE books SET 
@@ -107,38 +110,45 @@ class BookScanRepository:
                         """,
                         (cover_image, s_name, lib_id)
                     )
-                except Exception:
-                    pass
+                except Exception as error:
+                    if is_db_locked_error(error):
+                        raise
 
             from utils.book_identifiers import save_book_uci
             save_book_uci(cursor, book_id, meta.get('uci'), placeholder='%s')
             from services.scan_delivery import record_selected
             record_selected(cursor, book_id)
-            conn.commit()
+            if library_id is not None:
+                # 삭제·이동이 그사이 서재를 가져갔으면 아무것도 남기지 않는다(커밋 직전 확인).
+                from repositories.category_lifecycle import require_book_library_writable
+                require_book_library_writable(cursor, book_id, library_id)
             return True
-        except Exception as e:
-            conn.rollback()
-            raise e
-        finally:
-            conn.close()
+
+        with database.connection(db_type) as conn:
+            return run_write_with_retry(conn, write, 'single-book scan metadata')
 
     @staticmethod
-    def fill_empty_book_metadata(db_type, book_id, fields):
+    def fill_empty_book_metadata(db_type, book_id, fields, library_id=None):
         """파일 내장 메타데이터로 도서의 "비어 있는" 컬럼만 채운다(덮어쓰지 않음, 잠긴 도서는 무변경).
-        채운 컬럼 이름 목록을 반환한다."""
+        채운 컬럼 이름 목록을 반환한다. library_id는 update_book_scanned_metadata와 같다."""
         candidates = sanitize_fill_candidates(fields)
         if not candidates and not (fields or {}).get('uci'):
             return []
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
+
+        def check_library(cursor):
+            if library_id is not None:
+                from repositories.category_lifecycle import require_book_library_writable
+                require_book_library_writable(cursor, book_id, library_id)
+
+        def write(conn):
+            cursor = conn.cursor()
             filled = []
             if (fields or {}).get('uci'):
                 from utils.book_identifiers import save_book_uci
                 if save_book_uci(cursor, book_id, fields['uci'], placeholder='%s', only_if_empty=True):
                     filled.append('uci')
             if not candidates:
-                conn.commit()
+                check_library(cursor)
                 return filled
             columns = list(candidates)
             cursor.execute(
@@ -147,11 +157,11 @@ class BookScanRepository:
             )
             row = cursor.fetchone()
             if not row or int(row['is_locked'] or 0) == 1:
-                conn.commit()
+                check_library(cursor)
                 return filled
             to_fill = [column for column in columns if is_empty_value(column, row[column])]
             if not to_fill:
-                conn.commit()
+                check_library(cursor)
                 return filled
             # SELECT와 UPDATE 사이에 다른 쓰기가 끼어들어도 덮어쓰지 않도록 UPDATE에도 같은 조건을 둔다.
             assignments = ', '.join(
@@ -162,13 +172,11 @@ class BookScanRepository:
                 f"UPDATE books SET {assignments} WHERE id = %s AND COALESCE(metadata_locked, 0) = 0",
                 tuple(candidates[column] for column in to_fill) + (book_id,)
             )
-            conn.commit()
+            check_library(cursor)
             return filled + to_fill
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+
+        with database.connection(db_type) as conn:
+            return run_write_with_retry(conn, write, 'embedded book metadata')
 
     @staticmethod
     def sync_book_offsets_transaction(db_type, book_id, offsets_data):

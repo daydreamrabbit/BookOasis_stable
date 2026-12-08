@@ -3,7 +3,7 @@ import {fetchUserSettings, invalidateUserSettingsCache, requestJson} from './api
 
 export const welcomeDefaults = Object.freeze({
   eyebrow:'MY READING SPACE', title:'책이 있는 곳에\n언제나, 좋은 하루가.',
-  subtitle:'BookOasis와 함께하는 나만의 독서 공간',
+  subtitle:'Kiwiki와 함께하는 나만의 독서 공간',
   images:['/static/images/home-reading-desk-v1.webp'],
   goal_minutes:60,quote:'조금씩이라도 계속 읽는 것이 중요합니다.'
 });
@@ -38,7 +38,7 @@ export function normalizeWelcomeConfig(raw={}) {
   config.images=[...new Set(images.map(image=>{
     if(typeof image!=='string' || image.length>480 || /[\\\s]/.test(image)) throw new Error(tr('dashboard.welcome_err_image_spaces','이미지 주소를 확인해 주세요. 공백은 %20으로 입력하세요.'));
     const path=image.startsWith('/') && !image.startsWith('//');
-    const url=new URL(image,'https://bookoasis.invalid');
+    const url=new URL(image,'https://kiwiki.invalid');
     if((!path && !image.startsWith('https://')) || url.username || url.password) throw new Error(tr('dashboard.welcome_err_image_scheme','https:// 또는 /로 시작하는 이미지 주소만 사용할 수 있습니다.'));
     return image;
   }))];
@@ -50,7 +50,7 @@ export function normalizeWelcomeConfig(raw={}) {
   return config;
 }
 
-// 공용 요청(api.js requestJson)으로 보낸다. 로그인이 풀린 401은 거기서 'bookoasis:session-expired'로 알려
+// 공용 요청(api.js requestJson)으로 보낸다. 로그인이 풀린 401은 거기서 'kiwiki:session-expired'로 알려
 // 화면 위 안내(session_notice.js)가 뜬다. 실패 응답은 서버가 준 번역된 글을, 없으면 저장 실패 문구를 쓴다.
 async function requestResult(url,options){
   const result=await requestJson(url,options);
@@ -149,8 +149,8 @@ export function initWelcomeBanner(){
   render();
   // 사전이 준비되거나(첫 화면) 내 설정에서 언어를 바꾸면 배너 문구와 이름을 다시 쓴다.
   document.addEventListener('i18nReady',applyTexts);
-  window.addEventListener('bookoasis_language_changed',applyTexts);
-  window.addEventListener('bookoasis:view-changing',event=>{
+  window.addEventListener('kiwiki_language_changed',applyTexts);
+  window.addEventListener('kiwiki:view-changing',event=>{
     if(event.detail?.viewName==='dashboard'){ensureConfig();loadToday();}
     else {todayRequest?.abort();todayRequest=null;}
   });

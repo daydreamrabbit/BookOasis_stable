@@ -2,7 +2,7 @@
 import { state } from '../state.js';
 import { withPluginGlobals } from '../utils/script_loader.js';
 import { applyCoverTint, clearCoverTint } from './cover_tint.js';
-import { isDifferentDetail, matchesRetainedDetailHistory } from './history_navigation.js';
+import { currentHistoryIndex, isDifferentDetail, matchesRetainedDetailHistory } from './history_navigation.js';
 import { installDetailReturnFocus, rememberDetailOpener } from './return_focus.js';
 import * as api from '../api.js';
 import { switchActiveView } from '../view_manager.js';
@@ -107,7 +107,7 @@ function loadRatingControl() {
   });
   return ratingControlModule;
 }
-window.addEventListener('bookoasis:view-changing', event => {
+window.addEventListener('kiwiki:view-changing', event => {
   const detailView = document.getElementById('book-detail-view');
   if (event.detail?.viewName === 'detail') {
     setDetailPluginLayout(detailView, detailView?.dataset.pluginLayout === '1');
@@ -120,83 +120,19 @@ window.addEventListener('bookoasis:view-changing', event => {
   clearDetailState(detailView);
 });
 
-if (!document.body.dataset.detailBackDelegated) {
-  document.body.dataset.detailBackDelegated = '1';
-  document.addEventListener('click', (event) => {
-    const backButton = event.target.closest('[data-role="detail-back-to-list"]');
-    // 앱 화면(tab_media_library.js)은 같은 단추를 캡처 단계에서 먼저 처리하고 기본 동작을 막는다.
-    // 여기서 한 번 더 부르면 브라우저 기록을 두 칸 거슬러 올라가 목록보다 한 화면 더 앞으로 간다.
-    if (!backButton || event.defaultPrevented) return;
-    event.preventDefault();
-    goBackToList();
-  });
-}
-
-// 상세 화면 안의 '돌아가기' 단추(data-role="detail-back-to-list")가 실제로 돌아갈 곳을 이름으로 알린다.
-// 판단은 goBackToList와 같다: 앞에 다른 작품 상세가 있으면 그 작품으로, 아니면 상세를 연 화면으로 간다.
-// 이름은 단추 안의 [data-detail-back-label]에 넣는다. 그런 자리가 없는 단추는 건드리지 않는다.
-const DETAIL_BACK_LABELS = {
-  previous: ['detail.back_to_previous', '이전 작품으로 돌아가기'],
-  results: ['detail.back_to_results', '검색 결과로 돌아가기'],
-  home: ['detail.back_to_home', '홈으로 돌아가기'],
-  list: ['detail.back_to_list', '목록으로 돌아가기'],
-  screen: ['common.back', '뒤로'],
-};
-
-function getDetailBackTarget() {
-  const current = history.state;
-  if (current?.view === 'detail' && current.hasPreviousDetail) return 'previous';
-  const returnState = current?.view === 'detail' ? current.returnState : null;
-  const view = getReturnViewName(returnState?.libraryId ?? state.currentLibraryId);
-  if (view === 'dashboard') return 'home';
-  if (view !== 'grid') return 'screen';
-  return returnState?.view === 'search' || state.searchQuery ? 'results' : 'list';
-}
-
-function detailBackLabelText(target) {
-  const [key, fallback] = DETAIL_BACK_LABELS[target];
-  const translated = window.i18n?.t?.(key);
-  return translated && translated !== key ? translated : fallback;
-}
-
-function syncDetailBackLabels() {
-  const labels = document.querySelectorAll('#book-detail-view [data-role="detail-back-to-list"] [data-detail-back-label]');
-  if (!labels.length) return;
-  const target = getDetailBackTarget();
-  const text = detailBackLabelText(target);
-  labels.forEach((label) => {
-    label.textContent = text;
-    label.closest('[data-role="detail-back-to-list"]').dataset.backTarget = target;
-  });
-}
-
-window.addEventListener('bookoasis:view-changing', (event) => {
-  if (event.detail?.viewName === 'detail') syncDetailBackLabels();
-});
-window.addEventListener('bookoasis_language_changed', () => syncDetailBackLabels());
-
-// 코어 상세 화면(플러그인 상세 번들이 없을 때)의 돌아가기 단추. 내장 상세 화면의 .ds-back과 같은 역할이다:
-// 같은 data-role이라 누르면 앱 화면과 위의 위임 처리기가 한 번만 돌아가고, 이름은 syncDetailBackLabels가 채운다.
-// 손가락으로도 누르기 쉽게 높이 44px을 지킨다. 글자는 본문 글자색으로 쓴다: 공용 .btn-back-to-list의 강조색 글자는
-// 밝은 테마의 반투명 바탕에서 4.21:1이라 작은 글자 기준(4.5:1)에 못 미쳤다. 화살표만 강조색으로 둔다(내장 상세의 .ds-back과 같다).
-// 좁은 화면에서는 단추가 목록 영역(overflow: hidden)의 왼쪽 끝에 붙어 바깥에 그리는 포커스 테두리가 잘리므로 안쪽에 그린다.
-function renderCoreDetailBack() {
-  const target = getDetailBackTarget();
-  return `<button type="button" class="btn-back-to-list detail-core-back" data-role="detail-back-to-list" data-back-target="${target}" style="min-height: 44px; max-width: 100%; outline-offset: -4px;">
-      <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
-      <span data-detail-back-label style="color: var(--app-text-primary);">${escapeHtml(detailBackLabelText(target))}</span>
-    </button>`;
-}
-
+// 상세 화면에는 돌아가기 단추가 없다. 목록·홈·검색 결과로는 브라우저 뒤로 가기(안드로이드 뒤로 제스처 포함)나
+// 사이드바로 돌아가고, 목록 위치와 연 카드의 초점은 goBackToList와 return_focus.js가 되살린다.
+//
 // 카드를 눌러 상세를 열면 누른 카드가 가려져 키보드 초점이 BODY로 떨어지고, 다음 Tab은 페이지 처음부터
-// 시작했다. 코어 상세가 보이면 돌아가기 단추로 옮긴다. 사용자가 그사이 다른 곳(검색창 등)에 초점을 두었으면
-// 건드리지 않는다. 내장 상세 화면은 스스로 같은 일을 한다(builtin_providers/rabbit/detail/script.js focusBackWhenLost).
-function focusCoreDetailBackWhenLost(detailView) {
-  const back = detailView.querySelector('.detail-core-back[data-role="detail-back-to-list"]');
-  if (!back || !back.getClientRects().length) return;
+// 시작했다. 코어 상세가 보이면 작품 제목(머리의 h3, tabindex="-1")으로 옮긴다. 화면 낭독기는 연 작품의 이름을 읽고,
+// 다음 Tab은 제목 줄의 단추부터 이어진다. 사용자가 그사이 다른 곳(검색창 등)에 초점을 두었으면 건드리지 않는다.
+// 내장 상세 화면은 스스로 같은 일을 한다(builtin_providers/rabbit/detail/script.js focusTitleWhenLost).
+function focusCoreDetailTitleWhenLost(detailView) {
+  const title = detailView.querySelector('#detail-header-meta-view .book-detail-title');
+  if (!title || !title.getClientRects().length) return;
   const active = document.activeElement;
   if (active && active !== document.body && active !== document.documentElement && active.getClientRects().length) return;
-  back.focus({ preventScroll: true });
+  title.focus({ preventScroll: true });
 }
 
 // 그리드 뷰 → 상세 뷰 전환
@@ -212,7 +148,7 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
 
   // 현재 탭에서의 상세 뷰 활성 세션 기록 (새 탭 진입 보안 구분을 위함)
   try {
-    sessionStorage.setItem('bookoasis_tab_session', 'active');
+    sessionStorage.setItem('kiwiki_tab_session', 'active');
   } catch (e) {}
 
   const safeSeriesName = seriesName || '';
@@ -376,7 +312,7 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
           requestType,
           detailVolumeViewState
         );
-        mainContentHtml = renderCoreDetailBack() + headerHtml + volumesSectionHtml;
+        mainContentHtml = headerHtml + volumesSectionHtml;
       }
 
       const pendingStateHost = detailView.querySelector(':scope > .detail-state-host');
@@ -422,7 +358,7 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
       // 데이터와 상세 번들을 모두 준비한 뒤 화면을 전환한다. 클릭 직후
       // 코어의 로딩 버튼이나 플러그인의 빈 프레임이 잠깐 보이지 않는다.
       switchActiveView('detail');
-      if (!pluginDetailBundle) focusCoreDetailBackWhenLost(detailView);
+      if (!pluginDetailBundle) focusCoreDetailTitleWhenLost(detailView);
       updateCurrentCategoryIndicator(actualLibraryId);
 
       // 도서 상세 사이드바 위젯(플러그인) 로드 - 본문 렌더링을 막지 않도록 논블로킹으로 로드.
@@ -484,12 +420,14 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
             isbn: meta.isbn || '',
           };
           // 모듈을 불러오는 동안에는 머리가 그린 정적인 별이 같은 높이(.detail-score min-height)로 자리를 지킨다.
-          loadRatingControl().then((control) => {
+          Promise.all([loadRatingControl(), api.refreshRatingsEnabled()]).then(([control, ratingsOn]) => {
             if (requestSerial !== detailRequestSerial || !control || !scoreRoot.isConnected) return;
             control.mountRatingControl(scoreRoot, {
               prefix: 'detail-score',
               initial: (Number(meta.score) || 0) / 20,
-              load: () => api.fetchRatingWidget(libType, ratingContext),
+              // 관리자가 별점을 껐으면 조회하지 않는다(서버도 404로 거절한다). 작품 정보 점수만 정적인 별로 남는다.
+              // 꺼진 줄 안 지 1분이 지났으면 refreshRatingsEnabled가 공개 설정을 다시 읽어 확인한다.
+              load: ratingsOn ? () => api.fetchRatingWidget(libType, ratingContext) : null,
               submit: rating => api.submitRating(libType, ratingContext, rating),
               // 조작이 화면 낭독기에 알리므로 토스트는 눈으로 보는 확인만 맡는다.
               onSaved: (kind) => {
@@ -619,10 +557,12 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
         // A delayed detail refresh must not append a route above an open reader.
       } else if (relatedNavigation || !window.location.hash.startsWith('#detail')) {
         history.pushState(detailHistoryState, '', detailHash);
+        // 저장하지 않은 편집이 있을 때 브라우저 뒤로 가기를 취소하면 이 기록으로 되돌아온다(history_navigation.js).
+        state.detailHistoryEntry = { state: detailHistoryState, index: currentHistoryIndex() };
       } else {
         history.replaceState(detailHistoryState, '', detailHash);
+        state.detailHistoryEntry = { state: detailHistoryState, index: currentHistoryIndex() };
       }
-      syncDetailBackLabels();
 
       // 처음 열 때와 상세 안에서 다른 작품을 열 때는 새 작품의 맨 위부터 보여 준다. 같은 작품을 다시 그릴 때는
       // (메타데이터 적용 등) 보던 위치를 지킨다.
@@ -884,7 +824,7 @@ export function goBackToList(triggerBack = true) {
 function getReturnViewName(libraryId) {
   const id = String(libraryId || '');
   if (id === 'home') return 'dashboard';
-  if (id === 'settings' || id === 'profile' || id === 'plugins') return id;
+  if (id === 'settings' || id === 'profile' || id === 'plugins' || id === 'stats') return id;
   if (id.startsWith('plugin_')) return 'plugin_custom';
   return 'grid';
 }

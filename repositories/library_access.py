@@ -17,11 +17,18 @@ def active_library_grant(conn, kind, user_id):
 
 
 def has_library_access(db_type, user_id, library_id):
+    """The user's grant on a library that still exists and is open (see active_library_grant).
+
+    A library being deleted or moved is closed to its readers, like in every list."""
+    from repositories.rated_series_page import _has_pending_delete_column
+
     try:
         with connection(db_type) as conn:
             cursor = conn.cursor()
+            active = ' AND COALESCE(l.pending_delete,0)=0' if _has_pending_delete_column(conn, db_type) else ''
             cursor.execute(
-                "SELECT 1 FROM user_category_permissions WHERE user_id=? AND library_id=? AND has_access=1",
+                "SELECT 1 FROM user_category_permissions p JOIN libraries l ON l.id=p.library_id "
+                "WHERE p.user_id=? AND p.library_id=? AND p.has_access=1" + active,
                 (user_id, library_id),
             )
             return cursor.fetchone() is not None

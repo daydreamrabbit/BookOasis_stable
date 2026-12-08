@@ -49,7 +49,7 @@ export function initActivityColors(){
           const result=await response.json();if(!result.success)throw new Error(result.error||tr('dashboard.activity_color_save_fail','색상을 저장하지 못했습니다.'));
           savedActivityColor=value;
           if(revision===colorRevision)applyActivityColor(value);
-          window.dispatchEvent(new CustomEvent('bookoasis:activity-color-saved',{detail:{color:value}}));
+          window.dispatchEvent(new CustomEvent('kiwiki:activity-color-saved',{detail:{color:value}}));
         }catch(error){
           if(revision===colorRevision)applyActivityColor(savedActivityColor);
           if(window.showToast)window.showToast(error.message,'error');
@@ -110,7 +110,7 @@ export function renderActivityCalendar(target,year,daily,today){
   if(!target)return;
   annualRenders.set(target,[year,daily,today]);
   annualResizeObservers.get(target)?.disconnect();
-  window.dispatchEvent(new CustomEvent('bookoasis:activity-rendering'));
+  window.dispatchEvent(new CustomEvent('kiwiki:activity-rendering'));
   const result=activityCalendar(year,daily,today);target.innerHTML=result.html;
   const scroll=target.querySelector('.reading-activity-scroll');bindShelfDrag(scroll);
   // On narrow screens show the current month rather than only January.
@@ -158,7 +158,7 @@ export function renderActivityHistory(target,daily,today){
   if(!target)return;
   lastHistory={target,daily,today};
   historyResizeObserver?.disconnect();
-  window.dispatchEvent(new CustomEvent('bookoasis:activity-rendering'));
+  window.dispatchEvent(new CustomEvent('kiwiki:activity-rendering'));
   target.innerHTML=activityHistory(daily,today).html;
   const scroll=target.querySelector('.reading-activity-mini-scroll');
   bindShelfDrag(scroll);
@@ -188,7 +188,7 @@ export async function loadDashboardActivity(libraryType='general'){
   }catch(e){if(e.name!=='AbortError'&&activityRequest===controller){lastHistory={target,failed:true};target.textContent=activityLoadFailText();}}
 }
 
-if(typeof window!=='undefined')window.addEventListener('bookoasis:view-changing',event=>{
+if(typeof window!=='undefined')window.addEventListener('kiwiki:view-changing',event=>{
   if(event.detail?.viewName!=='dashboard'){activityRequest?.abort();activityRequest=null;historyResizeObserver?.disconnect();}
 });
 // 사전이 늦게 준비되었거나(i18nReady) 언어를 바꾸면 마지막으로 그린 기록과 달력을 같은 자료로 다시 그린다.
@@ -202,6 +202,6 @@ function rerenderActivityText(){
   }
 }
 if(typeof window!=='undefined'){
-  window.addEventListener('bookoasis_language_changed',rerenderActivityText);
+  window.addEventListener('kiwiki_language_changed',rerenderActivityText);
   document.addEventListener('i18nReady',rerenderActivityText);
 }

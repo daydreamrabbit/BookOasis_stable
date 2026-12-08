@@ -3,10 +3,11 @@ import { state } from './state.js';
 import { notificationItemHtml } from './notification_render.js';
 import { initNotificationCards, restoreCardExpansions } from './notification_cards.js';
 import { parseServerDateTime, formatRelativeTime, formatScheduledRun } from './utils/time.js';
-import { evaluateScanPollingState } from './scan_status_polling_policy.js';
+import { evaluateScanPollingState, scanScopesAffectView } from './scan_status_polling_policy.js';
 
 let statusIntervalId = null;
 let wasScanningPrevious = false;
+let activeScanScopes = new Set();
 const activeLazyScanTargets = new Map();
 let lastActiveLibIds = new Set();
 let lastIsHeaderScanning = false;
@@ -33,6 +34,14 @@ let activityUpcomingExpanded = false;
 let renderedUpcoming = { el: null, html: '' };
 let dismissedActivity = new Set();
 let currentActivityTasks = [];
+// Category deletes and moves (services/category_service.py), named only by the language packs.
+const CATEGORY_TASK_TYPES = new Set(['library_delete', 'library_transfer']);
+// Collections whose library list can differ from the sidebar when a category step ends: a move's receiver, its source
+// if the move is put back, and a delete's collection for a sidebar drawn before the delete was queued.
+// Taken from steps seen waiting or running and from moves this page queued; checked when the queue is idle.
+let listCheckCollections = new Set();
+// Moves go between General and Adult only. Another account's copy of the task leaves out to_type.
+const MOVE_RECEIVER = { general: 'adult', adult: 'general' };
 
 function activityIdentity(task) {
   return JSON.stringify([task.type || task.task_type, task.id ?? task.key ?? task.run_id,
@@ -48,6 +57,8 @@ function lazyScanAffectsOpenDetail(task) {
   }
   if (target.library_id != null && String(target.library_id) !== String(state.detailLibraryId)) return false;
   if (target.series_name != null) return String(target.series_name) === String(state.detailSeriesName);
+  // The server leaves out the name of a series this account cannot see; that scan is not of the open series.
+  if (String(task.key || '').startsWith('lazy_scan_series_')) return false;
   return true;
 }
 
@@ -102,7 +113,7 @@ function queuePendingDetailRefresh(active = false) {
 }
 
 function activityStorageKey() {
-  return `bookoasis:scan-activity:hidden:${window.currentUser?.id ?? window.currentUser?.username ?? document.getElementById('session-username-display')?.textContent ?? 'session'}`;
+  return `kiwiki:scan-activity:hidden:${window.currentUser?.id ?? window.currentUser?.username ?? document.getElementById('session-username-display')?.textContent ?? 'session'}`;
 }
 
 function hideActivityItems(ids) {
@@ -239,17 +250,19 @@ function getScanActivityTaskInfo(task, isPending = false, isRecent = false) {
     batch_book_scan: '선택 도서 스캔',
     gdrive_copy: 'Drive 복사',
   };
-  const known = Object.hasOwn(names, taskType);
+  const known = Object.hasOwn(names, taskType) || CATEGORY_TASK_TYPES.has(taskType);
   const batchCount = Array.isArray(kwargs.book_ids) ? kwargs.book_ids.length : 0;
   const isSingleBookScan = taskType === 'batch_book_scan' && batchCount === 1;
   const selectedBooks = count => activityText('notify.scan.selected_books', `선택 도서 ${count}권`, { count });
   const singleBookLabel = isRecent && isSingleBookScan && kwargs.book_title
     ? String(kwargs.book_title)
     : activityText('notify.activity_one_book', '도서 1권');
+  // 서재가 없는 미디어 검색: 도서 번호로 건 검색은 선택 도서, 나머지는 전체 시스템(서버는 이름을 주지 않는다).
+  const lazyBooksLabel = taskType === 'lazy_scan' && libraryId == null && batchCount ? selectedBooks(batchCount) : '';
   const title = taskType === 'batch_book_scan'
     ? `${task?.library_name ? `${task.library_name} · ` : ''}${isSingleBookScan ? singleBookLabel : selectedBooks(batchCount)}`
     : task?.library_name
-      || (taskType === 'lazy_scan' ? activityText('notify.scan.whole_system', '전체 시스템')
+      || (taskType === 'lazy_scan' ? lazyBooksLabel || activityText('notify.scan.whole_system', '전체 시스템')
         : libraryId != null ? activityText('notify.scan.library_fallback', `서재 #${libraryId} (${dbType})`, { id: libraryId, db_type: libraryTypeName(dbType) })
           : activityText('notify.scan.background', '백그라운드 작업'));
   const taskName = isSingleBookScan ? activityText('notify.activity_book_scan', '도서 스캔')
@@ -267,7 +280,7 @@ function getScanActivityTaskInfo(task, isPending = false, isRecent = false) {
   if (taskType === 'lazy_scan' && !isRecent) {
     const target = String(kwargs.series_name || '').trim()
       || (Array.isArray(kwargs.book_ids) && kwargs.book_ids.length ? selectedBooks(kwargs.book_ids.length) : '');
-    if (target && !detail.includes(target)) detail += ` · ${target}`;
+    if (target && target !== title && !detail.includes(target)) detail += ` · ${target}`;
   }
   return { title, detail };
 }
@@ -433,7 +446,10 @@ function drawScanActivity(data) {
 
   list.innerHTML = warningsHtml + filtered.map(({ task, pending: isPending, recent: isRecent }) => {
     const info = getScanActivityTaskInfo(task, isPending, isRecent);
-    const failureReason = task.failure_reason || activityDetails.history.find(item => activityIdentity(item) === activityIdentity(task))?.failure_reason || '';
+    // failure_code: a known state the server names without text (shown to every user, translated here).
+    const failureReason = task.failure_code === 'retry_pending'
+      ? activityText('notify.activity_metadata_retry_pending', '일부 시리즈를 수집하지 못해 나중에 다시 시도합니다.')
+      : task.failure_reason || activityDetails.history.find(item => activityIdentity(item) === activityIdentity(task))?.failure_reason || '';
     const recentStatus = task?.status || 'completed';
     const itemStateClass = isPending ? ' is-pending'
       : isRecent ? ` is-${recentStatus}`
@@ -453,7 +469,11 @@ function drawScanActivity(data) {
           : activityText('notify.activity_state_completed', '완료')}${duration ? ` · ${duration}` : ''}`
       : isPending ? '' : formatScanActivityElapsed(task);
     const libId=task.kwargs?.library_id,dbType=task.kwargs?.db_type || 'general';
-    const actions = libId != null ? `<div class="scan-activity-item-actions"><button type="button" data-scan-open="${escapeActivityAttribute(libId)}" data-db-type="${escapeActivityAttribute(dbType)}">${escapeActivityText(activityText('notify.activity_open_library', '서재 열기'))}</button>${isRecent && recentStatus !== 'completed' && task.type === 'library_scan' && window.currentUser?.role === 'admin' ? `<button type="button" data-notify-action="rescan_library" data-library-id="${escapeActivityAttribute(libId)}" data-db-type="${escapeActivityAttribute(dbType)}">${escapeActivityText(activityText('notify.activity_rescan', '재스캔'))}</button>` : ''}</div>` : '';
+    // Other accounts get a library's name only when they can open it (api/routes/system_routes.py).
+    // A library being deleted or moved stays closed until its step ends.
+    const canOpenLibrary = libId != null && !CATEGORY_TASK_TYPES.has(task.type)
+      && (window.currentUser?.role === 'admin' || Boolean(task.library_name));
+    const actions = canOpenLibrary ? `<div class="scan-activity-item-actions"><button type="button" data-scan-open="${escapeActivityAttribute(libId)}" data-db-type="${escapeActivityAttribute(dbType)}">${escapeActivityText(activityText('notify.activity_open_library', '서재 열기'))}</button>${isRecent && recentStatus !== 'completed' && task.type === 'library_scan' && window.currentUser?.role === 'admin' ? `<button type="button" data-notify-action="rescan_library" data-library-id="${escapeActivityAttribute(libId)}" data-db-type="${escapeActivityAttribute(dbType)}">${escapeActivityText(activityText('notify.activity_rescan', '재스캔'))}</button>` : ''}</div>` : '';
     return `
       <div class="scan-activity-item${itemStateClass}">
         <span class="scan-activity-item-icon">
@@ -631,6 +651,8 @@ function initScanActivityPopover() {
     if(open){
       setScanActivityPopoverOpen(false);
       if(open.dataset.dbType!==state.currentLibraryType)await window.switchLibraryType?.(open.dataset.dbType);
+      // A refused or failed switch leaves the other type showing, where the same id is another library.
+      if(open.dataset.dbType!==state.currentLibraryType)return;
       window.selectCategory?.(String(open.dataset.scanOpen));
     }
     if(event.target.closest('#btn-scan-activity-settings')){
@@ -641,7 +663,7 @@ function initScanActivityPopover() {
   popover.addEventListener('click', event => event.stopPropagation());
   relabelScanActivity();
   document.addEventListener('i18nReady', relabelScanActivity);
-  window.addEventListener('bookoasis_language_changed', relabelScanActivity);
+  window.addEventListener('kiwiki_language_changed', relabelScanActivity);
   document.addEventListener('click', () => setScanActivityPopoverOpen(false));
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') setScanActivityPopoverOpen(false, { restoreFocus: true });
@@ -666,6 +688,28 @@ function applyCategoryScanSpinnersState() {
   });
 }
 
+function announceScanActivity(active) {
+  // refresh_coalescer.js가 스캔 중에는 목록 갱신 간격을 늘리고, 끝나면 마지막 갱신을 곧 실행한다.
+  window.dispatchEvent(new CustomEvent('kiwiki:scan-activity', { detail: { active } }));
+}
+
+// Any idle reply checks the library list of the collection on screen, also when the step ended before a poll saw it.
+// The counts reply carries the list, and the sidebar is drawn again only if its libraries differ (category/index.js).
+function checkLibraryLists() {
+  if (!listCheckCollections.size) return;
+  const type = String(state.currentLibraryType || 'general');
+  const affected = listCheckCollections.has(type);
+  listCheckCollections = new Set();
+  if (!affected || typeof window.refreshLibraryCounts !== 'function') return;
+  // A list that cannot be checked (busy or failed) is read again.
+  const reload = () => {
+    window.dispatchEvent(new CustomEvent('kiwiki:libraries-changed', { detail: { type } }));
+    window.loadLibraries?.();
+  };
+  Promise.resolve(window.refreshLibraryCounts(type))
+    .then(result => { if (result === 'degraded') reload(); }, reload);
+}
+
 function updateCategoryScanSpinners(data, scanRefresh = {}) {
   const now = Date.now();
   const currentActiveLibIds = new Set();
@@ -673,6 +717,7 @@ function updateCategoryScanSpinners(data, scanRefresh = {}) {
 
   if (data && data.success && data.is_active) {
     clearPendingDetailRefreshTimer();
+    if (!wasScanningPrevious) announceScanActivity(true);
     wasScanningPrevious = true;
 
     const checkTask = (t) => {
@@ -680,6 +725,20 @@ function updateCategoryScanSpinners(data, scanRefresh = {}) {
       const taskType = t.type || t.task_type;
       const kwargs = t.kwargs || {};
       const libId = kwargs.library_id;
+      activeScanScopes.add(`${kwargs.db_type || '*'}:${libId ?? '*'}`);
+      if (taskType === 'library_transfer') {
+        const source = String(kwargs.db_type || 'general');
+        const receiver = kwargs.to_type || MOVE_RECEIVER[source];
+        // The moved library appears in the receiving collection when the step ends, or back in the source.
+        listCheckCollections.add(source);
+        if (receiver) {
+          activeScanScopes.add(`${receiver}:*`);
+          listCheckCollections.add(String(receiver));
+        }
+      } else if (taskType === 'library_delete') {
+        // The library left the lists when the delete was queued; a sidebar drawn before that still shows it.
+        listCheckCollections.add(String(kwargs.db_type || 'general'));
+      }
       // library_id는 물리 DB(db_type)마다 별도 시퀀스라, 타입 없이 숫자만 비교하면
       // 서로 다른 세션의 라이브러리가 우연히 같은 id를 가질 때 스캔 스피너가 엉뚱한
       // 카테고리 옆에도 뜨는 버그가 생긴다 - 반드시 "dbType:libId" 복합키로 구분한다.
@@ -707,6 +766,8 @@ function updateCategoryScanSpinners(data, scanRefresh = {}) {
         data.raw_status.pending.forEach(checkTask);
       }
     }
+    // 작업 내용을 알 수 없는 스캔은 모든 화면과 관계있는 것으로 본다.
+    if (!data.raw_status?.running && !(data.raw_status?.pending || []).length) activeScanScopes.add('*:*');
 
     if (currentActiveLibIds.size === 0 && data.tasks && data.tasks.length > 0) {
       isGlobalOrCurrentLibScanning = true;
@@ -730,11 +791,17 @@ function updateCategoryScanSpinners(data, scanRefresh = {}) {
       );
       activeLazyScanTargets.clear();
       scanLatchTimerMap.clear();
+      const affectsView = scanScopesAffectView(activeScanScopes, state.currentLibraryType, state.currentLibraryId);
+      activeScanScopes = new Set();
+      // 먼저 스캔이 끝났다고 알려야 아래 마지막 목록 갱신이 스캔 중 간격을 기다리지 않는다.
+      announceScanActivity(false);
       console.log('[ScanSpinner] 🏁 백그라운드 스캔 완수. 리스트 자동 갱신');
       if (!scanRefresh.dashboardInvalidated && typeof window.invalidateDashboardData === 'function') {
         window.invalidateDashboardData();
       }
-      if (state.currentLibraryId === 'home' && !scanRefresh.handledBatchScans) {
+      if (!affectsView) {
+        // 다른 종류·다른 서재의 스캔이었다 - 지금 화면은 다시 불러오지 않는다.
+      } else if (state.currentLibraryId === 'home' && !scanRefresh.handledBatchScans) {
         if (typeof window.loadDashboardData === 'function') window.loadDashboardData({ force: true });
       } else if (state.currentLibraryId === 'history') {
         if (typeof window.loadReadingHistory === 'function') window.loadReadingHistory();
@@ -767,6 +834,7 @@ function updateCategoryScanSpinners(data, scanRefresh = {}) {
         }
       }
     }
+    checkLibraryLists();
   }
 
   // 3초 유예(Latch) 타임 이내 항목 유지하여 태스크 전환 순간 미세 깜빡임 완벽 방지
@@ -1009,10 +1077,12 @@ export function startSystemStatusPolling(type = state.currentLibraryType || 'gen
   return poll();
 }
 
-window.addEventListener('bookoasis:scan-queued', event => {
+window.addEventListener('kiwiki:scan-queued', event => {
+  // A move queued here names both collections, so it is checked even if it ends before the first poll.
+  (event?.detail?.libraryLists || []).forEach(type => listCheckCollections.add(String(type)));
   startSystemStatusPolling(event?.detail?.type || state.currentLibraryType || 'general');
 });
-window.addEventListener('bookoasis:system-health-changed', refreshSystemStatus);
+window.addEventListener('kiwiki:system-health-changed', refreshSystemStatus);
 
 // Recover server-owned work after reload; idle pages do not keep polling.
 if (document.readyState === 'loading') {

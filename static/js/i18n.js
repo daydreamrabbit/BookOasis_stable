@@ -1,6 +1,6 @@
 // -*- coding: utf-8 -*-
 /**
- * BookOasis i18n (국제화/다국어 지원) 엔진 v1.0
+ * Kiwiki i18n (국제화/다국어 지원) 엔진 v1.0
  */
 
 // The Flask static URL includes the WSGI mount, even on a nested reader or login page.
@@ -8,10 +8,71 @@ const i18nAppPath = document.currentScript?.src
     ? new URL('../../', document.currentScript.src).pathname
     : '/';
 
+// Browser data saved before the product was renamed (tools/kiwiki_rename.py) uses the former
+// name. STORAGE_NAME is the current name; LEGACY_STORAGE_NAME stays as it is.
+const STORAGE_NAME = 'kiwiki';
+const LEGACY_STORAGE_NAME = 'bookoasis'; // kiwiki-rename: keep
+// The chosen language is saved under LANG_KEY only. A browser that chose it before the rename may
+// still hold LEGACY_LANG_KEY: the storage move below brings that value over, and syncServerLanguage()
+// expires the former cookie.
+const LANG_KEY = 'kiwiki_lang';
+const LEGACY_LANG_KEY = 'bookoasis_lang'; // kiwiki-rename: keep
+// Plugins written for the former name listen for this event; it is sent next to the current one.
+const LEGACY_LANGUAGE_EVENT = 'bookoasis_language_changed'; // kiwiki-rename: keep
+// Done-flag value once the former keys are moved. The release before wrote '1': it copied the values
+// and left the former keys in place.
+const STORAGE_MOVED = '2';
+
+// Move settings saved under the former name (LEGACY_STORAGE_NAME + ':homeWidgetsLocked' and so on)
+// to the current name, once per browser. A value already saved under the current name wins, and the
+// former key is removed either way. A browser the release before already copied keeps its current
+// values as they are (a setting reset since then stays reset) and only loses the former keys.
+// Keys written under the former name later (a plugin that still uses it) are left alone.
+function migrateLegacyStorage(storage = window.localStorage) {
+    if (STORAGE_NAME === LEGACY_STORAGE_NAME || !storage) return 0;
+    const done = `${STORAGE_NAME}:storage-migrated`;
+    try {
+        const previous = storage.getItem(done);
+        if (previous === STORAGE_MOVED) return 0;
+        let moved = 0;
+        const keys = [];
+        for (let index = 0; index < storage.length; index += 1) keys.push(storage.key(index));
+        for (const key of keys) {
+            if (typeof key !== 'string' || !key.startsWith(LEGACY_STORAGE_NAME)) continue;
+            const rest = key.slice(LEGACY_STORAGE_NAME.length);
+            if (!/^[._:-]/.test(rest)) continue;
+            const next = STORAGE_NAME + rest;
+            if (previous === null && storage.getItem(next) === null) {
+                storage.setItem(next, storage.getItem(key));
+                moved += 1;
+            }
+            storage.removeItem(key);
+        }
+        storage.setItem(done, STORAGE_MOVED);
+        return moved;
+    } catch {
+        // Storage can be disabled or full; the current keys then start from their defaults.
+        return 0;
+    }
+}
+
+try {
+    migrateLegacyStorage();
+} catch {
+    // Opening localStorage itself can throw when site data is blocked.
+}
+// The tab's own entries (the reader to reopen after a reload, the open settings tab) live in sessionStorage.
+// Its done-flag is kept in that tab's sessionStorage, so every tab open during the upgrade copies once.
+try {
+    migrateLegacyStorage(window.sessionStorage);
+} catch {
+    // Same as above for sessionStorage.
+}
+
 function preferredLanguage() {
     const browserLang = (navigator.language || navigator.userLanguage || 'ko').split('-')[0];
     try {
-        return localStorage.getItem('bookoasis_lang') || browserLang;
+        return localStorage.getItem(LANG_KEY) || browserLang;
     } catch {
         return browserLang;
     }
@@ -21,10 +82,49 @@ function syncServerLanguage(lang) {
     const secure = location.protocol === 'https:' ? '; Secure' : '';
     const path = i18nAppPath.replace(/\/$/, '') || '/';
     try {
-        document.cookie = `bookoasis_lang=${encodeURIComponent(lang)}; Path=${path}; Max-Age=31536000; SameSite=Lax${secure}`;
+        document.cookie = `${LANG_KEY}=${encodeURIComponent(lang)}; Path=${path}; Max-Age=31536000; SameSite=Lax${secure}`;
+        // A browser that chose its language before the rename still sends the former cookie; expire it.
+        document.cookie = `${LEGACY_LANG_KEY}=; Path=${path}; Max-Age=0; SameSite=Lax${secure}`;
     } catch {
         // A browser that blocks cookies can still render the chosen language.
     }
+}
+
+// 첫 화면(templates/index.html)은 언어 목록과 언어팩의 내용 지문 URL을 #i18n-boot에 싣는다(core.py i18n_boot).
+// 그러면 언어 목록을 따로 묻지 않고, 이 스크립트가 읽히는 즉시(페이지를 읽는 동안) 팩을 받기 시작한다.
+// 지문 URL은 내용이 바뀌면 바뀌므로 브라우저 캐시를 그대로 쓴다. 없는 페이지는 예전처럼 목록과 팩을 차례로 받는다.
+function readBoot() {
+    try {
+        const node = document.getElementById('i18n-boot');
+        const boot = node ? JSON.parse(node.textContent) : null;
+        return boot && Array.isArray(boot.languages) && boot.packs ? boot : null;
+    } catch {
+        return null;
+    }
+}
+const i18nBoot = readBoot();
+
+function fetchLanguagePack(lang) {
+    const versioned = i18nBoot && Object.prototype.hasOwnProperty.call(i18nBoot.packs, lang) ? i18nBoot.packs[lang] : '';
+    const request = versioned
+        ? fetch(versioned)
+        : fetch(`${i18nAppPath}static/i18n/${encodeURIComponent(lang)}.json?rev=20261019-last-access`, { cache: 'no-cache' });
+    return request.then((response) => {
+        if (!response.ok) throw new Error(`Status ${response.status}`);
+        return response.json();
+    });
+}
+
+function bootLanguage() {
+    const lang = preferredLanguage();
+    return i18nBoot.languages.some(l => l.code === lang) ? lang : 'ko';
+}
+
+// 미리 받은 팩은 init()의 첫 loadLanguagePack()이 한 번 쓴다. 실패는 그때 알린다.
+let earlyPack = i18nBoot ? { lang: bootLanguage(), dictionary: null } : null;
+if (earlyPack) {
+    earlyPack.dictionary = fetchLanguagePack(earlyPack.lang);
+    earlyPack.dictionary.catch(() => {});
 }
 
 const i18n = {
@@ -36,7 +136,9 @@ const i18n = {
      * i18n 시스템 초기화
      */
     async init() {
-        try {
+        if (i18nBoot) {
+            this.availableLanguages = i18nBoot.languages;
+        } else try {
             // 2. 백엔드로부터 활성화된 동적 언어팩 목록 로드
             const response = await fetch(i18nAppPath + 'api/i18n/languages');
             const data = await response.json();
@@ -66,20 +168,17 @@ const i18n = {
      */
     async loadLanguagePack(lang) {
         try {
-            const response = await fetch(`${i18nAppPath}static/i18n/${encodeURIComponent(lang)}.json?rev=20261019-last-access`, { cache: 'no-cache' });
-            if (response.ok) {
-                this.dictionary = await response.json();
-                this.currentLang = lang;
-                // 화면 낭독기가 문구를 고른 언어로 읽도록 문서 언어도 맞춘다.
-                document.documentElement.lang = lang;
-                syncServerLanguage(lang);
-                try {
-                    localStorage.setItem('bookoasis_lang', lang);
-                } catch {
-                    // The current page can still use the selected language when storage is disabled.
-                }
-            } else {
-                throw new Error(`Status ${response.status}`);
+            const early = earlyPack && earlyPack.lang === lang ? earlyPack.dictionary : null;
+            earlyPack = null;
+            this.dictionary = await (early || fetchLanguagePack(lang));
+            this.currentLang = lang;
+            // 화면 낭독기가 문구를 고른 언어로 읽도록 문서 언어도 맞춘다.
+            document.documentElement.lang = lang;
+            syncServerLanguage(lang);
+            try {
+                localStorage.setItem(LANG_KEY, lang);
+            } catch {
+                // The current page can still use the selected language when storage is disabled.
             }
         } catch (e) {
             console.error(`[i18n] Failed to load language pack for: ${lang}`, e);
@@ -223,7 +322,11 @@ const i18n = {
                 });
 
                 // 언어 변경 후 커스텀 이벤트 전파 (필요시 리렌더링 바인딩용)
-                window.dispatchEvent(new CustomEvent('bookoasis_language_changed', { detail: this.currentLang }));
+                window.dispatchEvent(new CustomEvent('kiwiki_language_changed', { detail: this.currentLang }));
+                // Plugins written for the former name listen for this one (docs/kiwiki_rename_compat.md).
+                if (LEGACY_LANGUAGE_EVENT !== 'kiwiki_language_changed') {
+                    window.dispatchEvent(new CustomEvent(LEGACY_LANGUAGE_EVENT, { detail: this.currentLang }));
+                }
             }
         });
 

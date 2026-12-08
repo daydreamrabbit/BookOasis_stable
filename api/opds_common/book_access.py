@@ -5,7 +5,7 @@ from flask import after_this_request, g, jsonify, request, session
 
 from api.helpers.credential_attempts import CredentialAttemptLimited
 from api.opds_common.auth import authenticate_basic_auth_user, opds_rate_limited
-from repositories.opds_visibility import book_file
+from repositories.opds_visibility import book_file, progress_target
 from repositories.user_repository import UserRepository
 from services.content_rating_service import ContentRatingService, get_user_content_rating_max
 from services.opds_service import _catalog_media_path, _guess_mime_type
@@ -17,7 +17,15 @@ class SignedEpubDownload(NamedTuple):
     session_version: int
 
 
-def authorize_book(db_type, book_id, unauthorized, *, signed_user_id=None, signed_epub=None, download=False):
+def _adult_denied(db_type, account):
+    return db_type == 'adult' and (account['role'] != 'admin' or not account['has_adult_access'])
+
+
+def authorize_book(db_type, book_id, unauthorized, *, signed_user_id=None, signed_epub=None, download=False,
+                   progress=False):
+    """Return (account, row, error). With progress=True the row names the book a progress
+    save writes to: {'db_type', 'book_id'}, following a book that a category move took to
+    the other database (repositories/opds_visibility.progress_target)."""
     @after_this_request
     def private_book_response(response):
         response.cache_control.private = True
@@ -52,10 +60,22 @@ def authorize_book(db_type, book_id, unauthorized, *, signed_user_id=None, signe
             return None, None, unauthorized()
         if account['is_default_password']:
             return None, None, (jsonify(error=_t('api.default_pw_change_required')), 403)
-        if db_type == 'adult' and (account['role'] != 'admin' or not account['has_adult_access']):
+        if _adult_denied(db_type, account):
             return None, None, (jsonify(error=_t('api.err_no_adult_access')), 403)
         if download and not account['has_download_access']:
             return None, None, (jsonify(error=_t('api.err_no_download_access')), 403)
+
+        if progress:
+            target = progress_target(db_type, book_id, account['id'])
+            if target is None:
+                return None, None, (jsonify(error=_t('api.err_book_not_found')), 404)
+            db_type, book_id = target
+            if _adult_denied(db_type, account):
+                return None, None, (jsonify(error=_t('api.err_no_adult_access')), 403)
+            limit = get_user_content_rating_max(account)
+            if not ContentRatingService.can_view_book(db_type, book_id, limit):
+                return None, None, (jsonify(error=_t('api.err_no_rating_access')), 403)
+            return account, {'db_type': db_type, 'book_id': book_id}, None
 
         # Library grants apply to the reader identified by the credential, including administrators.
         row = book_file(db_type, book_id, account['id'])

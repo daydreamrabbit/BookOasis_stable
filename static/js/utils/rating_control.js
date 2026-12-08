@@ -9,7 +9,9 @@
 //   - 실패하면 이전 값으로 되돌리고, 서버가 보낸 번역된 문구와 문의 번호를 조작 바로 아래에 한 번만 보여 준다.
 //     다시 시도 버튼이 같은 값을 다시 보낸다. 안내는 저절로 사라지지 않는다.
 //   - 별점을 매길 곳이 없으면(조회 404) 별을 정적인 그림으로만 둔다. 조작도, 서버의 원문 오류도 보이지 않는다.
+//     관리자가 별점 기능을 끄면(ratings_disabled) 조회도 404다. 열어 둔 화면에서 저장하면 꺼졌다고 알린다.
 //   - 평점 취소 버튼 자리는 늘 비워 두어, 저장 뒤에도 별의 위치가 바뀌지 않는다.
+//   - 조작이 열리면 별은 내 평점만 칠한다. 작품 정보(메타데이터)의 점수는 별 아래 요약 줄에 '작품 정보 점수'로 남는다.
 // 저장하는 값은 0.5~5(0.5 단위), 0은 평점 취소다(POST /api/media/rating-widget/submit).
 //
 // 서버 응답 본문은 api.js의 fetchRatingWidget/submitRating 결과다. http_status와 error_id(또는 X-Request-ID)를 담는다.
@@ -24,7 +26,7 @@ export const KEY_COMMIT_DELAY_MS = 900;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const STAR_PATH = 'M12 2 15 8.5 22 9.3 17 14.2 18.3 21 12 17.6 5.7 21 7 14.2 2 9.3 9 8.5Z';
 // 서버가 아직 보내지 않는 오류 코드도 미리 받아 둔다. 지금은 HTTP 상태로 판단한다.
-const UNAVAILABLE_CODES = new Set(['rating_provider_unavailable', 'rating_widget_unavailable']);
+const UNAVAILABLE_CODES = new Set(['rating_provider_unavailable', 'rating_widget_unavailable', 'ratings_disabled']);
 
 // 언어팩에 키가 없을 때 쓰는 한국어 문구. 언어팩(static/i18n/*.json)의 detail.* 키와 같다.
 const FALLBACK = {
@@ -33,12 +35,14 @@ const FALLBACK = {
   'detail.rating_none': '평점 없음',
   'detail.rating_cancel': '평점 취소',
   'detail.rating_summary': '{count}명 · 평균 {average}',
+  'detail.rating_reference': '작품 정보 점수 {score} / 5',
   'detail.rating_saved': '별점을 저장했습니다.',
   'detail.rating_removed': '평점을 취소했습니다.',
   'detail.rating_save_failed': '별점을 저장하지 못했습니다. 다시 시도해 주세요.',
   'detail.rating_load_failed': '내 별점을 불러오지 못했습니다.',
   'detail.rating_unreadable': '별점 서버 응답을 확인할 수 없습니다. 현재 별점을 확인한 뒤 다시 시도해 주세요.',
   'detail.rating_unavailable': '이 서재에서는 별점을 남길 수 없습니다.',
+  'detail.rating_disabled': '관리자가 별점 기능을 꺼 두었습니다.',
   'common.retry': '다시 시도',
 };
 
@@ -53,7 +57,7 @@ function refreshMountedControls() {
 }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('bookoasis_language_changed', refreshMountedControls);
+  window.addEventListener('kiwiki_language_changed', refreshMountedControls);
 }
 
 function interpolate(text, vars = {}) {
@@ -125,7 +129,8 @@ function createStar() {
  * @param {HTMLElement} host - 별점이 들어갈 자리. 안의 내용은 이 함수가 바꾼다.
  * @param {object} options
  * @param {string} options.prefix - 클래스 이름 접두사(예: 'ds-rating', 'detail-score'). 모양은 각 화면의 CSS가 정한다.
- * @param {number} [options.initial=0] - 조회 전·조회할 수 없을 때 보일 값(메타데이터 점수).
+ * @param {number} [options.initial=0] - 작품 정보(메타데이터)의 점수(0~5). 조회 전·조회할 수 없을 때는 별로 보이고,
+ *   조작이 열린 뒤에는 요약 줄에 '작품 정보 점수'로 보인다(별은 내 평점만 칠한다).
  * @param {Function} [options.load] - async () => 응답 본문. 없으면 정적인 별로만 둔다.
  * @param {Function} [options.submit] - async (rating) => 응답 본문.
  * @param {Function} [options.onSaved] - (kind: 'saved'|'removed', body) => void. 눈에 보이는 확인을 따로 띄울 때.
@@ -146,6 +151,7 @@ export function mountRatingControl(host, {
   const cls = name => `${prefix}-${name}`;
 
   let value = normalizeRating(initial);
+  const reference = Math.max(0, Math.min(MAX_RATING, Number(initial) || 0));
   let pending = null;          // 저장하지 않은 미리보기 값
   let hover = null;            // 마우스를 올렸을 때만 칠하는 값(값·낭독은 바꾸지 않는다)
   let editable = false;
@@ -236,9 +242,13 @@ export function mountRatingControl(host, {
 
   function renderMeta() {
     const count = Number(summary.count) || 0;
-    summaryLine.textContent = editable && count > 0
-      ? translateRating('detail.rating_summary', { count, average: (Number(summary.average) || 0).toFixed(1) })
-      : '';
+    const parts = [];
+    if (editable && count > 0) {
+      parts.push(translateRating('detail.rating_summary', { count, average: (Number(summary.average) || 0).toFixed(1) }));
+    }
+    // 아직 별점을 남기지 않아 별이 비어 있어도 작품 정보의 점수는 사라지지 않는다.
+    if (editable && reference > 0) parts.push(translateRating('detail.rating_reference', { score: reference.toFixed(1) }));
+    summaryLine.textContent = parts.join(' · ');
     cancel.textContent = translateRating('detail.rating_cancel');
     // 버튼 자리는 늘 남겨 둔다(visibility). 보이지 않을 때는 초점도 받지 않는다.
     const showCancel = editable && !unavailable && value > 0;
@@ -378,7 +388,7 @@ export function mountRatingControl(host, {
     if (outcome === 'unavailable') {
       unavailable = true;
       render();
-      showNotice('detail.rating_unavailable');
+      showNotice(body?.error_code === 'ratings_disabled' ? 'detail.rating_disabled' : 'detail.rating_unavailable');
       return;
     }
     const fallbackKey = Number(body?.http_status) === 200 || body?.error_code === 'invalid_response'

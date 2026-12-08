@@ -975,7 +975,10 @@ export function markAsCompleted() {
 }
 
 // 글로벌 핸들러 노출에 사용될 함수 재내보내기 (Re-export)
-window.openReader = openReader;
+// The app sets window.openReader to reader_loader's wrapper, which reports open
+// failures in a toast. Replacing it here would drop that for detail, dashboard,
+// Rabbit detail and collection opens once the viewer has loaded.
+if (typeof window.openReader !== 'function') window.openReader = openReader;
 window.markAsCompleted = markAsCompleted;
 window.toggleComicOverlay = toggleComicOverlay;
 export { toggleComicOverlay, setComicFitMode, nextComicPage, prevComicPage, nextPdfPage, prevPdfPage, prevTxtPage, nextTxtPage };

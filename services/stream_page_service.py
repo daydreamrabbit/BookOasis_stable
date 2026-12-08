@@ -67,15 +67,26 @@ class StreamPageService:
         return build_library_permission_clause(user_id, role, alias=book_alias)
 
     @staticmethod
+    def _open_library_row(db_type, row):
+        """삭제·이동 중인 카테고리(pending_delete 1~3)의 책은 관리자에게도 열지 않는다.
+        목록, 도서 정보, OPDS(opds_visibility.book_file)와 같은 기준이다."""
+        from repositories.category_lifecycle import library_writable
+        return row if row and library_writable(db_type, row.get('library_id')) else None
+
+    @staticmethod
     def get_book_file_info(db_type, book_id, user_id=None, role=None):
-        cache_key = f"{db_type}:{book_id}:{user_id}:{role}"
+        from services.series_service import books_cache_generation
+        # 삭제·이동 요청은 카테고리를 표시한 뒤 이 세대를 올린다. 그 전에 캐시한 답(이동이 끝나
+        # 없어진 책의 경로 포함)은 다시 쓰지 않는다.
+        cache_key = f"{db_type}:{book_id}:{user_id}:{role}:{books_cache_generation(db_type)}"
         cached = _book_info_cache.get(cache_key)
         if cached is not None:
             return cached if cached != 'NOT_FOUND' else (None, None)
 
         from repositories.book_repository import BookRepository
         perm_clause, perm_params = StreamPageService._book_permission_clause(user_id=user_id, role=role, book_alias='b')
-        row = BookRepository.get_book_file_info_with_permission(db_type, book_id, perm_clause, perm_params)
+        row = StreamPageService._open_library_row(
+            db_type, BookRepository.get_book_file_info_with_permission(db_type, book_id, perm_clause, perm_params))
         if not row:
             _book_info_cache.put(cache_key, 'NOT_FOUND')
             return None, None
@@ -358,7 +369,8 @@ class StreamPageService:
     def get_file_path(db_type, book_id, user_id=None, role=None):
         from repositories.book_repository import BookRepository
         perm_clause, perm_params = StreamPageService._book_permission_clause(user_id=user_id, role=role, book_alias='b')
-        row = BookRepository.get_book_file_path_with_permission(db_type, book_id, perm_clause, perm_params)
+        row = StreamPageService._open_library_row(
+            db_type, BookRepository.get_book_file_path_with_permission(db_type, book_id, perm_clause, perm_params))
         if not row:
             return None
         return StreamPageService._resolve_gdrive_view_copy(db_type, book_id, row['file_path'], row.get('library_id'))

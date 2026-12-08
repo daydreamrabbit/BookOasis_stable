@@ -28,7 +28,7 @@ def get_db_connection(db_path):
 
 
 def get_target_connection(db_type):
-    """현재 .env의 DB_ENGINE 설정에 맞는 BookOasis DB 연결을 반환합니다."""
+    """현재 .env의 DB_ENGINE 설정에 맞는 Kiwiki DB 연결을 반환합니다."""
     return database.get_connection(db_type)
 
 
@@ -38,7 +38,7 @@ def get_target_engine_name():
 
 
 def ensure_target_schema():
-    """현재 엔진에 맞춰 최신 BookOasis 스키마를 보장합니다."""
+    """현재 엔진에 맞춰 최신 Kiwiki 스키마를 보장합니다."""
     if get_target_engine_name() == "mariadb":
         from tools.db_schema_updater import run_schema_update
 
@@ -194,8 +194,8 @@ def build_book_title(row):
         title = os.path.splitext(os.path.basename(row["FilePath"] or ""))[0]
     return title
 
-def convert_and_copy_cover(source_cover_name, kavita_covers_dir, bookoasis_covers_dir, file_path, library_id=None):
-    """Kavita 커버를 가져와 BookOasis 표준 WebP 및 경로 해시 규격으로 변환하여 저장"""
+def convert_and_copy_cover(source_cover_name, kavita_covers_dir, kiwiki_covers_dir, file_path, library_id=None):
+    """Kavita 커버를 가져와 Kiwiki 표준 WebP 및 경로 해시 규격으로 변환하여 저장"""
     if not source_cover_name:
         return None
         
@@ -203,15 +203,15 @@ def convert_and_copy_cover(source_cover_name, kavita_covers_dir, bookoasis_cover
     if not os.path.exists(source_path):
         return None
         
-    # BookOasis 표준 파일 경로 기준 MD5 해시 파일명
+    # Kiwiki 표준 파일 경로 기준 MD5 해시 파일명
     book_hash = hashlib.md5(file_path.encode('utf-8')).hexdigest()
     cover_filename = f"book_{book_hash}.webp"
     
     if library_id is not None:
-        dest_dir = os.path.join(bookoasis_covers_dir, str(library_id))
+        dest_dir = os.path.join(kiwiki_covers_dir, str(library_id))
         db_cover_path = f"{library_id}/{cover_filename}"
     else:
-        dest_dir = bookoasis_covers_dir
+        dest_dir = kiwiki_covers_dir
         db_cover_path = cover_filename
         
     os.makedirs(dest_dir, exist_ok=True)
@@ -232,9 +232,9 @@ def convert_and_copy_cover(source_cover_name, kavita_covers_dir, bookoasis_cover
         except Exception:
             return None
 
-def run_kavita_to_bookoasis():
+def run_kavita_to_kiwiki():
     print("\n==================================================")
-    print(" 🛠️  [Step 2] Kavita ➡️ BookOasis 이관 설정")
+    print(" 🛠️  [Step 2] Kavita ➡️ Kiwiki 이관 설정")
     print("==================================================")
     
     # 1. Kavita DB 경로 획득
@@ -260,28 +260,28 @@ def run_kavita_to_bookoasis():
         kavita_covers_dir = covers_input if covers_input else default_covers_dir
 
     print("\n==================================================")
-    print(" 🛠️  [Step 3] BookOasis 루트 설정")
+    print(" 🛠️  [Step 3] Kiwiki 루트 설정")
     print("==================================================")
     
-    # 3. BookOasis 루트 경로 획득
+    # 3. Kiwiki 루트 경로 획득
     default_oasis_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\', '/')
-    oasis_root_input = input(f"BookOasis의 루트 경로를 입력하세요 ({default_oasis_root})\n맞으면 엔터, 수정하려면 1 입력\n> ").strip()
+    oasis_root_input = input(f"Kiwiki의 루트 경로를 입력하세요 ({default_oasis_root})\n맞으면 엔터, 수정하려면 1 입력\n> ").strip()
     
     oasis_root = default_oasis_root
     if oasis_root_input == '1':
-        oasis_root = input("수정할 BookOasis 루트 경로를 입력하세요:\n> ").strip().replace('\\', '/')
+        oasis_root = input("수정할 Kiwiki 루트 경로를 입력하세요:\n> ").strip().replace('\\', '/')
 
     covers_dir = os.path.join(oasis_root, 'covers')
 
     try:
         ensure_target_schema()
     except Exception as init_error:
-        print(f"❌ 에러: BookOasis 데이터베이스 초기화/연결에 실패했습니다: {init_error}")
+        print(f"❌ 에러: Kiwiki 데이터베이스 초기화/연결에 실패했습니다: {init_error}")
         print(".env의 DB_ENGINE 및 MariaDB 접속 설정을 확인해 주세요.")
         return 1
 
     print("\n==================================================")
-    print(" 🚀 [Step 4] Kavita ➡️ BookOasis 이관 작업 실행")
+    print(" 🚀 [Step 4] Kavita ➡️ Kiwiki 이관 작업 실행")
     print("==================================================")
     
     kavita_conn = get_db_connection(kavita_db_path)
@@ -496,14 +496,14 @@ def run_kavita_to_bookoasis():
         kavita_conn.close()
         general_conn.close()
 
-def run_bookoasis_to_bookoasis():
+def run_kiwiki_to_kiwiki():
     print("\n==================================================")
-    print(" 🛠️  [Step 2] BookOasis ➡️ BookOasis 경로 교체 설정")
+    print(" 🛠️  [Step 2] Kiwiki ➡️ Kiwiki 경로 교체 설정")
     print("==================================================")
     
-    # 1. BookOasis 루트 경로 획득
+    # 1. Kiwiki 루트 경로 획득
     default_oasis_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\', '/')
-    oasis_root_input = input(f"BookOasis의 루트 경로를 입력하세요 ({default_oasis_root})\n맞으면 엔터, 수정하려면 경로 입력\n> ").strip()
+    oasis_root_input = input(f"Kiwiki의 루트 경로를 입력하세요 ({default_oasis_root})\n맞으면 엔터, 수정하려면 경로 입력\n> ").strip()
     oasis_root = oasis_root_input if oasis_root_input else default_oasis_root
     
     covers_dir = os.path.join(oasis_root, 'covers')
@@ -511,7 +511,7 @@ def run_bookoasis_to_bookoasis():
     try:
         ensure_target_schema()
     except Exception as init_error:
-        print(f"❌ 에러: BookOasis 데이터베이스 초기화/연결에 실패했습니다: {init_error}")
+        print(f"❌ 에러: Kiwiki 데이터베이스 초기화/연결에 실패했습니다: {init_error}")
         return 1
 
     # 2. 경로 교체 규칙 획득
@@ -662,21 +662,21 @@ def replace_library_paths(old_prefix, new_prefix, covers_dir):
 
 def main():
     print("==================================================")
-    print(" 📊 BookOasis 데이터 이관 및 관리 시스템 (v2.0)")
+    print(" 📊 Kiwiki 데이터 이관 및 관리 시스템 (v2.0)")
     print("==================================================")
     print(" [Step 1] 마이그레이션 모드를 선택하세요:")
     print(f"  현재 대상 DB 엔진: {get_target_engine_name()}")
-    print("  1. Kavita ➡️ BookOasis 이관 (SQLite/MariaDB)")
-    print("  2. BookOasis ➡️ BookOasis (일반/성인/오디오북 경로 교체)")
+    print("  1. Kavita ➡️ Kiwiki 이관 (SQLite/MariaDB)")
+    print("  2. Kiwiki ➡️ Kiwiki (일반/성인/오디오북 경로 교체)")
     
     choice = input("\n>> 원하는 메뉴 번호를 입력 후 엔터 (기본값: 1)\n> ").strip()
     if not choice:
         choice = '1'
         
     if choice == '1':
-        return run_kavita_to_bookoasis()
+        return run_kavita_to_kiwiki()
     if choice == '2':
-        return run_bookoasis_to_bookoasis()
+        return run_kiwiki_to_kiwiki()
     print("❌ 잘못된 메뉴 선택입니다. 종료합니다.")
 
 if __name__ == '__main__':

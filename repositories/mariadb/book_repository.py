@@ -3,6 +3,7 @@
 book_repository.py – MariaDB 전용 도서(books), 즐겨찾기(user_favorites) 정보 데이터 액세스 레이어
 """
 import database
+from repositories.book_transfer_map import write_book, write_books
 from repositories.mariadb.favorite_backfill import mark_personal_favorite_write
 from repositories.series_metadata_utils import merge_series_metadata_rows
 
@@ -114,24 +115,20 @@ class BookRepository:
 
     @staticmethod
     def update_favorite(db_type, book_id, is_favorite, user_id):
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
+        """카테고리 이동으로 옮겨진 도서는 새 행에 쓴다. 카테고리 삭제로 지워졌거나 지워지는
+        중인 도서면 BookGone을 낸다(repositories/book_transfer_map.write_book)."""
+        def write(cursor, _kind, book):
             mark_personal_favorite_write(cursor)
             if int(is_favorite) == 1:
                 cursor.execute(
                     "INSERT IGNORE INTO user_favorites (user_id, book_id, created_at) VALUES (%s, %s, CURRENT_TIMESTAMP)",
-                    (user_id, book_id)
+                    (user_id, book)
                 )
             else:
-                cursor.execute("DELETE FROM user_favorites WHERE user_id = %s AND book_id = %s", (user_id, book_id))
-            conn.commit()
+                cursor.execute("DELETE FROM user_favorites WHERE user_id = %s AND book_id = %s", (user_id, book))
             return True
-        except Exception as e:
-            conn.rollback()
-            raise e
-        finally:
-            conn.close()
+
+        return write_book(db_type, book_id, write, maria=True)
 
     @staticmethod
     def update_cover_align(db_type, book_id, align):
@@ -172,32 +169,28 @@ class BookRepository:
 
     @staticmethod
     def update_favorites_bulk(db_type, book_ids, is_favorite, user_id):
-        """도서 id 목록에 대한 즐겨찾기 일괄 등록/해제 (작가별 모음 카드 즐겨찾기용)"""
+        """도서 id 목록에 대한 즐겨찾기 일괄 등록/해제 (작가별 모음 카드 즐겨찾기용)
+        옮겨진 도서는 새 행에 쓰고, 카테고리 삭제로 지워진 도서는 건너뛴다."""
         if not book_ids:
             return True
         safe_user_id = int(user_id) if user_id is not None and int(user_id) > 0 else 1
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
+
+        def write(cursor, _kind, ids):
             mark_personal_favorite_write(cursor)
             if int(is_favorite) == 1:
                 cursor.executemany(
                     "INSERT IGNORE INTO user_favorites (user_id, book_id, created_at) VALUES (%s, %s, CURRENT_TIMESTAMP)",
-                    [(safe_user_id, book_id) for book_id in book_ids]
+                    [(safe_user_id, book_id) for book_id in ids]
                 )
             else:
-                placeholders = ','.join('%s' for _ in book_ids)
+                placeholders = ','.join('%s' for _ in ids)
                 cursor.execute(
                     f"DELETE FROM user_favorites WHERE user_id = %s AND book_id IN ({placeholders})",
-                    [safe_user_id] + list(book_ids)
+                    [safe_user_id] + list(ids)
                 )
-            conn.commit()
-            return True
-        except Exception as e:
-            conn.rollback()
-            raise e
-        finally:
-            conn.close()
+
+        write_books(db_type, book_ids, write, maria=True)
+        return True
 
     @staticmethod
     def update_series_favorite(db_type, series_name, is_favorite, user_id):

@@ -11,6 +11,12 @@ import time
 
 priority_failed = ContextVar('rabbit_metadata_priority_failed', default='')
 fetch_failed = ContextVar('rabbit_metadata_fetch_failed', default=False)
+# Set by an automatic search that used the other providers in place of an
+# unavailable priority Ridi. Such a result only fills empty fields.
+ridi_fallback = ContextVar('rabbit_metadata_ridi_fallback', default=False)
+# The earliest time a retry can reach a skipped provider (the end of a Ridi
+# cooldown). A retry before it would only repeat the other providers' search.
+retry_not_before = ContextVar('rabbit_metadata_retry_not_before', default=0.0)
 
 
 @dataclass
@@ -89,6 +95,8 @@ def attempt(gateway, db_type, library_id, series, signature, flock, book_id=None
             return
         priority_token = priority_failed.set('')
         token = fetch_failed.set(False)
+        fallback_token = ridi_fallback.set(False)
+        not_before_token = retry_not_before.set(0.0)
         state = None
         try:
             saved = _saved_attempt(gateway, key)
@@ -123,8 +131,12 @@ def attempt(gateway, db_type, library_id, series, signature, flock, book_id=None
                     from .deferred_metadata import delay_seconds
                     delay = delay_seconds(config or {}) or 300
                     state['retry_at'] = state['checked_at'] + (delay if state['status'] == 'retry' else 86400)
+                    if state['status'] == 'retry':
+                        state['retry_at'] = max(state['retry_at'], float(retry_not_before.get() or 0))
                     gateway.set_setting(key, json.dumps(state))
             finally:
                 priority_failed.reset(priority_token)
                 fetch_failed.reset(token)
+                ridi_fallback.reset(fallback_token)
+                retry_not_before.reset(not_before_token)
                 flock.flock(lock.fileno(), flock.LOCK_UN)

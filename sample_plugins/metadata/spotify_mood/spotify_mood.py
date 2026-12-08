@@ -100,9 +100,8 @@ class SpotifyMoodMetadataProvider(BaseMetadataProvider):
 
     update_manifest = {
         "enabled": True,
-        "provider": "github-raw",
-        "raw_base_url": "https://raw.githubusercontent.com/leeyj/BookOasis_stable/main/sample_plugins/metadata/spotify_mood",
-        "files": ["spotify_mood.py", "__init__.py", "VERSION"],
+        "provider": "bookoasis-release",
+        "files": ["spotify_mood.py", "__init__.py", "index.html", "style.css", "script.js", "VERSION"],
         "version_file": "VERSION",
         "version_key": "plugin version",
         "show_sample_update_button": True,

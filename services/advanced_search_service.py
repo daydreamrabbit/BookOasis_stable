@@ -2,8 +2,8 @@
 import json
 import os
 import re
-import time
 import threading
+import time
 from concurrent.futures import Future
 import database
 from services.content_rating_service import ContentRatingService
@@ -23,10 +23,24 @@ _RATING_FACET_SQL = """CASE WHEN g.series_level<>19 THEN CAST(g.series_level AS 
                             WHEN g.series_is_adult_light_novel=1 THEN '19-light-novel'
                             ELSE '19-manga' END"""
 _MAX_FACET_VALUES = 200
-_OPTIONS_CACHE = BoundedCache(ttl=60, max_items=128)
-_OPTIONS_PROFILE_CACHE = BoundedCache(ttl=24 * 60 * 60, max_bytes=32 * 1024 * 1024, max_items=64)
+# Option values per (database, rating ceiling, permitted libraries, books-cache epoch, adult keywords, field,
+# exclusions), split by library. Users with the same permissions and rating share one entry, and a request
+# merges the libraries of its own scope. The epoch changes on every books write that reaches the cache
+# signal, so the TTL is only a safety net for writes that bypass it.
+_OPTIONS_PROFILE_TTL = 20 * 60
+_OPTIONS_CACHE = BoundedCache(ttl=_OPTIONS_PROFILE_TTL, max_bytes=32 * 1024 * 1024, max_items=1024)
 _OPTIONS_CACHE_LOCK = threading.Lock()
 _OPTIONS_PENDING = {}
+# Given to the requests waiting on a computation whose own permissions changed during the read:
+# that result was right only for the account that computed it, so each waiter reads for itself.
+_RECOMPUTE = object()
+# Background warm-up: at start, and again once the books-cache epoch has been quiet for the debounce time.
+_WARM_START_DELAY = 5.0
+_WARM_POLL_SECONDS = 5.0
+_WARM_DEBOUNCE_SECONDS = 15.0
+_WARM_MAX_PROFILES = 32
+_WARM_STATE = {'thread': None}
+_WARM_LOCK = threading.Lock()
 
 
 class SearchInputError(ValueError):
@@ -265,22 +279,6 @@ def _permitted_libraries(db_type, user_id):
         return tuple(int(row['library_id']) for row in cursor.fetchall())
 
 
-def _options_profile_key(db_type, rating, permitted, epoch, keywords, excluded_key):
-    return (db_type, min(20, max(0, int(rating))), tuple(sorted(set(map(int, permitted)))),
-            epoch, tuple(keywords), excluded_key)
-
-
-def _combine_library_options(by_library, scope, fields):
-    merged = {field: set() for field in fields}
-    for library_id in scope:
-        options = by_library.get(str(library_id))
-        if options is None:
-            return None
-        for field in fields:
-            merged[field].update(options[field])
-    return {field: sorted(values, key=str.casefold) for field, values in merged.items()}
-
-
 def _option_fields(raw):
     if raw is None:
         return FIELDS
@@ -292,6 +290,21 @@ def _option_fields(raw):
     return tuple(field for field in FIELDS if field in values)
 
 
+def _rating_ceiling(rating):
+    return min(20, int(rating))
+
+
+def _profile_key(db_type, rating, permitted, epoch, keywords, field, excluded):
+    return (db_type, rating, permitted, epoch, keywords, field, tuple(sorted(excluded.get(field, ()))))
+
+
+def _merge_library_options(by_library, scope):
+    merged = set()
+    for library_id in scope:
+        merged.update(by_library.get(library_id, ()))
+    return sorted(merged, key=str.casefold)
+
+
 def options(db_type, user_id, rating, categories, *, fields=None, exclude_categories=()):
     # Check current library permissions even when the options are cached.
     from services.series_service import read_durable_books_cache_epoch
@@ -300,7 +313,7 @@ def options(db_type, user_id, rating, categories, *, fields=None, exclude_catego
     scope_filters = normalize({'categories': categories, 'exclude_categories': exclude_categories})
     categories = scope_filters['categories']
     exclude_categories = scope_filters['exclude_categories']
-    rating = min(20, int(rating))
+    rating = _rating_ceiling(rating)
     try:
         permitted = _permitted_libraries(db_type, user_id)
         epoch = read_durable_books_cache_epoch(db_type)
@@ -314,58 +327,79 @@ def options(db_type, user_id, rating, categories, *, fields=None, exclude_catego
                   if (not requested or library_id in requested) and library_id not in removed)
     if not scope:
         return {field: [] for field in fields}
-    excluded = _option_exclusions(db_type, FIELDS)
-    keywords = tuple(sorted(set(ContentRatingService.get_adult_keywords())))
-    excluded_key = tuple(tuple(sorted(values)) for values in excluded.values())
-    key = (db_type, str(user_id), rating, scope, epoch, keywords, fields, excluded_key)
-    with _OPTIONS_CACHE_LOCK:
-        cached = _OPTIONS_CACHE.get(key)
-        if cached is not None:
-            return {field: list(values) for field, values in cached.items()}
-        profile_key = _options_profile_key(db_type, rating, permitted, epoch, keywords, excluded_key)
-        pending = _OPTIONS_PENDING.get(profile_key)
-        leader = pending is None
-        if leader:
-            pending = _OPTIONS_PENDING[profile_key] = Future()
 
-    if leader:
+    excluded = _option_exclusions(db_type, fields)
+    keywords = tuple(sorted(set(ContentRatingService.get_adult_keywords())))
+    by_field = _profile_options(db_type, user_id, rating, permitted, epoch, keywords, fields, excluded)
+    return {field: _merge_library_options(by_field[field], scope) for field in fields}
+
+
+def _profile_options(db_type, user_id, rating, permitted, epoch, keywords, fields, excluded):
+    """Per-library option values for every permitted library of this profile, one entry per field.
+
+    A missing field is computed once for all permitted libraries, so a later category change only merges.
+    Concurrent requests (and the background warm-up) share one computation per field.
+    """
+    keys = {field: _profile_key(db_type, rating, permitted, epoch, keywords, field, excluded) for field in fields}
+    found, waiting, leading = {}, {}, {}
+    with _OPTIONS_CACHE_LOCK:
+        for field, key in keys.items():
+            cached = _OPTIONS_CACHE.get(key)
+            if cached is not None:
+                found[field] = cached
+                continue
+            pending = _OPTIONS_PENDING.get(key)
+            if pending is None:
+                leading[field] = _OPTIONS_PENDING[key] = Future()
+            else:
+                waiting[field] = pending
+
+    if leading:
+        computed = None
         try:
-            by_library = _OPTIONS_PROFILE_CACHE.get(profile_key)
-            if by_library is None:
-                by_library = _compute_options(
-                    db_type, user_id, rating, (), fields=FIELDS, excluded=excluded,
-                    keywords=keywords, by_library=True,
-                )
-                empty = {field: () for field in FIELDS}
-                by_library = {str(library_id): by_library.get(str(library_id), empty)
-                              for library_id in permitted}
-                _OPTIONS_PROFILE_CACHE[profile_key] = by_library
-            result = _combine_library_options(by_library, scope, fields)
-            if result is None:
-                result = _compute_options(db_type, user_id, rating, scope, fields=fields,
-                                          excluded=excluded, keywords=keywords)
-            snapshot = {field: tuple(values) for field, values in result.items()}
-            with _OPTIONS_CACHE_LOCK:
-                _OPTIONS_CACHE[key] = snapshot
-            pending.set_result(by_library)
+            computed = _compute_profile(db_type, user_id, rating, permitted, tuple(leading), excluded, keywords)
+            # A permission change during the read may have left a library empty. Such a result answers this
+            # request (its scope came from the same read) but is not kept for the profile, and the requests
+            # waiting on it (possibly other accounts with the same profile) read for themselves.
+            try:
+                keep = _permitted_libraries(db_type, user_id) == permitted
+            except Exception:
+                keep = False
+            if keep:
+                with _OPTIONS_CACHE_LOCK:
+                    for field in leading:
+                        _OPTIONS_CACHE[keys[field]] = computed[field]
         except BaseException as error:
-            pending.set_exception(error)
+            for future in leading.values():
+                future.set_exception(error)
             raise
         finally:
             with _OPTIONS_CACHE_LOCK:
-                _OPTIONS_PENDING.pop(profile_key)
-    else:
-        by_library = pending.result()
-        result = _combine_library_options(by_library, scope, fields)
-        if result is not None:
-            snapshot = {field: tuple(values) for field, values in result.items()}
-            with _OPTIONS_CACHE_LOCK:
-                _OPTIONS_CACHE[key] = snapshot
+                for field in leading:
+                    _OPTIONS_PENDING.pop(keys[field], None)
+        for field, future in leading.items():
+            future.set_result(computed[field] if keep else _RECOMPUTE)
+        found.update(computed)
+    redo = []
+    for field, future in waiting.items():
+        value = future.result()
+        if value is _RECOMPUTE:
+            redo.append(field)
         else:
-            result = _compute_options(db_type, user_id, rating, scope, fields=fields,
-                                      excluded=excluded, keywords=keywords)
-            snapshot = {field: tuple(values) for field, values in result.items()}
-    return {field: list(values) for field, values in snapshot.items()}
+            found[field] = value
+    if redo:
+        found.update(_compute_profile(db_type, user_id, rating, permitted, tuple(redo), excluded, keywords))
+    return found
+
+
+def _compute_profile(db_type, user_id, rating, permitted, fields, excluded, keywords):
+    # The library list bounds the query to the permitted set that keys the cache. Very long lists keep the
+    # live permission join only, as before (bounded parameter count).
+    libraries = permitted if len(permitted) <= _MAX_FACET_VALUES else ()
+    by_library = _compute_options(db_type, user_id, rating, libraries, fields=fields, excluded=excluded,
+                                  keywords=keywords, by_library=True)
+    return {field: {library_id: by_library.get(library_id, {}).get(field, ()) for library_id in permitted}
+            for field in fields}
 
 
 def _option_exclusions(db_type, fields):
@@ -376,8 +410,8 @@ def _option_exclusions(db_type, fields):
     return {field: exclusions[field] for field in token_fields}
 
 
-def _options_query(conn, db_type, user_id, rating, categories, fields, keywords,
-                   exclude_categories, by_library=False):
+def _options_query(conn, db_type, user_id, rating, categories, fields, keywords, exclude_categories,
+                   by_library=False):
     level, directory, params = rated._rating_expressions(conn, keywords)
     member_fields = [field for field in fields if field in _MEMBER_OPTION_FIELDS]
     raw_fields = ['b.library_id', "COALESCE(NULLIF(b.series_name,''),'기타 단행본') AS group_name",
@@ -421,6 +455,8 @@ def _options_query(conn, db_type, user_id, rating, categories, fields, keywords,
         group_values['publication_status'] = _publication_status_sql('g', 'b.publication_status')
     if rating_requested and not rating_with_members:
         group_values['rating'] = _RATING_FACET_SQL
+    # by_library keeps the library of every value so one result serves every scope of the profile.
+    selected = ['g.library_id AS library_id'] if by_library else []
     if group_values:
         if by_library:
             group_fields.insert(0, 'library_id')
@@ -430,7 +466,6 @@ def _options_query(conn, db_type, user_id, rating, categories, fields, keywords,
                 FROM raw_books r GROUP BY library_id,group_name,group_dir HAVING MAX(effective_level)<=?
             )
         ''')
-        selected = ['g.library_id AS library_id'] if by_library else []
         values = ','.join([*selected, *(f'{group_values.get(field, "NULL")} AS {field}' for field in fields)])
         status_join = ' LEFT JOIN books b ON b.id=g.publication_status_id' if status_requested else ''
         selections.append(f'SELECT DISTINCT {values} FROM grouped g{status_join}')
@@ -439,8 +474,7 @@ def _options_query(conn, db_type, user_id, rating, categories, fields, keywords,
         partition = 'OVER(PARTITION BY library_id,group_name,group_dir)'
         window_fields = [*member_fields, f'MAX(effective_level) {partition} AS series_level']
         if by_library:
-            # The profile cache groups option values by library. Keep its key in
-            # the CTE projection so the outer DISTINCT can return that key.
+            # The outer DISTINCT returns the library, so the window CTE has to project it.
             window_fields.insert(0, 'library_id')
         member_values = {field: field for field in member_fields}
         if rating_with_members:
@@ -449,22 +483,21 @@ def _options_query(conn, db_type, user_id, rating, categories, fields, keywords,
                                   f'MAX(adult_web_novel) {partition} AS series_is_adult_web_novel'))
             member_values['rating'] = _RATING_FACET_SQL
         ctes.append(f"eligible_values AS (SELECT {','.join(window_fields)} FROM raw_books)")
-        selected = ['g.library_id AS library_id'] if by_library else []
         values = ','.join([*selected, *(f'{member_values.get(field, "NULL")} AS {field}' for field in fields)])
         selections.append(f'SELECT DISTINCT {values} FROM eligible_values g WHERE series_level<=?')
         params.append(rating)
     return 'WITH ' + ','.join(ctes) + ' ' + ' UNION ALL '.join(selections), params
 
 
-def _compute_options(db_type, user_id, rating, categories, *, fields=FIELDS, excluded=None,
-                     keywords=None, exclude_categories=(), by_library=False):
+def _compute_options(db_type, user_id, rating, categories, *, fields=FIELDS, excluded=None, keywords=None,
+                     exclude_categories=(), by_library=False):
     if excluded is None:
         excluded = _option_exclusions(db_type, fields)
     if keywords is None:
         keywords = ContentRatingService.get_adult_keywords()
     with database.connection(db_type) as conn:
-        sql, params = _options_query(conn, db_type, user_id, rating, categories, fields,
-                                     keywords, exclude_categories, by_library=by_library)
+        sql, params = _options_query(conn, db_type, user_id, rating, categories, fields, keywords, exclude_categories,
+                                     by_library=by_library)
         result = {} if by_library else {field: set() for field in fields}
         cur = conn.cursor()
         cur.execute(sql, tuple(params))
@@ -473,7 +506,7 @@ def _compute_options(db_type, user_id, rating, categories, *, fields=FIELDS, exc
             if not rows:
                 break
             for row in rows:
-                target = (result.setdefault(str(int(row['library_id'])), {field: set() for field in fields})
+                target = (result.setdefault(int(row['library_id']), {field: set() for field in fields})
                           if by_library else result)
                 for field in fields:
                     value = row[field]
@@ -483,77 +516,118 @@ def _compute_options(db_type, user_id, rating, categories, *, fields=FIELDS, exc
                         else:
                             target[field].add(str(value))
     if by_library:
-        return {library_id: {field: tuple(sorted(values, key=str.casefold))
-                             for field, values in options.items()}
-                for library_id, options in result.items()}
+        return {library_id: {field: tuple(sorted(values, key=str.casefold)) for field, values in by_field.items()}
+                for library_id, by_field in result.items()}
     return {field: sorted(values, key=str.casefold) for field, values in result.items()}
 
 
-def _warm_options_database(db_type):
-    with database.connection(db_type) as conn:
+def _option_profiles(db_type):
+    """(rating ceiling, permitted libraries) -> one account with them, most recently seen accounts first.
+
+    Accounts, ratings and adult access come from the general database, as at login; library permissions
+    from the database being warmed. The adult database is warmed only for accounts with adult access.
+    """
+    with database.connection('general') as conn:
         cursor = conn.cursor()
         try:
-            cursor.execute('SELECT id,COALESCE(content_rating_max,18) AS content_rating_max FROM users ORDER BY id')
+            cursor.execute('SELECT id, content_rating_max, has_adult_access FROM users ORDER BY last_seen_at DESC, id')
         except Exception:
-            cursor.execute('SELECT id,18 AS content_rating_max FROM users ORDER BY id')
+            # Databases from before the activity column was added.
+            cursor.execute('SELECT id, content_rating_max, has_adult_access FROM users ORDER BY id')
         users = cursor.fetchall()
+    with database.connection(db_type) as conn:
         current = _open_library_condition(conn, db_type, 'p.library_id')
+        cursor = conn.cursor()
         cursor.execute(
-            'SELECT p.user_id,p.library_id FROM user_category_permissions p '
-            f'WHERE p.has_access=1 AND {current} ORDER BY p.user_id,p.library_id'
-        )
-        permission_rows = cursor.fetchall()
-
+            'SELECT p.user_id, p.library_id FROM user_category_permissions p '
+            f'WHERE p.has_access=1 AND {current} ORDER BY p.user_id, p.library_id')
+        rows = cursor.fetchall()
     permissions = {}
-    for row in permission_rows:
-        permissions.setdefault(str(row['user_id']), []).append(int(row['library_id']))
+    for row in rows:
+        permissions.setdefault(int(row['user_id']), []).append(int(row['library_id']))
     profiles = {}
-    for row in users:
-        user_id = str(row['id'])
+    for user in users:
+        if db_type == 'adult' and int(user['has_adult_access'] or 0) != 1:
+            continue
         try:
-            rating = min(20, max(0, int(row['content_rating_max'])))
+            rating = _rating_ceiling(user['content_rating_max'] if user['content_rating_max'] is not None else 18)
         except (TypeError, ValueError):
             rating = 18
-        permitted = tuple(sorted(set(permissions.get(user_id, ()))))
+        permitted = tuple(sorted(set(permissions.get(int(user['id']), ()))))
         if permitted:
-            profiles.setdefault((rating, permitted), user_id)
+            profiles.setdefault((rating, permitted), int(user['id']))
+        if len(profiles) >= _WARM_MAX_PROFILES:
+            break
+    return profiles
 
+
+def warm_options(db_type):
+    """Compute every option field of every account profile that is not cached yet. Returns the count."""
     from services.series_service import read_durable_books_cache_epoch
+
     epoch = read_durable_books_cache_epoch(db_type)
     keywords = tuple(sorted(set(ContentRatingService.get_adult_keywords())))
     excluded = _option_exclusions(db_type, FIELDS)
-    excluded_key = tuple(tuple(sorted(values)) for values in excluded.values())
-    computed = 0
+    profiles = _option_profiles(db_type)
     for (rating, permitted), user_id in profiles.items():
-        cache_key = _options_profile_key(db_type, rating, permitted, epoch, keywords, excluded_key)
-        if _OPTIONS_PROFILE_CACHE.get(cache_key) is not None:
+        _profile_options(db_type, user_id, rating, permitted, epoch, keywords, FIELDS, excluded)
+    return len(profiles)
+
+
+def _warm_tick(databases, warmed, seen, now, read_epoch, warm):
+    """One poll of the warm-up thread. warmed: db -> epoch last warmed; seen: db -> (new epoch, first seen).
+
+    The first poll warms right away (start-up). Later, a changed epoch is warmed only after it has stayed the
+    same for _WARM_DEBOUNCE_SECONDS: a scan bumps it many times. Returns the databases warmed now.
+    """
+    done = []
+    for db_type in databases:
+        try:
+            epoch = read_epoch(db_type)
+        except Exception:
             continue
-        by_library = _compute_options(
-            db_type, user_id, rating, (), fields=FIELDS, excluded=excluded,
-            keywords=keywords, by_library=True,
-        )
-        empty = {field: () for field in FIELDS}
-        _OPTIONS_PROFILE_CACHE[cache_key] = {
-            str(library_id): by_library.get(str(library_id), empty)
-            for library_id in permitted
-        }
-        computed += 1
-    print(f'[AdvancedSearchWarm] {db_type}: {len(profiles)}개 권한·등급 조합 중 {computed}개 미리 계산')
-
-
-def warm_options_cache_at_startup():
-    """Build permission-scoped per-library facets before the web server accepts requests."""
-    is_reloader_parent = (
-        os.environ.get('FLASK_DEBUG', '').lower() in ('1', 'true', 'yes', 'on')
-        and os.environ.get('WERKZEUG_RUN_MAIN') != 'true'
-    )
-    if is_reloader_parent:
-        return
-    for db_type in ('general', 'adult'):
+        if warmed.get(db_type) == epoch:
+            seen.pop(db_type, None)
+            continue
+        if db_type in warmed:
+            first_seen = seen.get(db_type)
+            if first_seen is None or first_seen[0] != epoch:
+                seen[db_type] = (epoch, now)
+                continue
+            if now - first_seen[1] < _WARM_DEBOUNCE_SECONDS:
+                continue
         started = time.monotonic()
         try:
-            _warm_options_database(db_type)
+            count = warm(db_type)
+            print(f'[AdvancedSearchWarm] {db_type}: {count} profile(s) ready in {time.monotonic() - started:.1f}s')
         except Exception as error:
-            print(f'[AdvancedSearchWarm] {db_type}: 시작 준비 실패 ({type(error).__name__})')
-        else:
-            print(f'[AdvancedSearchWarm] {db_type}: {time.monotonic() - started:.1f}초')
+            print(f'[AdvancedSearchWarm] {db_type}: warm-up skipped ({type(error).__name__})')
+        warmed[db_type] = epoch
+        seen.pop(db_type, None)
+        done.append(db_type)
+    return done
+
+
+def _warm_loop(databases):
+    from services.series_service import read_durable_books_cache_epoch
+
+    time.sleep(_WARM_START_DELAY)
+    warmed, seen = {}, {}
+    while True:
+        _warm_tick(databases, warmed, seen, time.monotonic(), read_durable_books_cache_epoch, warm_options)
+        time.sleep(_WARM_POLL_SECONDS)
+
+
+def start_options_warmer(databases=('general', 'adult')):
+    """Warm advanced search options in a daemon thread. Never blocks the caller (app start-up)."""
+    if (os.environ.get('FLASK_DEBUG', '').lower() in ('1', 'true', 'yes', 'on')
+            and os.environ.get('WERKZEUG_RUN_MAIN') != 'true'):
+        return None  # reloader parent: the child process serves requests
+    with _WARM_LOCK:
+        thread = _WARM_STATE['thread']
+        if thread is None or not thread.is_alive():
+            thread = threading.Thread(target=_warm_loop, args=(tuple(databases),),
+                                      name='advanced-search-warm', daemon=True)
+            thread.start()
+            _WARM_STATE['thread'] = thread
+        return thread

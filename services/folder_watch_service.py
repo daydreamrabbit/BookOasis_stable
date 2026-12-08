@@ -303,65 +303,38 @@ def execute_task(task_id, watch_key, token, root, config_hash, **kwargs):
         current_config = store.public_status(watch_key)[0]
         if digest(current_config) != config_hash or ScannerQueueRepository.is_cancel_requested(task_id):
             raise ScanCancelledError('감시 설정이 변경되었거나 사용자가 작업을 중단했습니다.')
-    completed_scans = 0
-
-    def dispatch_folder_watch_completion():
-        if not completed_scans:
-            return
-        try:
-            from tools.scanner.engine import _queue_scan_completed_plugin_hook
-            _queue_scan_completed_plugin_hook(db_type, {
-                'db_type': db_type,
-                'library_id': int(identifier),
-                'library_name': str(lib.get('name') or ''),
-                'new_books_count': 0,
-                'sample_titles': [],
-                'force_rescan': False,
-                'scan_scope': 'folder_watch',
-                'completed_partial_scans': completed_scans,
-            })
-        except Exception as hook_error:
-            print(f'[FolderWatch] scan completion hook dispatch failed: {hook_error}')
-
-    try:
-        for folder in active['folders']:
-            ensure_active()
-            ScannerQueueRepository.update_task_stage(task_id, f'폴더 감시 · 변경 폴더 스캔 · {folder}')
-            target = root if is_drive else os.path.join(root, folder)
-            scope = f'gdrive://{drive_id}/' + ('' if folder == '.' else folder + '/') if is_drive else canonical_path(target).rstrip('/') + '/'
-            listed_files = None
-            if is_drive:
-                listed_files = [{'name': PurePosixPath(p).name, 'rel_folder': '' if str(PurePosixPath(p).parent) == '.' else str(PurePosixPath(p).parent),
-                                 'id': sig[2], 'size': sig[0], 'modifiedTime': sig[1]}
-                                for p, sig in active['files'].items() if folder == '.' or p.startswith(folder + '/')]
-            scan_library_path(database.get_db_path(db_type), int(identifier), target, force=False,
-                              path_scope=scope, gdrive_subpath='' if folder == '.' else folder if is_drive else None,
-                              allow_missing=False, gdrive_listing=listed_files, moves_reconciled=True,
-                              emit_plugin_hook=False)
-            completed_scans += 1
-        if active['removed'] and config['reflect_deletions']:
-            # Deletion reflection needs a complete local/remote snapshot even when
-            # a changed-folder scan above was safe to scope narrowly.
-            verify_mount(root, config, active['files'], db_type, int(identifier))
-            if probe(root, config) != active['files']:
-                raise RuntimeError('삭제 반영 직전 목록 변경 감지. 삭제하지 않고 재확인합니다.')
-            if not active['files'] and not verified_empty_root(root, config, db_type, int(identifier)):
-                raise RuntimeError('빈 경로의 원격 연결을 재확인할 수 없습니다. 삭제 반영을 보류합니다.')
-            ensure_active()
-            with database.connection(db_type) as conn:
-                cursor = conn.cursor()
-                for path, signature in active['removed'].items():
-                    full_path = encode_gdrive_file_id(canonical_path(f'gdrive://{drive_id}/{path}'), signature[2]) if is_drive else canonical_path(os.path.join(root, path))
-                    ph = '%s' if database.is_mariadb_mode() else '?'
-                    cursor.execute(f'UPDATE books SET is_deleted=1, deleted_at=CURRENT_TIMESTAMP WHERE library_id={ph} AND file_path={ph} AND COALESCE(is_deleted,0)=0',
-                                   (int(identifier), full_path))
-                conn.commit()
-    except Exception:
-        # Partial scans may already have committed. Run one metadata hook for
-        # the completed part of this watch task, then preserve its failure.
-        dispatch_folder_watch_completion()
-        raise
-    dispatch_folder_watch_completion()
+    for folder in active['folders']:
+        ensure_active()
+        ScannerQueueRepository.update_task_stage(task_id, f'폴더 감시 · 변경 폴더 스캔 · {folder}')
+        target = root if is_drive else os.path.join(root, folder)
+        scope = f'gdrive://{drive_id}/' + ('' if folder == '.' else folder + '/') if is_drive else canonical_path(target).rstrip('/') + '/'
+        listed_files = None
+        if is_drive:
+            listed_files = [{'name': PurePosixPath(p).name, 'rel_folder': '' if str(PurePosixPath(p).parent) == '.' else str(PurePosixPath(p).parent),
+                             'id': sig[2], 'size': sig[0], 'modifiedTime': sig[1]}
+                            for p, sig in active['files'].items() if folder == '.' or p.startswith(folder + '/')]
+        scan_library_path(database.get_db_path(db_type), int(identifier), target, force=False,
+                          path_scope=scope, gdrive_subpath='' if folder == '.' else folder if is_drive else None,
+                          allow_missing=False, gdrive_listing=listed_files, moves_reconciled=True)
+    if active['removed'] and config['reflect_deletions']:
+        # Deletion reflection needs a complete local/remote snapshot even when
+        # a changed-folder scan above was safe to scope narrowly.
+        verify_mount(root, config, active['files'], db_type, int(identifier))
+        if probe(root, config) != active['files']:
+            raise RuntimeError('삭제 반영 직전 목록 변경 감지. 삭제하지 않고 재확인합니다.')
+        if not active['files'] and not verified_empty_root(root, config, db_type, int(identifier)):
+            raise RuntimeError('빈 경로의 원격 연결을 재확인할 수 없습니다. 삭제 반영을 보류합니다.')
+        ensure_active()
+        with database.connection(db_type) as conn:
+            cursor = conn.cursor()
+            for path, signature in active['removed'].items():
+                full_path = encode_gdrive_file_id(canonical_path(f'gdrive://{drive_id}/{path}'), signature[2]) if is_drive else canonical_path(os.path.join(root, path))
+                ph = '%s' if database.is_mariadb_mode() else '?'
+                cursor.execute(f'UPDATE books SET is_deleted=1, deleted_at=CURRENT_TIMESTAMP WHERE library_id={ph} AND file_path={ph} AND COALESCE(is_deleted,0)=0',
+                               (int(identifier), full_path))
+            from repositories.category_lifecycle import require_library_writable
+            require_library_writable(cursor, int(identifier))
+            conn.commit()
 
 
 def _run_watch_thread(stopped):

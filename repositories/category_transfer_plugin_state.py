@@ -1,11 +1,14 @@
 """Rabbit settings 이관. DB 연결/commit/rollback/파일 삭제는 호출자의 책임이다.
 
 copy_plugin_state(src_cursor, dst_cursor, id_map, library_id, target_id,
-                  source_type, target_type, books, placeholder='?')
+                  source_type, target_type, books, placeholder='?', dry_run=False)
 books는 원본 snapshot의 dict iterable이며 id_map에 포함된 도서가 모두 있어야 한다.
 전체 snapshot도 허용한다. 도서의 series_name은 정규화하지 않는다.
 양쪽 도서 ID 매핑의 정확성 및 lifecycle/플러그인 쓰기 직렬화는 호출자가 보장한다.
-MariaDB는 FOR UPDATE를 사용하지만 신규 key 경합까지 대체하는 잠금은 아니다.
+settings는 id_map의 도서와 그 시리즈로 만든 key만 읽는다(관련작품 수동 관계는 전체).
+MariaDB는 그 key만 FOR UPDATE로 잠그고 관련작품은 잠그지 않는다. 다른 시리즈의 별점과
+Rabbit 쓰기는 기다리지 않는다. 신규 key 경합까지 대체하는 잠금은 아니다.
+dry_run은 잠그지도 쓰지도 않고 같은 충돌을 보고한다(늘 되돌리는 사전 점검용).
 
 호출 순서: 도서 복사 -> copy -> destination commit 성공 ->
 cleanup_plugin_state(source cursor, result['cleanup']) -> 같은 source transaction에서
@@ -32,6 +35,7 @@ UCI = PREFIX + 'metadata-uci:'
 LINK = PREFIX + 'external-link:v2:'
 LEGACY_COVER = PREFIX + 'external-cover-preferences:v1'
 LEGACY_LINK = PREFIX + 'external-link-preferences:v1'
+RELATED = PREFIX + 'related-work:v1:'
 
 
 class PluginStateTransferConflict(ValueError):
@@ -77,24 +81,86 @@ def _dialect(placeholder):
     return ' FOR UPDATE' if placeholder == '%s' else ''
 
 
-def _settings(cursor, placeholder):
-    cursor.execute('SELECT `key`, `value` FROM settings WHERE `key` LIKE '
-                   + placeholder + _dialect(placeholder), (PREFIX + '%',))
-    rows = cursor.fetchall()
-    return {row['key'] if hasattr(row, 'keys') else row[0]:
-            row['value'] if hasattr(row, 'keys') else row[1] for row in rows
-            if str(row['key'] if hasattr(row, 'keys') else row[0]).startswith(PREFIX)}
+def _rating_prefixes():
+    # Built-in series ratings: general 'series_rating:', adult the Rabbit adult-rating keys.
+    from repositories.series_ratings import KEY_PREFIXES
+    return KEY_PREFIXES
+
+
+def _series_key(kind, library_id, name):
+    return PREFIX + kind + _hash([str(library_id), name])
+
+
+def _history_key(db_type, library_id, name):
+    return PREFIX + 'collection-history:v1:' + _hash([db_type, library_id, name.casefold()])
+
+
+def _link_key(library_id, name):
+    return LINK + hashlib.sha256(f'{library_id}:{name}'.encode()).hexdigest()
+
+
+def _rating_series(db_type, library_id, raw_name):
+    # Ratings keep services/rating_service.py's identity [int(library_id), str(series_name)]:
+    # the raw name, so a book without a series name hashes as 'None'.
+    return _rating_prefixes()[db_type] + _hash([int(library_id), str(raw_name)]) + ':'
+
+
+def _wanted(id_map, library_id, target_id, source_type, target_type, names, raw_names):
+    """The keys and key prefixes copy_plugin_state reads: (source keys, source prefixes,
+    destination keys, destination prefixes)."""
+    src_keys, dst_keys = {LEGACY_COVER, LEGACY_LINK}, {LEGACY_COVER, LEGACY_LINK}
+    for old_id, new_id in id_map.items():
+        src_keys.update((COVER + str(old_id), UCI + str(old_id)))
+        dst_keys.update((COVER + str(new_id), UCI + str(new_id)))
+    for name in names:
+        for kind in ('metadata_hold:', 'publication_dates:'):
+            src_keys.add(_series_key(kind, library_id, name))
+            dst_keys.add(_series_key(kind, target_id, name))
+        src_keys.update((_history_key(source_type, library_id, name), _link_key(library_id, name)))
+        dst_keys.update((_history_key(target_type, target_id, name), _link_key(target_id, name)))
+    return (src_keys, {_rating_series(source_type, library_id, raw) for raw in raw_names},
+            dst_keys, {_rating_series(target_type, target_id, raw) for raw in raw_names})
+
+
+def _pairs(cursor):
+    for row in cursor.fetchall():
+        yield (row['key'], row['value']) if hasattr(row, 'keys') else (row[0], row[1])
+
+
+def _settings(cursor, placeholder, keys=(), prefixes=(), lock=''):
+    """{key: value} of the given keys and of every key under the given prefixes."""
+    from repositories.series_ratings import key_upper
+    found = {}
+    keys, prefixes = sorted(set(keys)), sorted(set(prefixes))
+    for start in range(0, len(keys), 500):
+        chunk = keys[start:start + 500]
+        cursor.execute('SELECT `key`, `value` FROM settings WHERE `key` IN ('
+                       + ', '.join([placeholder] * len(chunk)) + ')' + lock, tuple(chunk))
+        # Keep exact keys only, whatever the column collation matches.
+        exact = set(chunk)
+        found.update((key, value) for key, value in _pairs(cursor) if key in exact)
+    for start in range(0, len(prefixes), 100):
+        chunk = prefixes[start:start + 100]
+        # Binary key ranges read the primary key index in both databases (repositories/series_ratings.py).
+        cursor.execute('SELECT `key`, `value` FROM settings WHERE '
+                       + ' OR '.join(['(`key` >= ' + placeholder + ' AND `key` < ' + placeholder + ')'] * len(chunk))
+                       + lock, tuple(bound for prefix in chunk for bound in (prefix, key_upper(prefix))))
+        found.update((key, value) for key, value in _pairs(cursor)
+                     if any(str(key).startswith(prefix) for prefix in chunk))
+    return found
 
 
 def copy_plugin_state(src_cursor, dst_cursor, id_map, library_id, target_id,
-                      source_type, target_type, books, placeholder='?'):
+                      source_type, target_type, books, placeholder='?', dry_run=False):
     """반환: copied_keys, existing_keys, deferred_keys, warnings, cleanup.
 
     cleanup = {'keys': [{'key', 'value'}],
                'legacy': [{'key', 'entries': {source_identity: original_value}}]}.
     동일한 대상 값은 유지하고 다른 대상 값은 쓰기 전에 예외로 보고한다.
+    dry_run이면 copied_keys는 복사할 key이고 아무것도 쓰지 않는다.
     """
     _dialect(placeholder)
+    lock = '' if dry_run else _dialect(placeholder)
     if (source_type, target_type) not in (('general', 'adult'), ('adult', 'general')):
         raise ValueError('일반/성인 사이의 이관만 지원합니다.')
     if any(type(value) is not int or value <= 0
@@ -111,8 +177,15 @@ def copy_plugin_state(src_cursor, dst_cursor, id_map, library_id, target_id,
         if book_id not in snapshot or snapshot[book_id].get('library_id') != library_id:
             raise ValueError('원본 도서 snapshot 또는 라이브러리 정보가 일치하지 않습니다.')
     series = {str(snapshot[bid].get('series_name') or '') for bid in id_map}
+    raw_names = {snapshot[bid].get('series_name') for bid in id_map}
     ids_by_text = {str(bid): bid for bid in id_map}
-    src, dst = _settings(src_cursor, placeholder), _settings(dst_cursor, placeholder)
+    src_keys, src_ranges, dst_keys, dst_ranges = _wanted(
+        id_map, library_id, target_id, source_type, target_type, series, raw_names)
+    src = _settings(src_cursor, placeholder, src_keys, src_ranges, lock)
+    # A relation key hashes both of its ends, so every relation is read. Its key fixes its
+    # ends, so no later update can make it name this library: it needs no lock.
+    src.update(_settings(src_cursor, placeholder, prefixes=[RELATED]))
+    dst = _settings(dst_cursor, placeholder, dst_keys, dst_ranges, lock)
     planned, clean_keys, clean_legacy = {}, {}, {}
 
     def plan(key, value):
@@ -182,18 +255,11 @@ def copy_plugin_state(src_cursor, dst_cursor, id_map, library_id, target_id,
         copy_key(UCI + str(old_id), UCI + str(new_id))
 
     for name in sorted(series):
-        old_hash, new_hash = _hash([str(library_id), name]), _hash([str(target_id), name])
         for kind in ('metadata_hold:', 'publication_dates:'):
-            copy_key(PREFIX + kind + old_hash, PREFIX + kind + new_hash, remap)
-        copy_key(PREFIX + 'collection-history:v1:' + _hash([source_type, library_id, name.casefold()]),
-                 PREFIX + 'collection-history:v1:' + _hash([target_type, target_id, name.casefold()]), remap)
-        old_rating = PREFIX + 'adult_rating:' + _hash([library_id, name]) + ':'
-        new_rating = PREFIX + 'adult_rating:' + _hash([target_id, name]) + ':'
-        for key in src:
-            if key.startswith(old_rating):
-                copy_key(key, new_rating + key[len(old_rating):])
+            copy_key(_series_key(kind, library_id, name), _series_key(kind, target_id, name), remap)
+        copy_key(_history_key(source_type, library_id, name), _history_key(target_type, target_id, name), remap)
         identity, target_identity = f'{library_id}:{name}', f'{target_id}:{name}'
-        old_link, new_link = LINK + hashlib.sha256(identity.encode()).hexdigest(), LINK + hashlib.sha256(target_identity.encode()).hexdigest()
+        old_link, new_link = _link_key(library_id, name), _link_key(target_id, name)
         if old_link in src or identity in legacy_links:
             value = (_object(src[old_link], old_link) if old_link in src else
                      {'identity': identity, 'links': legacy_links[identity]})
@@ -211,8 +277,15 @@ def copy_plugin_state(src_cursor, dst_cursor, id_map, library_id, target_id,
         if identity in legacy_links:
             clean_legacy.setdefault(LEGACY_LINK, {})[identity] = legacy_links[identity]
 
+    for raw_name in raw_names:
+        old_rating = _rating_series(source_type, library_id, raw_name)
+        new_rating = _rating_series(target_type, target_id, raw_name)
+        for key in list(src):
+            if key.startswith(old_rating):
+                copy_key(key, new_rating + key[len(old_rating):])
+
     for key, raw in src.items():
-        if key.startswith(PREFIX + 'related-work:v1:'):
+        if key.startswith(RELATED):
             relation = _object(raw, key)
             if any(isinstance(node, list) and len(node) == 2 and node[0] == library_id
                    and str(node[1]) in series for node in relation.get('nodes', [])):
@@ -223,8 +296,9 @@ def copy_plugin_state(src_cursor, dst_cursor, id_map, library_id, target_id,
         if key in dst:
             result['existing_keys'].append(key)
         else:
-            dst_cursor.execute('INSERT INTO settings (`key`, `value`) VALUES ('
-                               + placeholder + ', ' + placeholder + ')', (key, value))
+            if not dry_run:
+                dst_cursor.execute('INSERT INTO settings (`key`, `value`) VALUES ('
+                                   + placeholder + ', ' + placeholder + ')', (key, value))
             result['copied_keys'].append(key)
     result['cleanup']['keys'] = [{'key': key, 'value': raw} for key, raw in sorted(clean_keys.items())]
     result['cleanup']['legacy'] = [{'key': key, 'entries': entries}

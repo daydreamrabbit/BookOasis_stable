@@ -56,6 +56,6 @@ export function translateProfileLabels(root) {
 // 언어를 바꾸면(설정 화면의 언어 선택) 프로필 화면이 다시 그려지도록 알려 준다.
 export function onProfileLanguageChange(callback) {
   if (typeof window === 'undefined') return;
-  window.addEventListener('bookoasis_language_changed', callback);
+  window.addEventListener('kiwiki_language_changed', callback);
   document.addEventListener('i18nReady', callback);
 }

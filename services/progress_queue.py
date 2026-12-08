@@ -10,7 +10,7 @@ from repositories.progress_write_order import ACTIVITY, BARRIER, newer, number, 
 from utils.redis_helper import make_key
 
 
-logger = logging.getLogger('bookoasis')
+logger = logging.getLogger('kiwiki')
 PENDING = 'sync:progress:pending'
 # A warm reader consumes its DB-reserved block without a per-page DB write.
 PUBLISH = """
@@ -59,6 +59,14 @@ return 1
 ACK = """
 if redis.call('GET', KEYS[1]) == ARGV[2] then
     redis.call('EXPIRE', KEYS[1], 900)
+    return redis.call('SREM', KEYS[2], ARGV[1])
+end
+return 0
+"""
+# A member whose value is gone can never flush. PUBLISH sets the value before it adds
+# the member, so a member without a value at this moment holds nothing to keep.
+FORGET = """
+if redis.call('EXISTS', KEYS[1]) == 0 then
     return redis.call('SREM', KEYS[2], ARGV[1])
 end
 return 0
@@ -130,10 +138,8 @@ def _still_current(client, key, expected):
     return stored == expected or stored == expected.encode()
 
 
-def flush(client, repository, chunk_size, *, require_complete=False):
+def flush(client, repository, chunk_size):
     if not client:
-        if require_complete:
-            raise RuntimeError('읽기 진행도 대기열을 확인할 수 없어 카테고리 이동을 보류했습니다.')
         return 0
     pending_key = make_key(PENDING)
     members = client.smembers(pending_key)
@@ -143,8 +149,6 @@ def flush(client, repository, chunk_size, *, require_complete=False):
         parts = member.split(':')
         if len(parts) == 3 and parts[0] in ('general', 'adult', 'audiobook', 'video') and all(x.isdigit() for x in parts[1:]):
             groups.setdefault(parts[0], []).append(member)
-        elif require_complete:
-            raise RuntimeError('대기 중인 읽기 진행도 키를 해석하지 못해 카테고리 이동을 보류했습니다.')
     total = 0
     for kind, group in groups.items():
         group.sort()
@@ -153,35 +157,43 @@ def flush(client, repository, chunk_size, *, require_complete=False):
             wire = client.mget([cache_key(member) for member in chunk])
             pairs = []
             items = []
+            vanished = []
+            unreadable = []
             for member, raw in zip(chunk, wire):
                 if not raw:
+                    vanished.append(member)
                     continue
                 try:
-                    raw = raw.decode() if isinstance(raw, bytes) else raw
-                    value = json.loads(raw)
+                    text = raw.decode() if isinstance(raw, bytes) else raw
+                    value = json.loads(text)
                     _, user, book = member.split(':')
                     if 'queue_sequence' not in value:
-                        value['_legacy_raw'] = raw
-                        value['_legacy_current'] = partial(_still_current, client, cache_key(member), raw)
+                        value['_legacy_raw'] = text
+                        value['_legacy_current'] = partial(_still_current, client, cache_key(member), text)
                     items.append({**value, 'user_id': int(user), 'book_id': int(book)})
-                    pairs.append((member, raw))
+                    pairs.append((member, text))
                 except (TypeError, ValueError):
-                    continue
+                    unreadable.append((member, raw))
+            if vanished or unreadable:
+                # Neither can ever be written. Left in the set, they were read on every flush.
+                logger.warning('Dropped %s unreadable reader progress entries', len(vanished) + len(unreadable))
+                with client.pipeline(transaction=False) as pipe:
+                    for member in vanished:
+                        pipe.eval(FORGET, 2, cache_key(member), pending_key, member)
+                    for member, raw in unreadable:
+                        pipe.eval(ACK, 2, cache_key(member), pending_key, member, raw)
+                    pipe.execute()
             if items:
-                # An unsuccessful transaction never acknowledges any member.
+                # An unsuccessful transaction never acknowledges any member. Entries whose
+                # book a category delete removed are dropped inside it, and entries whose
+                # book moved are written to its new row, so neither blocks the chunk.
                 try:
                     total += repository.batch_flush_progress_items(kind, items)
-                except Exception as error:
+                except Exception:
                     logger.exception('Progress transaction deferred for %s entries', len(items))
-                    if require_complete:
-                        raise RuntimeError('읽기 진행도를 DB에 완전히 반영하지 못해 카테고리 이동을 보류했습니다.') from error
                     continue
                 with client.pipeline(transaction=False) as pipe:
                     for member, raw in pairs:
                         pipe.eval(ACK, 2, cache_key(member), pending_key, member, raw)
                     pipe.execute()
-    if require_complete:
-        remaining = [member for member in members if client.sismember(pending_key, member)]
-        if remaining:
-            raise RuntimeError(f'읽기 진행도 {len(remaining)}건이 아직 저장 대기 중이라 카테고리 이동을 보류했습니다.')
     return total

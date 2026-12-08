@@ -40,13 +40,6 @@
 .ds :focus-visible { outline: 2px solid var(--ds-accent); outline-offset: 3px; }
 
 #book-detail-view.rabbit-plugins-has-banner { position: relative; }
-#book-detail-view.rabbit-plugins-has-banner > .btn-back-to-list {
-  position: absolute;
-  z-index: 20;
-  top: 12px;
-  left: 30px;
-  margin: 0;
-}
 
 .ds-backdrop {
   position: absolute;
@@ -135,25 +128,40 @@
     );
   pointer-events: none;
 }
-.ds[data-has-banner="true"] .ds-page { margin-top: -104px; }
+/* 배너가 있으면 본문 열(보류 안내·제목·본문)을 배너 아래로 내린다. 사이드바(표지)는 배너에 겹친다. */
+.ds[data-has-banner="true"] .ds-page { margin-top: -104px; --ds-main-offset: 112px; }
 
 .ds-page {
   position: relative;
   z-index: 1;
   display: grid;
   grid-template-columns: minmax(190px, 248px) minmax(0, 1fr);
+  /* 보류 안내와 제목은 문서에서 사이드바 앞에 있다(index.html). 상세를 열면 초점이 제목에 가고 다음 Tab이
+     표지의 도서 메뉴·읽기 단추로 이어지게 하려는 것이다. 화면에서는 오른쪽 본문 열의 맨 위에 둔다.
+     마지막 줄이 1fr이라 사이드바가 더 길어도 위의 줄(보류 안내·제목)은 늘어나지 않는다. */
+  grid-template-areas:
+    "sidebar ."
+    "sidebar hold"
+    "sidebar heading"
+    "sidebar main";
+  grid-template-rows: var(--ds-main-offset, 0px) auto auto 1fr;
   align-items: start;
-  gap: 40px;
+  column-gap: 40px;
   width: min(100%, 1440px);
-  /* The core owns the back button spacing.  A second top margin here made
-     the detail header start with an unnecessarily large blank band. */
+  /* A top margin here made the detail header start with an unnecessarily
+     large blank band. */
   margin: 0 auto;
   padding: 0 30px 52px;
 }
 #book-detail-view.detail-plugin-view .ds { min-height: 0; }
+.ds-sidebar { grid-area: sidebar; }
+.ds-metadata-hold { grid-area: hold; }
+.ds-heading { grid-area: heading; }
+.ds-main { grid-area: main; }
 .ds-sidebar,
+.ds-metadata-hold,
+.ds-heading,
 .ds-main { min-width: 0; }
-.ds[data-has-banner="true"] .ds-main { padding-top: 112px; }
 
 .ds-cover {
   position: relative;
@@ -191,28 +199,6 @@
 .ds button.ds-cover-menu[hidden] { display: none; }
 .ds button.ds-cover-menu:hover { background: rgba(10, 15, 22, .92); border-color: #fff; }
 .ds button.ds-cover-menu:focus-visible { outline: 2px solid var(--ds-accent); outline-offset: 2px; box-shadow: 0 0 0 2px #fff; }
-
-/* 상세를 연 화면으로 돌아가는 단추. 넓은 화면은 표지 위, 좁은 화면은 '정보' 단추와 같은 줄에 온다. */
-.ds-back {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: fit-content;
-  max-width: 100%;
-  min-height: 44px;
-  margin: 0 0 14px;
-  padding: 6px 14px;
-  border: 1px solid var(--ds-border);
-  border-radius: 6px;
-  background: var(--ds-panel);
-  color: var(--ds-text);
-  font-size: 13px;
-  font-weight: 650;
-  line-height: 1.3;
-  text-align: left;
-}
-.ds-back > i { flex: 0 0 auto; color: var(--ds-accent); }
-.ds-back:hover { border-color: color-mix(in srgb, var(--ds-accent) 48%, var(--ds-border)); }
 
 .ds-actions { position: relative; z-index: 4; display: grid; gap: 8px; margin-top: 14px; }
 .ds-button {
@@ -370,14 +356,16 @@
   border-bottom: 1px solid var(--ds-border);
   font-size: 11px;
 }
-.ds-rating-info:has(> .ds-stars[data-rating-state="static"]) {
+/* 별점을 매길 수 없는 종류(오디오북·강좌)는 처음부터 정적인 별만 보이므로 줄을 낮춘다. 도서는 조작을
+   불러오기 전에도 정적 상태라, 같은 규칙을 data-rating-state로 걸면 불러온 뒤 줄이 커지며 아래가 밀린다. */
+.ds-rating-info[data-rating-fixed] {
   grid-template-rows: 24px 32px auto;
   grid-template-areas: "label ." "slider slider" "message message";
   padding: 4px 0;
 }
-.ds-stars[data-rating-state="static"] .ds-rating-cancel { display: none; }
-.ds-stars[data-rating-state="static"] .ds-rating-slider { height: 32px; }
-.ds-stars[data-rating-state="static"] .ds-rating-star svg { width: 22px; height: 22px; }
+.ds-rating-info[data-rating-fixed] .ds-rating-cancel { display: none; }
+.ds-rating-info[data-rating-fixed] .ds-rating-slider { height: 32px; }
+.ds-rating-info[data-rating-fixed] .ds-rating-star svg { width: 22px; height: 22px; }
 .ds-rating-info > span { grid-area: label; min-width: 0; color: var(--ds-muted); overflow-wrap: anywhere; }
 .ds-stars { display: contents; }
 .ds-rating-slider { grid-area: slider; position: relative; z-index: 2; display: flex; align-items: stretch; width: 100%; max-width: 320px; height: 44px; border-radius: 6px; color: var(--ds-rating-ink); touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
@@ -542,6 +530,9 @@
 .ds-chapter-state { color: var(--ds-muted); font-size: 9px; white-space: nowrap; }
 .ds-book-title { display: -webkit-box; margin-top: 8px; overflow: hidden; color: var(--ds-text); font-size: 12px; font-weight: 600; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .ds-shelf .ds-book-title { height: 3em; }
+/* A TXT bundle card keeps its chapter range on a line of its own, so the two-line clamp never hides it. */
+.ds-book-title.ds-book-title-ranged { display: block; }
+.ds-book-title-ranged > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ds-book-subtitle { display: block; margin-top: 3px; overflow: hidden; color: var(--ds-muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .ds-book-progress { display: grid; grid-template-columns: minmax(0, 1fr) 4ch; align-items: center; gap: 5px; width: 100%; max-width: 100%; margin-top: 5px; }
 .ds-book progress { display: block; width: 100%; min-width: 0; height: 4px; margin: 0; appearance: none; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--ds-muted) 24%, var(--ds-panel)); }
@@ -775,11 +766,11 @@
 .ds-metadata-empty { grid-column: 1 / -1; color: var(--ds-muted); font-size: 12px; }
 
 @media (min-width: 1500px) {
-  .ds-page { grid-template-columns: 260px minmax(0, 1fr); gap: 46px; }
+  .ds-page { grid-template-columns: 260px minmax(0, 1fr); column-gap: 46px; }
 }
 
 @media (max-width: 1000px) {
-  .ds-page { grid-template-columns: 205px minmax(0, 1fr); gap: 26px; padding-right: 22px; padding-left: 22px; }
+  .ds-page { grid-template-columns: 205px minmax(0, 1fr); column-gap: 26px; padding-right: 22px; padding-left: 22px; }
   .ds-books { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 18px 12px; }
   .ds-facts > div { grid-template-columns: minmax(62px, .7fr) minmax(0, 1.3fr); gap: 7px; }
   /* 사이드바가 205px이라 읽기 단추 안쪽 여백을 줄여 '시리즈 읽기'가 한 줄에 들게 한다. */
@@ -795,18 +786,16 @@
 
 @media (max-width: 700px) {
   .ds { overflow: visible; }
-  #book-detail-view .btn-back-to-list { display: none !important; }
   .ds-banner { height: 300px; }
   .ds[data-has-banner="true"] .ds-page { margin-top: -62px; }
   .ds-page {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(88px, auto);
-    /* 돌아가기·정보 단추가 맨 위 줄, 읽기 단추 줄이 표지 바로 아래에 와서 첫 화면 안에 든다.
+    /* 맨 위 줄은 서재 경로(왼쪽)와 정보 단추(오른쪽)다. 읽기 단추 줄이 표지 바로 아래에 와서 첫 화면 안에 든다.
        장르·작가 줄은 읽기 단추 뒤로 옮겼다(예전에는 표지와 읽기 단추 사이에 있어 단추를 더 밀어냈다). */
     grid-template-areas:
       "hold hold"
-      "back mobile-info"
-      "library-path library-path"
+      "library-path mobile-info"
       "title age"
       "original original"
       "cover cover"
@@ -826,6 +815,8 @@
       "relation-graph relation-graph"
       "relations relations"
       "recommendations recommendations";
+    /* 넓은 화면의 줄 크기(배너 자리·보류 안내·제목·본문)는 쓰지 않는다. 모든 줄이 내용 높이다. */
+    grid-template-rows: none;
     gap: 10px 16px;
     width: 100%;
     margin-top: 20px;
@@ -835,10 +826,12 @@
   .ds-sidebar,
   .ds-main { display: contents; }
   .ds-heading { display: contents; }
-  .ds-library-path { grid-area: library-path; }
+  .ds-library-path { grid-area: library-path; align-self: center; margin: 0; }
+  /* 배너가 있으면 이 줄은 배너의 흐려지는 아래쪽(사진과 표지 색이 비치는 곳)에 놓인다. 9px 글자가 어떤 사진 위에서도
+     4.5:1 이상이도록 옆의 정보 단추처럼 불투명한 패널 바탕을 깐다. 위아래 여백은 두지 않아 줄 높이는 그대로다. */
+  .ds[data-has-banner="true"] .ds-library-path { justify-self: start; padding: 0 8px; border-radius: 6px; background: var(--ds-panel); }
   .ds-heading h1 { grid-area: title; }
   .ds-original-title { grid-area: original; }
-  .ds-back { grid-area: back; align-self: center; justify-self: start; gap: 6px; margin: 0; padding: 6px 10px; }
   .ds-mobile-info-toggle {
     display: inline-flex;
     grid-area: mobile-info;

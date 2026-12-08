@@ -43,7 +43,7 @@ def cover_links(base_url, entry):
 
 
 def catalog_content_type(path):
-    """Declare the type of the linked BookOasis catalog, including empty acquisition feeds."""
+    """Declare the type of the linked Kiwiki catalog, including empty acquisition feeds."""
     acquisition_routes = {'series', 'recently-added', 'recently-read', 'favorite', 'search'}
     kind = 'acquisition' if acquisition_routes.intersection(path.split('/')) else 'navigation'
     return f'application/atom+xml;profile=opds-catalog;kind={kind}'
@@ -162,7 +162,7 @@ def build_opds_xml(request, title: str, entries: list, start_path: str, search_p
         f'  <id>{escape_xml(current_url)}</id>',
         f'  <title>{escape_xml(title)}</title>',
         f'  <updated>{now}</updated>',
-        '  <author><name>BookOasis</name></author>',
+        '  <author><name>Kiwiki</name></author>',
         f'  <link rel="self" href="{escape_xml(current_url)}" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>',
         f'  <link rel="start" href="{escape_xml(base_url + start_path)}" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>',
         # OpenSearch Description 문서 링크 (표준)

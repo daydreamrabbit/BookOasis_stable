@@ -6,6 +6,7 @@ function getSystemCategoryLabel(id) {
   if (id === 'plugins') return window.i18n.t('category.plugins') || '플러그인 데스크';
   if (id === 'all') return window.i18n.t('category.all') || '전체 도서 목록';
   if (id === 'settings') return window.i18n.t('sidebar.settings') || '환경설정';
+  if (id === 'stats') return window.i18n.t('sidebar.statistics') || '통계';
   return String(id || '');
 }
 
@@ -26,7 +27,7 @@ export function updateCurrentCategoryIndicator(id, activeItem = null) {
   if (resolvedItem && (resolvedItem.dataset.name || resolvedItem.getAttribute('data-name'))) {
     label = String(resolvedItem.dataset.name || resolvedItem.getAttribute('data-name') || '').trim();
   }
-  if (!label && ['home', 'history', 'favorite', 'plugins', 'all', 'settings'].includes(targetId)) {
+  if (!label && ['home', 'history', 'favorite', 'plugins', 'all', 'settings', 'stats'].includes(targetId)) {
     label = getSystemCategoryLabel(targetId);
   }
   if (!label && resolvedItem) {

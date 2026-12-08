@@ -1,6 +1,6 @@
 // session_notice.js — 로그인이 풀렸을 때 화면 위에 남는 안내 하나.
 //
-// api.js는 보호된 API가 처음 401(login_required)을 돌려줄 때 'bookoasis:session-expired'를 한 번 보낸다.
+// api.js는 보호된 API가 처음 401(login_required)을 돌려줄 때 'kiwiki:session-expired'를 한 번 보낸다.
 // detail.redirecting이 true면 곧 로그인 화면으로 넘어가므로 아무것도 하지 않는다. 넘어가지 않는 조회
 // (홈 독서 기록, 설정 불러오기 등)는 화면마다 '불러오지 못했습니다'와 소용없는 '다시 시도'만 보였다.
 // 이 안내가 무슨 일인지와 '다시 로그인'을 준다. 닫으면 이 페이지에서는 다시 띄우지 않는다.
@@ -112,7 +112,7 @@ export function dismissSessionNotice() {
   notice.remove();
 }
 
-window.addEventListener('bookoasis:session-expired', (event) => {
+window.addEventListener('kiwiki:session-expired', (event) => {
   if (event.detail?.redirecting) return;
   showSessionNotice();
 });

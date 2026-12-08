@@ -14,7 +14,7 @@ import { createErrorReference, stripErrorReference } from './app_state.js';
  */
 export function switchActiveView(viewName) {
   if (viewName !== 'detail') clearCoverTint();
-  window.dispatchEvent(new CustomEvent('bookoasis:view-changing', { detail: { viewName } }));
+  window.dispatchEvent(new CustomEvent('kiwiki:view-changing', { detail: { viewName } }));
   const dashboardView = document.getElementById('library-dashboard-view');
   const gridView = document.getElementById('books-grid-view');
   const detailView = document.getElementById('book-detail-view');
@@ -22,6 +22,7 @@ export function switchActiveView(viewName) {
   const profileView = document.getElementById('user-profile-view');
   const pluginsView = document.getElementById('library-plugins-view');
   const customPluginView = document.getElementById('library-plugin-custom-view');
+  const statsView = document.getElementById('library-stats-view');
   const btnSort = document.getElementById('btn-lib-sort');
   const btnFilter = document.getElementById('btn-open-filter');
   const scanActivityWrap = document.querySelector('.scan-activity-wrap');
@@ -53,12 +54,13 @@ export function switchActiveView(viewName) {
   if (profileView) profileView.style.display = 'none';
   if (pluginsView) pluginsView.style.display = 'none';
   if (customPluginView) customPluginView.style.display = 'none';
+  if (statsView) statsView.style.display = 'none';
   
   unmountIndexScrollbar();
 
   // 설정/플러그인/개별 플러그인 화면에서도 전역 도서 검색을 사용할 수 있게 검색창은 유지한다.
   const hideLibrarySearch = false;
-  const hideListOnlyControls = viewName === 'plugin_custom' || viewName === 'settings' || viewName === 'plugins' || viewName === 'profile';
+  const hideListOnlyControls = viewName === 'plugin_custom' || viewName === 'settings' || viewName === 'plugins' || viewName === 'profile' || viewName === 'stats';
   if (hideLibrarySearch) {
     if (searchCenter) searchCenter.style.display = 'none';
   } else if (searchCenter) {
@@ -135,6 +137,11 @@ export function switchActiveView(viewName) {
 
     case 'plugins':
       if (pluginsView) pluginsView.style.display = 'flex';
+      if (btnSort) btnSort.style.display = 'none';
+      break;
+
+    case 'stats':
+      if (statsView) statsView.style.display = 'flex';
       if (btnSort) btnSort.style.display = 'none';
       break;
       

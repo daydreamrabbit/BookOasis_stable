@@ -348,7 +348,7 @@ window.refreshHomeWidgetDividers = refreshHomeWidgetDividers;
 // 스크롤이 안 되는 문제가 있었다 - 기본을 "잠금"으로 두고 명시적으로 해제해야만
 // Sortable이 활성화되게 한다. 기기별 UI 편집 상태일 뿐 서버 동기화 대상이 아니므로
 // localStorage에만 남긴다(HOME_WIDGET_LAYOUT처럼 기기 간 동기화가 필요한 데이터가 아님).
-const HOME_WIDGET_LOCK_STORAGE_KEY = 'bookoasis:homeWidgetsLocked';
+const HOME_WIDGET_LOCK_STORAGE_KEY = 'kiwiki:homeWidgetsLocked';
 
 function isHomeWidgetsLocked() {
   try {
@@ -854,7 +854,7 @@ export async function loadDashboardPlugins(requestToken = null) {
   }
 }
 
-const PLUGIN_DESK_LOCK_STORAGE_KEY = 'bookoasis:pluginDeskLocked';
+const PLUGIN_DESK_LOCK_STORAGE_KEY = 'kiwiki:pluginDeskLocked';
 const PLUGIN_DESK_LOCK_SETTING_KEY = 'PLUGIN_DESK_LOCKED';
 const PLUGIN_DESK_ORDER_SETTING_KEY = 'PLUGIN_DESK_ORDER';
 const PLUGIN_SETTINGS_ORDER_SETTING_KEY = 'PLUGIN_SETTINGS_ORDER';
@@ -964,7 +964,7 @@ async function persistVisiblePluginOrders() {
       .filter(Boolean)
     : [];
   if (settingsOrder.length > 0) {
-    try { localStorage.setItem('bookoasis:pluginSettingsOrder', JSON.stringify(settingsOrder)); } catch (e) {}
+    try { localStorage.setItem('kiwiki:pluginSettingsOrder', JSON.stringify(settingsOrder)); } catch (e) {}
     updates.push(api.updateUserSetting(PLUGIN_SETTINGS_ORDER_SETTING_KEY, JSON.stringify(settingsOrder)));
   }
 

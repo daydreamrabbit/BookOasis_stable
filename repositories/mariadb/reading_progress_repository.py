@@ -3,6 +3,8 @@
 reading_progress_repository.py – MariaDB 전용 독서 진행률(user_progress) 및 활동 로그(user_reading_log) 데이터 액세스 레이어
 """
 import database
+from repositories.book_transfer_map import BookGone, write_book, write_books
+from repositories.progress_write_order import ACTIVITY
 
 class ReadingProgressRepository:
     @staticmethod
@@ -56,7 +58,7 @@ class ReadingProgressRepository:
                     p.pages_read, p.is_completed,
                     sync.reserved_token, sync.applied_version, sync.applied_token,
                     CASE WHEN p.book_id IS NULL AND sync.applied_version>0
-                         AND sync.applied_token='bookoasis-pages:0' THEN 1 ELSE 0 END AS reset_to_start,
+                         AND sync.applied_token=%s THEN 1 ELSE 0 END AS reset_to_start,
                     p.last_read_at,
                     p.last_epub_cfi,
                     p.last_epub_href,
@@ -69,7 +71,8 @@ class ReadingProgressRepository:
                 LEFT JOIN reading_progress_sync_state sync ON b.id=sync.book_id AND sync.user_id=%s
                 WHERE b.id = %s
                 """,
-                (user_id, user_id, book_id),
+                # Mark unread deletes the row and leaves the barrier with zero page activity.
+                (ACTIVITY + '0', user_id, user_id, book_id),
             )
             row = cursor.fetchone()
         return dict(row) if row else None
@@ -466,20 +469,24 @@ class ReadingProgressRepository:
 
     @staticmethod
     def delete_user_progress_by_book(db_type, book_id, user_id):
+        """일반·성인 도서는 카테고리 이동으로 옮겨진 새 행에서 지운다. 카테고리 삭제로
+        지워졌거나 지워지는 중인 도서면 BookGone을 낸다(book_transfer_map.write_book)."""
+        if db_type not in ('audiobook', 'video'):
+            from repositories.progress_write_order import reset_books
+            write_book(db_type, book_id, lambda cursor, _kind, book: reset_books(cursor, user_id, [book], True),
+                       maria=True)
+            return True
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
             if db_type == 'audiobook':
                 cursor.execute("DELETE FROM audiobook_progress WHERE audiobook_id = %s AND user_id = %s", (book_id, user_id))
                 cursor.execute("DELETE FROM audiobook_track_progress WHERE audiobook_id = %s AND user_id = %s", (book_id, user_id))
+                # Listening time goes too, as marking a book unread clears its reading log.
+                cursor.execute("DELETE FROM audiobook_listen_log WHERE audiobook_id = %s AND user_id = %s", (book_id, user_id))
             elif db_type == 'video':
                 cursor.execute("DELETE FROM video_progress WHERE video_id = %s AND user_id = %s", (book_id, user_id))
                 cursor.execute("DELETE FROM video_episode_progress WHERE video_id = %s AND user_id = %s", (book_id, user_id))
-            else:
-                from repositories.progress_write_order import mark_unread
-                mark_unread(cursor, user_id, [book_id], True)
-                cursor.execute("DELETE FROM user_progress WHERE book_id = %s AND user_id = %s", (book_id, user_id))
-                cursor.execute("DELETE FROM user_reading_log WHERE book_id = %s AND user_id = %s", (book_id, user_id))
             conn.commit()
             return True
         except Exception as e:
@@ -491,6 +498,9 @@ class ReadingProgressRepository:
     @staticmethod
     def delete_user_progress_by_series(db_type, series_name, library_id, user_id, representative_book_id=None):
         """특정 시리즈의 사용자 독서 진척도 및 일일 로그를 일괄 삭제"""
+        if db_type not in ('audiobook', 'video'):
+            return ReadingProgressRepository._reset_series(db_type, series_name, library_id, user_id,
+                                                           representative_book_id)
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
@@ -510,6 +520,10 @@ class ReadingProgressRepository:
                         f"DELETE FROM audiobook_track_progress WHERE user_id = %s AND audiobook_id IN ({placeholders})",
                         (user_id, *book_ids)
                     )
+                    cursor.execute(
+                        f"DELETE FROM audiobook_listen_log WHERE user_id = %s AND audiobook_id IN ({placeholders})",
+                        (user_id, *book_ids)
+                    )
             elif db_type == 'video':
                 cursor.execute(
                     "SELECT id FROM videos WHERE title = %s AND library_id = %s AND COALESCE(is_deleted, 0) = 0",
@@ -527,29 +541,6 @@ class ReadingProgressRepository:
                         f"DELETE FROM video_episode_progress WHERE user_id = %s AND video_id IN ({placeholders})",
                         params
                     )
-            else:
-                if representative_book_id is not None:
-                    from repositories.series_progress_scope import book_ids as scoped_book_ids
-                    book_ids = scoped_book_ids(cursor, series_name, library_id, representative_book_id, mariadb=True)
-                else:
-                    cursor.execute(
-                        "SELECT id FROM books WHERE series_name = %s AND library_id = %s AND COALESCE(is_deleted, 0) = 0",
-                        (series_name, library_id)
-                    )
-                    book_ids = [row['id'] for row in cursor.fetchall()]
-                if book_ids:
-                    placeholders = ','.join('%s' for _ in book_ids)
-                    params = (user_id, *book_ids)
-                    from repositories.progress_write_order import mark_unread
-                    mark_unread(cursor, user_id, book_ids, True)
-                    cursor.execute(
-                        f"DELETE FROM user_progress WHERE user_id = %s AND book_id IN ({placeholders})",
-                        params
-                    )
-                    cursor.execute(
-                        f"DELETE FROM user_reading_log WHERE user_id = %s AND book_id IN ({placeholders})",
-                        params
-                    )
             conn.commit()
             return book_ids
         except Exception:
@@ -557,6 +548,36 @@ class ReadingProgressRepository:
             raise
         finally:
             conn.close()
+
+    @staticmethod
+    def _reset_series(db_type, series_name, library_id, user_id, representative_book_id):
+        """시리즈의 권을 읽은 뒤 각 권을 붙잡고 지운다(book_transfer_map.write_books).
+
+        카테고리 이동으로 옮겨진 권은 새 행에서 지우고, 카테고리 삭제로 지워진 권은 건너뛴다.
+        대표 권이 그사이 시리즈에서 사라졌으면 BookGone을 낸다. 지운 권의 원래 ID를 돌려준다."""
+        from repositories.progress_write_order import reset_books
+        conn = database.get_connection(db_type)
+        try:
+            cursor = conn.cursor()
+            if representative_book_id is not None:
+                from repositories.series_progress_scope import book_ids as scoped_book_ids
+                try:
+                    book_ids = scoped_book_ids(cursor, series_name, library_id, representative_book_id, mariadb=True)
+                except ValueError:
+                    raise BookGone(representative_book_id) from None
+            else:
+                cursor.execute(
+                    "SELECT id FROM books WHERE series_name = %s AND library_id = %s AND COALESCE(is_deleted, 0) = 0",
+                    (series_name, library_id)
+                )
+                book_ids = [row['id'] for row in cursor.fetchall()]
+        finally:
+            conn.close()
+        if not book_ids:
+            return []
+        written = write_books(db_type, book_ids, lambda cursor, _kind, ids: reset_books(cursor, user_id, ids, True),
+                              maria=True)
+        return [book for book in book_ids if int(book) in written]
 
     @staticmethod
     def get_book_ids_by_series(db_type, series_name, library_id):
@@ -797,13 +818,17 @@ class ReadingProgressRepository:
                 return 0
 
     @staticmethod
-    def batch_flush_progress_items(db_type, items):
+    def batch_flush_progress_items(db_type, items, _hops=0):
         from datetime import datetime
+        from repositories.book_transfer_map import MAX_HOPS, hold_items
         from repositories.progress_write_order import prepare
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         synced_count = 0
         try:
+            # Hold the books first: a category move or delete may have removed some since
+            # these saves were queued. Those follow their book or are dropped.
+            items, moved = hold_items(cursor, items, maria=True)
             today_str = datetime.now().strftime('%Y-%m-%d')
             for item in sorted(items, key=lambda value: (int(value['user_id']), int(value['book_id']))):
                 data = prepare(cursor, item, True)
@@ -879,9 +904,12 @@ class ReadingProgressRepository:
                         )
                 synced_count += 1
             conn.commit()
-            return synced_count
         except Exception as e:
             conn.rollback()
             raise e
         finally:
             conn.close()
+        for kind, redirected in moved.items():
+            if _hops < MAX_HOPS:
+                synced_count += ReadingProgressRepository.batch_flush_progress_items(kind, redirected, _hops + 1)
+        return synced_count

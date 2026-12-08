@@ -182,7 +182,7 @@ export function initLibrarySearchShortcut() {
 
   applySearchShortcutSetting();
 
-  window.addEventListener('bookoasis_language_changed', () => {
+  window.addEventListener('kiwiki_language_changed', () => {
     applySearchShortcutSetting();
   });
 
@@ -241,10 +241,15 @@ export function handleLibrarySearchAction() {
   }
 }
 
+// 상세에 저장하지 않은 편집이 있으면 상세를 떠나기 전에 묻는다(tab_media_library.js가 연결한다). 떠나도 되면 true.
+const mayLeaveDetail = () => window.mayLeaveVisibleDetail?.() !== false;
+
 export function handleLibrarySearchKeydown(event) {
   if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Enter') {
     event.preventDefault();
+    // 검색 결과로 가면 상세를 떠난다.
+    if (!mayLeaveDetail()) return;
     closeLibrarySearchPreview();
     if (typeof window.filterBooks === 'function') window.filterBooks();
     else filterBooks();
@@ -271,6 +276,8 @@ export function initLibraryTypeHotkeys() {
     if (!['1', '2', '3', '4'].includes(key)) return;
 
     e.preventDefault();
+    // 서재 종류를 바꾸면 상세를 떠난다.
+    if (!mayLeaveDetail()) return;
     const switchFn = window.switchLibraryType || switchLibraryType;
     if (key === '1') {
       await switchFn('general');

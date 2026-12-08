@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 import argparse
-import os
 import sqlite3
 import sys
 from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from utils.series_paths import comparison_dir_for_book  # noqa: E402
 DEFAULT_DB_PATHS = {
     'general': PROJECT_ROOT / 'db' / 'media_general.db',
     'adult': PROJECT_ROOT / 'db' / 'media_adult.db',
@@ -23,13 +26,8 @@ def open_read_only(db_path):
 
 
 def comparison_dir(file_path, file_format):
-    normalized = str(file_path or '').replace('\\', '/')
-    if not normalized:
-        return ''
-    parent = os.path.dirname(normalized)
-    if str(file_format or '').lower() == 'imgdir' and normalized.endswith('/__folder__.imgdir'):
-        return os.path.dirname(parent)
-    return parent
+    """The same series folder boundary as the list and detail (utils/series_paths.py)."""
+    return comparison_dir_for_book(file_path, file_format)
 
 
 def find_user(connection, user_id):
@@ -86,7 +84,7 @@ def diagnose(db_path, query, user_id=None, library_id=None):
         rows = find_books(connection, query)
 
         print('=' * 88)
-        print('BookOasis 도서 노출 진단 (읽기 전용)')
+        print('Kiwiki 도서 노출 진단 (읽기 전용)')
         print(f'DB       : {Path(db_path).resolve()}')
         print(f'검색어   : {query}')
         if user:

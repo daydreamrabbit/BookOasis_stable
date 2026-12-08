@@ -256,7 +256,7 @@
                 <summary><i class="fa-solid fa-database" aria-hidden="true"></i> <span data-i18n="metadata_settings.sec_series">Series 데이터</span></summary>
                 <form data-meta-section="series" novalidate>
                     <fieldset disabled>
-                        {{ text('series_db_path', 'Series 데이터 파일 경로', 'BookOasis 서버(컨테이너) 안에서 접근할 수 있는 경로를 입력하세요. 비워 두면 /app/db/series.full.sqlite 를 사용합니다.', placeholder='/app/db/series.full.sqlite', shared=True) }}
+                        {{ text('series_db_path', 'Series 데이터 파일 경로', 'Kiwiki 서버(컨테이너) 안에서 접근할 수 있는 경로를 입력하세요. 비워 두면 /app/db/series.full.sqlite 를 사용합니다.', placeholder='/app/db/series.full.sqlite', shared=True) }}
                         {{ toggle('series_auto_update_enabled', 'Series 데이터 매일 자동 갱신', '처음에는 바로 확인하고 이후 매일 12:30(한국 시간)에 새 덤프를 확인합니다. 새 덤프를 받으면 최적화·검증 뒤 같은 폴더의 series.연도.월.일.sqlite 로 교체하고 경로를 자동으로 바꿉니다. 대용량 다운로드와 최적화용 여유 공간이 필요합니다.', shared=True) }}
                         <div class="general-section-actions">
                             <button type="submit" class="btn-submit" data-i18n="settings.advanced_save_section">변경 사항 저장</button>

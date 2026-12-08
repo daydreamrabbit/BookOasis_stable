@@ -8,7 +8,7 @@ class BoRelaySsMetadataProvider(BaseMetadataProvider):
     name = "bo.relaySS 중계 서비스"
     description = "GCP 기반 bo.relaySS 중계 서비스와 연동하여 구글 링크 목록을 등록 및 공유하는 플러그인입니다."
     version = "1.0.0"
-    author = "BookOasis Team"
+    author = "Kiwiki Team"
     is_searchable = False
     
     # 🌟 최상위 카테고리 메뉴 레벨 등록 선언

@@ -2,7 +2,7 @@
 """
 tools/import_category.py
 ------------------------------------------------
-BookOasis 카테고리(라이브러리) 메타데이터 및 커버 이미지 가져오기 (Import) & 기존 카테고리 병합 (Merge) CLI 도구
+Kiwiki 카테고리(라이브러리) 메타데이터 및 커버 이미지 가져오기 (Import) & 기존 카테고리 병합 (Merge) CLI 도구
 (단일 및 다중 물리 디렉토리 경로 Multi-path 완벽 지원)
 """
 
@@ -144,6 +144,28 @@ def invalidate_series_summary(cursor, library_id):
             "INSERT INTO series_summary_state (id, is_ready, refreshed_at) VALUES (1, 0, NULL)"
         )
 
+def open_libraries_filter(cursor):
+    """웹에서 삭제나 이동을 처리 중인 카테고리(pending_delete 1~3)를 빼는 WHERE 절.
+    이 컬럼이 없는 구버전 DB에는 그런 카테고리가 없다."""
+    if 'pending_delete' in get_table_columns(cursor, 'libraries'):
+        return " WHERE COALESCE(pending_delete, 0) = 0"
+    return ""
+
+
+def refuse_pending_library(conn, cursor, library_id):
+    """웹 경로와 같이, 삭제나 이동을 처리 중인 카테고리에는 쓰지 않고 멈춘다.
+    커밋 직전에 부르면 그 커밋이 끝날 때까지 카테고리 작업이 이 카테고리를 표시하지 못한다."""
+    from repositories.category_lifecycle import LibraryNotWritable, require_library_writable
+    try:
+        require_library_writable(cursor, library_id)
+    except LibraryNotWritable:
+        conn.rollback()
+        conn.close()
+        print(f"[!] Error: Category ID {library_id} is being deleted or moved. "
+              "No books or records were imported; run the import again after that finishes.")
+        sys.exit(1)
+
+
 def get_all_existing_libraries():
     """모든 DB(General 및 Adult)의 기존 카테고리 목록을 수집합니다."""
     libraries = []
@@ -151,7 +173,7 @@ def get_all_existing_libraries():
         try:
             conn = get_db_connection(db_type)
             cur = conn.cursor()
-            cur.execute("SELECT id, name, physical_path FROM libraries ORDER BY id ASC")
+            cur.execute(f"SELECT id, name, physical_path FROM libraries{open_libraries_filter(cur)} ORDER BY id ASC")
             rows = cur.fetchall()
             for r in rows:
                 libraries.append({
@@ -200,7 +222,7 @@ def inspect_package(input_path):
     media_kind = manifest.get('media_kind', 'book')
 
     print("==========================================================")
-    print("📦 [BookOasis Package Inspection Info]")
+    print("📦 [Kiwiki Package Inspection Info]")
     print("==========================================================")
     print(f"  • Category Name : {manifest.get('library_name') or lib_info.get('name')}")
     print(f"  • DB Type       : {manifest.get('db_type', 'general')}")
@@ -310,7 +332,7 @@ def import_category(input_path, target_paths_raw, db_type=None, name=None, merge
         if not existing_lib:
             print(f"[!] Error: Target category '{merge_to}' for merging not found in '{target_db_type}' DB.")
             print(f"    Available categories in '{target_db_type}' DB:")
-            cursor.execute("SELECT id, name FROM libraries ORDER BY id ASC")
+            cursor.execute(f"SELECT id, name FROM libraries{open_libraries_filter(cursor)} ORDER BY id ASC")
             for row in cursor.fetchall():
                 print(f"      - ID {row['id']}: {row['name']}")
             conn.close()
@@ -318,6 +340,8 @@ def import_category(input_path, target_paths_raw, db_type=None, name=None, merge
 
         target_library_id = existing_lib['id']
         target_lib_name = existing_lib['name']
+        # 경로를 바꾸기 전에 확인한다. 이 확인이 잡은 잠금은 아래 커밋까지 유지된다.
+        refuse_pending_library(conn, cursor, target_library_id)
         print(f"[🔗 MERGE MODE] Merging package into existing category: ID {target_library_id} ('{target_lib_name}')")
 
         # 기존 카테고리의 physical_path에 신규 target_paths 추가 및 통합 (중복 제거)
@@ -955,6 +979,8 @@ def import_category(input_path, target_paths_raw, db_type=None, name=None, merge
             conn.close()
             raise
 
+    # 가져오는 동안 웹에서 이 카테고리의 삭제나 이동이 시작됐으면 가져온 행을 남기지 않는다.
+    refuse_pending_library(conn, cursor, target_library_id)
     conn.commit()
     conn.close()
 
@@ -986,7 +1012,7 @@ def import_category(input_path, target_paths_raw, db_type=None, name=None, merge
 
 def main():
     parser = argparse.ArgumentParser(
-        description="BookOasis Category Import & Merge CLI Tool (Multi-path & Docker Supported)",
+        description="Kiwiki Category Import & Merge CLI Tool (Multi-path & Docker Supported)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 사용 예시 (Usage Examples):
@@ -995,17 +1021,17 @@ def main():
    python tools/import_category.py -i 백업파일.oasis.zip --info
 
 2. 신규 카테고리로 가져오기 (Import as New Category):
-   python tools/import_category.py -i 백업파일.oasis.zip -p "/media/library/만화" -n "이관된 만화함"
+   python tools/import_category.py -i 백업파일.oasis.zip -p "/volume1/mnt/만화" -n "이관된 만화함"
 
 3. 기존 카테고리에 병합(Merge)하기 (Category Merge into Existing):
    # 카테고리 ID로 병합
-   python tools/import_category.py -i 백업파일.oasis.zip --merge-to 15 -p "/media/library/만화B"
+   python tools/import_category.py -i 백업파일.oasis.zip --merge-to 15 -p "/volume1/mnt/만화B"
 
    # 카테고리 이름으로 병합
-   python tools/import_category.py -i 백업파일.oasis.zip --merge-to "판타지 소설" -p "/media/library/소설B"
+   python tools/import_category.py -i 백업파일.oasis.zip --merge-to "판타지 소설" -p "/volume1/mnt/소설B"
 
 4. 도커(Docker) 환경 실행 예시:
-   docker exec -it bookoasis python tools/import_category.py -i /app/covers/백업.oasis.zip --merge-to 15 -p "/media/library/만화B"
+   docker exec -it bookoasis python tools/import_category.py -i /app/covers/백업.oasis.zip --merge-to 15 -p "/volume1/mnt/만화B"
 """
     )
     parser.add_argument("-i", "--input", type=str, required=True, help="Path to input .oasis.zip package")

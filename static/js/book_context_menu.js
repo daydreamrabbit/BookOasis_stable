@@ -51,10 +51,6 @@ let lastEventY = 0;
 let menuAnchorEl = null;
 let cachedSearchPlugins = null;
 let suppressBookCardClickUntil = 0;
-const pluginContextMenuCache = new Map();
-const pluginContextMenuCacheTtlMs = 30_000;
-const pluginContextMenuCacheMaxEntries = 96;
-const pluginMenuPrefetchTimers = new WeakMap();
 
 function isIOSDevice() {
   const ua = navigator.userAgent || '';
@@ -184,7 +180,6 @@ function getBookScanScope(book) {
 
 export function invalidateMetadataPluginsCache() {
   cachedSearchPlugins = null;
-  pluginContextMenuCache.clear();
   // metadata_search.js 등 외부 모듈 캐시 무효화가 필요한 경우 트리거
   if (typeof window.invalidateSearchModalPluginsCache === 'function') {
     window.invalidateSearchModalPluginsCache();
@@ -211,50 +206,6 @@ function buildCurrentContextPayload() {
     is_volume_detail: !!currentTargetBook.isVolumeDetail,
     library_id: state.currentLibraryId,
   };
-}
-
-function contextMenuPayloadForBook(book) {
-  return {
-    book_id: book.id,
-    book_title: book.title,
-    is_volume_detail: !!book.isVolumeDetail,
-    library_id: state.currentLibraryId,
-  };
-}
-
-function pluginContextMenuCacheKey(type, payload) {
-  return JSON.stringify([String(type || ''), payload]);
-}
-
-function fetchPluginContextMenuItems(type, payload) {
-  const key = pluginContextMenuCacheKey(type, payload);
-  const now = Date.now();
-  let entry = pluginContextMenuCache.get(key);
-  if (entry?.items && entry.expiresAt > now) {
-    pluginContextMenuCache.delete(key);
-    pluginContextMenuCache.set(key, entry);
-    return Promise.resolve({ success: true, items: entry.items });
-  }
-  if (entry?.promise) return entry.promise;
-
-  entry = { items: null, expiresAt: 0, promise: null };
-  entry.promise = api.fetchBookContextMenuPluginItems(type, payload).then(result => {
-    if (!result?.success) throw new Error(result?.error || '플러그인 메뉴를 불러오지 못했습니다.');
-    entry.items = Array.isArray(result.items) ? result.items : [];
-    entry.expiresAt = Date.now() + pluginContextMenuCacheTtlMs;
-    entry.promise = null;
-    pluginContextMenuCache.delete(key);
-    pluginContextMenuCache.set(key, entry);
-    while (pluginContextMenuCache.size > pluginContextMenuCacheMaxEntries) {
-      pluginContextMenuCache.delete(pluginContextMenuCache.keys().next().value);
-    }
-    return { success: true, items: entry.items };
-  }).catch(error => {
-    pluginContextMenuCache.delete(key);
-    throw error;
-  });
-  pluginContextMenuCache.set(key, entry);
-  return entry.promise;
 }
 
 function clearPluginContextMenuItems() {
@@ -369,7 +320,7 @@ async function loadPluginContextMenuItems() {
   const seq = ++contextMenuLoadSeq;
   try {
     const payload = buildCurrentContextPayload();
-    const res = await fetchPluginContextMenuItems(state.currentLibraryType, payload);
+    const res = await api.fetchBookContextMenuPluginItems(state.currentLibraryType, payload);
     if (seq !== contextMenuLoadSeq) return;
 
     if (res && res.success) {
@@ -641,7 +592,11 @@ export function showBookContextMenu(x, y, bookId, bookTitle, isVolumeDetail = fa
   // 메타정보 검색 메뉴의 플러그인 활성 상태 동적 검사
   const metaSearchEl = document.getElementById('ctx-search-meta-book');
   if (metaSearchEl) {
-    if (cachedSearchPlugins === null) {
+    // 메타정보 검색(플러그인 목록·검색·적용)은 서버가 관리자에게만 허용한다(api/routes/plugin_routes.py).
+    // 다른 계정은 묻지 않고 감춘다. 전에는 메뉴를 열 때마다 403과 콘솔 오류가 났고, 누르면 실패하는 항목이 보였다.
+    if ((state.currentUser || window.currentUser)?.role !== 'admin') {
+      metaSearchEl.style.display = 'none';
+    } else if (cachedSearchPlugins === null) {
       // 1. 아직 로드되지 않은 경우 비동기 로드 시도
       api.fetchMetadataPlugins().then(data => {
         if (data.success && Array.isArray(data.plugins)) {
@@ -1035,9 +990,9 @@ async function deleteSelectedSeriesData() {
   const remainingCount = Math.max(0, targets.length - 5);
   const question = [isMultiSelection
     ? tr('context_menu.delete_series_confirm_many', { count: targets.length },
-      '선택한 시리즈 {count}개의 BookOasis DB 정보와 만든 표지·배너를 삭제할까요?')
+      '선택한 시리즈 {count}개의 Kiwiki DB 정보와 만든 표지·배너를 삭제할까요?')
     : tr('context_menu.delete_series_confirm_one', { name: targets[0].seriesName },
-      '"{name}" 시리즈의 BookOasis DB 정보와 만든 표지·배너를 삭제할까요?')];
+      '"{name}" 시리즈의 Kiwiki DB 정보와 만든 표지·배너를 삭제할까요?')];
   if (isMultiSelection) {
     question.push('', targetNames
       + (remainingCount ? `\n${tr('context_menu.delete_series_more', { count: remainingCount }, '• 외 {count}개')}` : ''));
@@ -1086,7 +1041,8 @@ async function deleteSelectedSeriesData() {
   if (successes.length > 0) {
     closeBookContextMenu();
     clearBookSelection();
-    window.invalidateBookListAfterScan?.();
+    // 사용자가 방금 지운 결과라 스캔 중 갱신 간격을 기다리지 않는다(refresh_coalescer.js).
+    window.invalidateBookListAfterScan?.({ urgent: true });
 
     if (!isMultiSelection && targets[0].isVolumeDetail && typeof window.goBackToList === 'function') {
       window.goBackToList(false);
@@ -1396,24 +1352,6 @@ function resolveBookContextTarget(event) {
     : (card.dataset?.isCompleted === '1' || Number(card.dataset?.pagesRead || 0) > 0);
   return { id: parsedId, title, isVolumeDetail, markUnreadScope, seriesName, libraryId, coverAlign, fileFormat, hasProgress, el: card };
 }
-
-function schedulePluginContextMenuPrefetch(event) {
-  const card = event.target?.closest?.('.book-card, .vol-grid-card, .volume-card, .plugin-item-card');
-  if (!card || (event.relatedTarget && card.contains(event.relatedTarget))) return;
-  const previous = pluginMenuPrefetchTimers.get(card);
-  if (previous) clearTimeout(previous);
-  const timer = setTimeout(() => {
-    pluginMenuPrefetchTimers.delete(card);
-    const target = resolveBookContextTarget({ target: card });
-    if (!target) return;
-    const payload = contextMenuPayloadForBook(target);
-    fetchPluginContextMenuItems(state.currentLibraryType, payload).catch(() => {});
-  }, 90);
-  pluginMenuPrefetchTimers.set(card, timer);
-}
-
-document.addEventListener('pointerover', schedulePluginContextMenuPrefetch, { passive: true });
-document.addEventListener('focusin', schedulePluginContextMenuPrefetch);
 
 // 카드별 개별 바인딩 누락/재렌더 타이밍 이슈가 있어도 우클릭 메뉴를 보장한다.
 document.addEventListener('contextmenu', (event) => {

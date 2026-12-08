@@ -503,7 +503,9 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
         </div>
         <input type="file" id="cover-upload-file-input" data-role="detail-cover-file-input" accept="image/*" style="display: none;">
   `;
-  const pluginMetaSearchBtnHtml = (isVideoContext || isMusicContext) ? '' : `
+  // 메타정보 검색(플러그인 목록·검색·적용)도 서버가 관리자에게만 허용한다(api/routes/plugin_routes.py). 도서 메뉴와 같이
+  // 다른 계정에는 단추를 두지 않는다. 전에는 누르면 403 두 번과 실패 안내만 있는 검색 창이 열렸다.
+  const pluginMetaSearchBtnHtml = (isVideoContext || isMusicContext || !showAdminControls) ? '' : `
           <button id="btn-plugin-meta-search" class="ridi-link-btn" data-role="detail-plugin-meta-search" data-book-id="${firstBookId || ''}" data-series-name="${escapeHtml(safeSeriesName)}" style="margin: 0; background: #2563eb; border-color: #3b82f6;"><i class="fa-solid fa-magnifying-glass"></i> ${i18n.t('detail.btn_search_meta')}</button>
   `;
   const rescanSeriesBtnHtml = isVideoContext ? '' : `
@@ -547,9 +549,9 @@ export function renderDetailHeader(meta, books, safeSeriesName, actualLibraryId,
         ${coverUploadOverlayHtml}
       </div>
 
-      <!-- 뷰어 모드 (일반 노출) -->
+      <!-- 뷰어 모드 (일반 노출). 제목은 상세를 열 때 초점을 받는다(detail/index.js focusCoreDetailTitleWhenLost). Tab 순서에는 들지 않는다. -->
       <div id="detail-header-meta-view" class="detail-header-meta">
-        <h3 class="book-detail-title" style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+        <h3 class="book-detail-title" tabindex="-1" style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
           ${escapeHtml(meta.series_alias || visibleTitle)}
           ${meta.series_alias ? `<span style="font-size: 0.85rem; color: var(--app-text-muted); font-weight: normal;">(${escapeHtml(visibleTitle)})</span>` : ''}
           ${audiobookCompletedBadgeHtml}

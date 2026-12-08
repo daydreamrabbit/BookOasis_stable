@@ -64,7 +64,7 @@ class BookRatingMetadataProvider(BaseMetadataProvider):
         },
         {
             "key": "SUBMITTER_DOMAIN",
-            "label": "내 BookOasis 도메인 (없으면 IP를 직접 입력)",
+            "label": "내 Kiwiki 도메인 (없으면 IP를 직접 입력)",
             "type": "text",
             "required": True,
             "description": "relay는 이 값을 검증하지 않고 그대로 신뢰합니다. 어뷰징 방지용 표시값일 뿐이니 정확한 값을 입력하세요.",
@@ -77,8 +77,7 @@ class BookRatingMetadataProvider(BaseMetadataProvider):
 
     update_manifest = {
         "enabled": True,
-        "provider": "github-raw",
-        "raw_base_url": "https://raw.githubusercontent.com/leeyj/BookOasis_stable/main/sample_plugins/metadata/book_rating",
+        "provider": "bookoasis-release",
         "files": ["book_rating.py", "__init__.py", "VERSION"],
         "version_file": "VERSION",
         "version_key": "plugin version",

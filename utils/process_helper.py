@@ -5,6 +5,8 @@ import sys
 
 import psutil
 
+from utils.env_compat import env
+
 
 _APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PYTHON = re.compile(r'(?:pythonw?|pypy)(?:\d+(?:\.\d+)*)?t?(?:\.exe)?', re.IGNORECASE)
@@ -13,7 +15,7 @@ _PROCESS_GONE = (psutil.NoSuchProcess, psutil.AccessDenied, OSError)
 
 def should_enable_embedded_scanner_worker():
     """Use the same worker ownership policy at startup and queue recovery."""
-    raw = os.environ.get('BOOKOASIS_ENABLE_EMBEDDED_WORKER', '').strip().lower()
+    raw = env('ENABLE_EMBEDDED_WORKER', '').strip().lower()
     if raw in ('1', 'true', 'yes', 'on'):
         return True
     if raw in ('0', 'false', 'no', 'off'):

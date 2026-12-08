@@ -13,11 +13,37 @@ export function createAudioProgressSync(deps) {
   let lastObservedProgressKey = '';
   let lastFlushedProgressKey = '';
   let lastAutoSaveAtMs = 0;
+  // 지난 저장 뒤 실제로 재생한 초(재생 위치 기준). 탐색(seek)으로 건너뛴 구간은 넣지 않는다.
+  // 서버는 이 값과 위치 차이, 흐른 시간 중 작은 값만 들은 시간으로 센다.
+  let playedSinceSave = 0;
+  let lastPlaybackPosition = null;
 
   function resetProgressTracking() {
     lastObservedProgressKey = '';
     lastFlushedProgressKey = '';
     lastAutoSaveAtMs = 0;
+    playedSinceSave = 0;
+    lastPlaybackPosition = null;
+  }
+
+  // timeupdate마다 부른다. 화면이 꺼져 이벤트가 멈췄던 동안 재생된 만큼도 다음 호출에서 더해진다.
+  function notePlaybackPosition() {
+    const audioInstance = getAudioInstance();
+    if (!audioInstance) return;
+    const position = Number(audioInstance.currentTime);
+    if (!Number.isFinite(position) || audioInstance.seeking) {
+      lastPlaybackPosition = null;
+      return;
+    }
+    if (lastPlaybackPosition !== null && position > lastPlaybackPosition) {
+      playedSinceSave += position - lastPlaybackPosition;
+    }
+    lastPlaybackPosition = position;
+  }
+
+  // 탐색·트랙 전환처럼 재생 없이 위치가 바뀌는 순간에 부른다. 다음 timeupdate부터 다시 잰다.
+  function forgetPlaybackPosition() {
+    lastPlaybackPosition = null;
   }
 
   function buildProgressPayload(isCompleted = false) {
@@ -33,7 +59,8 @@ export function createAudioProgressSync(deps) {
       current_track_id: track.id,
       current_time: audioInstance.currentTime || 0,
       playback_rate: getPlaybackRate(),
-      is_completed: isCompleted
+      is_completed: isCompleted,
+      played_seconds: Math.round(playedSinceSave * 1000) / 1000
     };
   }
 
@@ -43,6 +70,8 @@ export function createAudioProgressSync(deps) {
   }
 
   function saveProgressInternal(isCompleted = false, options = {}) {
+    // 마지막 timeupdate 뒤 재생된 만큼(백그라운드에서 이벤트가 뜸했던 경우 포함)도 이번 저장에 넣는다.
+    notePlaybackPosition();
     const payload = buildProgressPayload(isCompleted);
     if (!payload) return Promise.resolve(null);
 
@@ -55,6 +84,8 @@ export function createAudioProgressSync(deps) {
 
     lastObservedProgressKey = progressKey;
     lastFlushedProgressKey = progressKey;
+    // 한 번 보낸 재생 시간은 다시 보내지 않는다(일시정지·닫기에서 같은 저장이 여러 번 나가도 한 번만 센다).
+    playedSinceSave = 0;
 
     const audiobookData = getAudiobookData();
     const meta = audiobookData.meta;
@@ -132,6 +163,8 @@ export function createAudioProgressSync(deps) {
 
   return {
     resetProgressTracking,
+    notePlaybackPosition,
+    forgetPlaybackPosition,
     saveProgress,
     saveProgressInternal,
     scheduleProgressSnapshot,

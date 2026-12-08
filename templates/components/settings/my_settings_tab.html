@@ -18,6 +18,7 @@
                         <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.my_settings_subtitle">화면과 열람 취향은 내 계정으로 동기화됩니다. 기기에 저장하는 항목은 아래에 따로 표시됩니다.</p>
                     </div>
                     <div class="my-settings-card">
+                        {# 화면 테마 미리보기·적용 전용 폼. 컨트롤은 아래 테마 칸에 있고 form 속성으로 이 폼에 속한다. #}
                         <form id="my-theme-form" hidden></form>
                         <form id="settings-my-form" style="display: flex; flex-direction: column; gap: 2rem;">
                             <div id="my-settings-load-error" hidden>
@@ -156,6 +157,8 @@
                                     <div class="settings-checkbox-group">
                                         {% call my_checkbox_row('my-setting-show-sidebar-category-all', 'SHOW_SIDEBAR_CATEGORY_ALL', checked=True, i18n_key='settings.show_all_books_menu') %}사이드바에 '전체 도서 보기' 메뉴 표시{% endcall %}
 
+                                        {% call my_checkbox_row('my-setting-show-sidebar-stats', 'SHOW_SIDEBAR_STATS', checked=True, i18n_key='settings.show_stats_menu') %}사이드바에 '통계' 메뉴 표시{% endcall %}
+
                                         {% call my_checkbox_row('my-setting-hide-completed-in-history', 'HIDE_COMPLETED_IN_HISTORY', i18n_key='settings.hide_completed_label') %}다 읽은 도서는 최근 읽은 도서에서 삭제{% endcall %}
 
                                         {% call my_checkbox_row('my-setting-tag-filter-scope-all', 'TAG_FILTER_SEARCH_SCOPE_ALL', i18n_key='settings.tag_filter_scope_all_label') %}태그 선택 시 전체 목록에서 조회{% endcall %}
@@ -180,7 +183,7 @@
 
                             <div>
                                 <h4 data-i18n="settings.device_preferences">이 브라우저에 저장하는 설정</h4>
-                                <!-- 화면 언어 - 계정이 아닌 이 브라우저에 저장(localStorage + bookoasis_lang 쿠키). 목록은 i18n.js가 그린다. -->
+                                <!-- 화면 언어 - 계정이 아닌 이 브라우저에 저장(localStorage + kiwiki_lang 쿠키). 목록은 i18n.js가 그린다. -->
                                 <div class="library-form-group my-settings-language">
                                     <label for="my-setting-language" class="my-settings-field-label">
                                         <i class="fa-solid fa-language" aria-hidden="true"></i> <span data-i18n="settings.language_label">언어 설정 (Language)</span>

@@ -2,10 +2,10 @@
 import {selectCategory} from './category_navigation.js';
 import './home_welcome_banner.js';
 
-if (!window.__bookoasisWelcomeBound) {
-  window.__bookoasisWelcomeBound = true;
-  window.addEventListener('bookoasis:view-changing',event=>{
-    document.documentElement.classList.toggle('bookoasis-home',event.detail?.viewName === 'dashboard');
+if (!window.__kiwikiWelcomeBound) {
+  window.__kiwikiWelcomeBound = true;
+  window.addEventListener('kiwiki:view-changing',event=>{
+    document.documentElement.classList.toggle('kiwiki-home',event.detail?.viewName === 'dashboard');
   });
   document.addEventListener('click',event=>{
     const button=event.target.closest?.('[data-home-shortcut]');

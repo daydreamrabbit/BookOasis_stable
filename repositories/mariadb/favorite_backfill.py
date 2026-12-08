@@ -33,14 +33,14 @@ def begin_personal_favorite_import(cursor):
     """Coordinate before the importer writes books, without cancelling an empty import."""
     if not _claim_if_unfinished(cursor):
         return False
-    cursor.execute('SAVEPOINT bookoasis_favorite_import')
+    cursor.execute('SAVEPOINT kiwiki_favorite_import')
     return True
 
 
 def finish_personal_favorite_import(cursor, applied):
     # If a deadlock already rolled back the whole transaction, the savepoint no
     # longer exists. Do not drop another connection's completion row in that case.
-    cursor.execute('RELEASE SAVEPOINT bookoasis_favorite_import')
+    cursor.execute('RELEASE SAVEPOINT kiwiki_favorite_import')
     if applied:
         _clear_pending(cursor)
     else:

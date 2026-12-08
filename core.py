@@ -11,7 +11,9 @@ from functools import lru_cache
 from threading import Lock
 from urllib.parse import urlencode
 from dotenv import load_dotenv
-schema_boot_receipt = os.environ.get("BOOKOASIS_SCHEMA_BOOT_RECEIPT")
+from utils.env_compat import env
+# Read before load_dotenv(): only the entrypoint may hand over a schema receipt, never .env.
+schema_boot_receipt = env("SCHEMA_BOOT_RECEIPT")
 load_dotenv()
 import plugin_framework  # Keep plugin contract identity stable across mounted old plugins.
 
@@ -20,12 +22,14 @@ import plugin_framework  # Keep plugin contract identity stable across mounted o
 from utils.encoding_helper import force_utf8_stdio
 force_utf8_stdio()
 
-from utils.engine_signature import ENGINE_NAME, ENGINE_SIGNATURE, ENGINE_LICENSE
+from utils import page_assets
+from utils.page_assets import is_language_pack
+
 from utils.process_helper import (is_scanner_worker_running_os, should_enable_embedded_scanner_worker,
                                   stop_owned_scanners)
 
 # 자식 워커 프로세스 여부 감지
-IS_WORKER = os.environ.get('BOOKOASIS_IS_WORKER') == 'true'
+IS_WORKER = env('IS_WORKER') == 'true'
 
 # 글로벌 자식 프로세스 레퍼런스
 _worker_process = None
@@ -50,7 +54,7 @@ def start_scanner_worker_process():
     base_dir = os.path.dirname(os.path.abspath(__file__))
     worker_script = os.path.join(base_dir, 'tools', 'scanner_worker.py')
     env = os.environ.copy()
-    env['BOOKOASIS_IS_WORKER'] = 'true'
+    env['KIWIKI_IS_WORKER'] = 'true'
     _worker_process = subprocess.Popen(
         [sys.executable, worker_script],
         cwd=base_dir,
@@ -227,7 +231,7 @@ if not IS_WORKER:
             params = dict(kwargs or {})
             params.setdefault('v', app.config.get('RELEASE_VERSION', 'dev'))
             asset_name = os.fspath(filename)
-            if asset_name.lower().endswith(('.css', '.js')):
+            if asset_name.lower().endswith(('.css', '.js')) or is_language_pack(asset_name):
                 asset_path = os.path.join(app.static_folder, asset_name)
                 try:
                     asset_stat = os.stat(asset_path)
@@ -250,10 +254,41 @@ if not IS_WORKER:
             sep = '&' if '?' in url else '?'
             return f"{url}{sep}{urlencode({'v': app.config.get('RELEASE_VERSION', 'dev')})}"
 
+        # 첫 화면은 언어 목록과 언어팩의 내용 지문 URL을 페이지에 싣는다(static/js/i18n.js). 언어 목록 요청 없이
+        # 팩을 바로 받고, 바뀌지 않은 팩은 브라우저 캐시에서 읽는다.
+        def i18n_boot():
+            return page_assets.i18n_boot(static_asset_url)
+
+        # 사용자 테마 CSS(로그인 필요). 내용이 같으면 같은 URL이라 다시 열 때 요청하지 않는다(api/routes/settings_routes.py).
+        def custom_themes_css_url():
+            url = f'{request.script_root}/api/media/settings/custom-themes.css'
+            try:
+                from services.custom_theme_service import css_version
+                return f'{url}?v={css_version()}'
+            except Exception:
+                return url
+
+        # 첫 화면의 import map과 modulepreload 목록(utils/module_graph.py). 다른 모듈이 import하는 모든
+        # static/js 모듈과 진입 모듈을 내용 지문 URL로 보내, 다시 열 때 304 재검증 없이 캐시에서 읽는다.
+        def module_urls_key():
+            return (request.script_root, app.config.get('RELEASE_VERSION', 'dev'))
+
+        def module_import_map(*entries):
+            return page_assets.module_import_map(static_asset_url, os.path.dirname(app.static_folder), entries,
+                                                 module_urls_key())
+
+        def module_preloads(*entries):
+            return page_assets.module_preloads(static_asset_url, os.path.dirname(app.static_folder), entries,
+                                               module_urls_key())
+
         return {
             'release_version': app.config.get('RELEASE_VERSION', 'dev'),
             'static_asset_url': static_asset_url,
             'append_release_version': append_release_version,
+            'module_import_map': module_import_map,
+            'module_preloads': module_preloads,
+            'i18n_boot': i18n_boot,
+            'custom_themes_css_url': custom_themes_css_url,
         }
 
     # 블루프린트 등록
@@ -363,12 +398,7 @@ if not IS_WORKER:
     init_user_activity(app)
 
     @app.after_request
-    def add_fingerprint_headers(response):
-        response.headers['X-Powered-By'] = ENGINE_NAME
-        response.headers['X-BookOasis-Engine'] = f'{ENGINE_NAME} v1.0'
-        response.headers['X-BookOasis-Version'] = app.config.get('RELEASE_VERSION', 'dev')
-        response.headers['X-BookOasis-License'] = ENGINE_LICENSE
-        response.headers['X-BookOasis-Signature'] = ENGINE_SIGNATURE
+    def add_security_headers(response):
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['X-Frame-Options'] = 'SAMEORIGIN'
         response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
@@ -385,7 +415,8 @@ if not IS_WORKER:
             response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
             response.headers['Pragma'] = 'no-cache'
             response.headers['Expires'] = '0'
-            return response
+            # 첫 화면 HTML(약 520KB)은 매번 받으므로 압축해 보낸다(utils/page_assets.py).
+            return page_assets.gzip_page(response, request) if request.path == '/' else response
         # 우리 앱 자체 JS(static/js/**)는 ES 모듈 중첩 import 경로 대부분(229개 중 224개)에
         # 배포 버전 쿼리스트링(?v=...)이 안 붙어 있어(진입점 <script src>만 static_asset_url()로
         # 자동 버저닝됨), 브라우저/중간 캐시가 예전 파일을 계속 재사용하면 배포해도 반영이
@@ -396,8 +427,7 @@ if not IS_WORKER:
         # 없이 로드되는 경로가 있어 같은 문제가 재현됐다(2026-09-01, 상세페이지 레이아웃 CSS가
         # 배포 후에도 브라우저에 반영 안 되던 사례) - 같은 이유로 같이 묶는다.
         # /static/lib/**(서드파티 라이브러리)은 별도로 영구 캐시 대상이라 여기서 제외.
-        if request.path.startswith('/static/js/') or request.path.startswith('/static/css/'):
-            response.headers['Cache-Control'] = 'no-cache, must-revalidate'
+        def content_addressed():
             # Only immutable content-addressed URLs may skip revalidation.
             # Arbitrary or legacy ?v= values must still pick up later fixes.
             asset = request.args.get('asset', '')
@@ -405,11 +435,21 @@ if not IS_WORKER:
                 try:
                     path = os.path.join(app.static_folder, request.path[len('/static/'):])
                     stat = os.stat(path)
-                    if asset == _static_asset_content_hash(path, stat.st_mtime_ns, stat.st_size):
-                        response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+                    return asset == _static_asset_content_hash(path, stat.st_mtime_ns, stat.st_size)
                 except OSError:
                     pass
-            return response
+            return False
+
+        if request.path.startswith('/static/js/') or request.path.startswith('/static/css/'):
+            response.headers['Cache-Control'] = 'no-cache, must-revalidate'
+            if content_addressed():
+                response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+            return page_assets.gzip_static(response, app.static_folder, request)
+        # 언어팩: 내용 지문이 맞는 URL(첫 화면)만 오래 캐시한다. 예전 ?rev= URL은 지금처럼 브라우저가 다시 확인한다.
+        if request.path.startswith('/static/') and is_language_pack(request.path[len('/static/'):]):
+            if content_addressed():
+                response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+            return page_assets.gzip_static(response, app.static_folder, request)
 
         is_cacheable_path = request.path.startswith('/static/lib/') or request.path.startswith('/static/fonts/')
         is_cacheable_ext = any(request.path.endswith(ext) for ext in ['.woff', '.woff2', '.ttf', '.eot', '.png', '.jpg', '.jpeg', '.svg', '.ico'])
@@ -417,6 +457,11 @@ if not IS_WORKER:
             response.cache_control.max_age = 31536000
             response.cache_control.public = True
             response.cache_control.immutable = True
+            # send_file()이 붙인 no-cache가 남아 있으면 브라우저는 매번 다시 확인한다(304). 내용 지문이 맞는
+            # URL(static_asset_url로 부른 라이브러리 CSS·JS)만 뺀다. 지문 없는 글꼴·그림은 배포 뒤에도 새 파일을 받도록 둔다.
+            if content_addressed():
+                response.cache_control.no_cache = None
+            return page_assets.gzip_static(response, app.static_folder, request)
         return response
 
     from utils.engine_signature import engine_banner_line
@@ -425,9 +470,13 @@ if not IS_WORKER:
     # 앱 기동 시 DB 초기화 수행
     init_databases(boot_receipt=schema_boot_receipt)
 
-    # 상세검색 선택값은 DB 초기화 직후 미리 계산해 첫 화면부터 기다리지 않게 한다.
-    from services.advanced_search_service import warm_options_cache_at_startup
-    warm_options_cache_at_startup()
+    # 상세검색 선택값은 백그라운드 스레드가 미리 계산한다(기동과 요청 처리를 막지 않는다).
+    # 도서 캐시 신호(epoch)가 바뀌고 잠잠해지면 다시 계산한다(services/advanced_search_service.py).
+    try:
+        from services.advanced_search_service import start_options_warmer
+        start_options_warmer()
+    except Exception as _warm_error:
+        print(f"[Core-Startup Warning] Advanced search warm-up not started: {type(_warm_error).__name__}")
 
     # 백그라운드 스케줄러 기동
     from services.scheduler_service import SchedulerService
@@ -491,7 +540,7 @@ if not IS_WORKER:
             pass
 
         import argparse
-        parser = argparse.ArgumentParser(description='BookOasis Media Server')
+        parser = argparse.ArgumentParser(description='Kiwiki Media Server')
         parser.add_argument('-p', '--port', type=int, default=int(os.environ.get('PORT', 5930)), help='Port to run the server on (default: 5930 or $PORT)')
         parser.add_argument('--debug', action='store_true', help='Enable Flask debug mode (default: disabled)')
         args = parser.parse_args()

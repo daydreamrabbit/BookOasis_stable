@@ -5,6 +5,7 @@ import re
 import struct
 import subprocess
 import time
+from repositories.category_lifecycle import LibraryNotWritable
 from utils.drive_helper import is_remote_path
 
 AUDIO_EXTENSIONS = ('.mp3', '.m4b', '.m4a', '.flac', '.aac', '.wav', '.ogg', '.opus', '.wma')
@@ -1001,6 +1002,9 @@ def scan_and_save_audiobook_folder(folder_path, library_id=None, music=None):
             f"folder_path={meta['folder_path']}"
         )
         return audiobook_id
+    except LibraryNotWritable:
+        # A category delete took the library: stop the whole scan, report nothing.
+        raise
     except Exception as err:
         print(f"[AudiobookScanner ERROR] Failed to save audiobook {folder_path}: {err}")
         try:
@@ -1141,34 +1145,46 @@ class _MovedAudiobookFinder:
         root = os.path.normpath(library_path)
         self.rows = [r for r in rows if not r.get('is_deleted') and
                      (os.path.normpath(r['folder_path']) == root or os.path.normpath(r['folder_path']).startswith(root + os.sep))]
+        # 숨긴 책의 경로. 이 경로로는 다른 책을 옮기지 않는다(경로 UNIQUE 제약에 걸린다). 일반 스캔이 숨긴 책을 되살린다.
+        self.hidden_paths = {os.path.normpath(str(r['folder_path'])) for r in rows if r.get('is_deleted') and r.get('folder_path')}
         self._missing = None
+        self._old_signatures = {}
         self.moved_ids = set()
+        self.held_ids = set()   # 옮기다 실패한 책: 이번 실행에서는 다시 옮기지도 숨기지도 않는다
 
     def missing(self):
         if self._missing is None:
             self._missing = [r for r in self.rows if not os.path.isdir(r['folder_path'])]
         return self._missing
 
+    def _old_signature(self, r):
+        """책마다 트랙을 한 번만 읽는다(새 폴더마다 다시 읽으면 대량 이동에서 조회가 제곱으로 는다)."""
+        if r['id'] not in self._old_signatures:
+            from repositories.audiobook_repository import AudiobookRepository
+            old_folder = os.path.normpath(r['folder_path'])
+            tracks = AudiobookRepository.get_audiobook_tracks(r['id'])
+            self._old_signatures[r['id']] = {
+                (os.path.relpath(os.path.normpath(t['file_path']), old_folder), int(t.get('file_size') or 0)): t['id']
+                for t in tracks if t.get('file_path')}
+        return self._old_signatures[r['id']]
+
     def find(self, new_folder):
-        from repositories.audiobook_repository import AudiobookRepository
         candidates = [r for r in self.missing() if r['id'] not in self.moved_ids]
         if not candidates:
             return None
         new_sig = _audio_signature(new_folder)
+        new_keys = set(new_sig)
         matches = []
         for r in candidates:
-            old_folder = os.path.normpath(r['folder_path'])
-            tracks = AudiobookRepository.get_audiobook_tracks(r['id'])
-            old_sig = {(os.path.relpath(os.path.normpath(t['file_path']), old_folder), int(t.get('file_size') or 0)): t['id']
-                       for t in tracks if t.get('file_path')}
-            if old_sig and set(old_sig) <= set(new_sig):
+            old_sig = self._old_signature(r)
+            if old_sig and new_keys.issuperset(old_sig):
                 matches.append((r, [(tid, new_sig[key]) for key, tid in old_sig.items()]))
-        if len(matches) != 1:
-            return None  # 없거나 애매하면 옮기지 않는다
+        if len(matches) != 1 or matches[0][0]['id'] in self.held_ids:
+            return None  # 없거나 애매하거나, 이번 실행에서 이미 옮기지 못한 책이면 옮기지 않는다
         return matches[0]
 
     def unmatched_missing(self):
-        return [r for r in self.missing() if r['id'] not in self.moved_ids]
+        return [r for r in self.missing() if r['id'] not in self.moved_ids and r['id'] not in self.held_ids]
 
 
 def _hide_unmatched_missing(finder, library_path, library_id):
@@ -1191,9 +1207,13 @@ def _hide_unmatched_missing(finder, library_path, library_id):
         return 0
     hidden = 0
     for r in missing:
-        if AudiobookRepository.set_deleted(r['id'], True):
-            hidden += 1
-            print(f"[AudiobookScanner][MISSING_HIDDEN] audiobook_id={r['id']} folder_path={r['folder_path']}")
+        # 한 권을 숨기지 못해도 나머지 숨김과 스캔 마무리(새 책 알림)는 계속한다. 다음 스캔이 다시 숨긴다.
+        try:
+            if AudiobookRepository.set_deleted(r['id'], True):
+                hidden += 1
+                print(f"[AudiobookScanner][MISSING_HIDDEN] audiobook_id={r['id']} folder_path={r['folder_path']}")
+        except Exception as error:
+            print(f"[AudiobookScanner][MISSING_HIDE_ERROR] audiobook_id={r['id']} folder_path={r['folder_path']}: {error}")
     return hidden
 
 
@@ -1212,6 +1232,7 @@ def scan_audiobook_library(library_path, library_id=None, force=False, cancel_ev
     skip_existing = not force
     library_started_at = time.perf_counter()
     new_items = []
+    walk_errors = []
 
     def cancellation_requested():
         if cancel_event is None:
@@ -1222,6 +1243,11 @@ def scan_audiobook_library(library_path, library_id=None, force=False, cancel_ev
             # 취소 상태 확인 실패가 정상적인 오디오북 스캔을 실패시키지 않도록 한다.
             print(f"[AudiobookScanner][CANCEL_CHECK_WARNING] {cancel_error}")
             return False
+
+    def on_walk_error(error):
+        # 읽지 못한 폴더가 있으면 그 아래 책이 사라진 것처럼 보이므로 이번 실행에서는 숨기지 않는다.
+        walk_errors.append(error)
+        print(f"[AudiobookScanner][WALK_ERROR] library_id={library_id} path={getattr(error, 'filename', '')}: {error}")
 
     from repositories.audiobook_repository import AudiobookRepository
     from services.category_service import CategoryService
@@ -1246,7 +1272,7 @@ def scan_audiobook_library(library_path, library_id=None, force=False, cancel_ev
     )
 
     # 라이브러리 디렉터리 내 하위 디렉터리들을 오디오북 단위로 탐색
-    for root, dirs, files in os.walk(library_path):
+    for root, dirs, files in os.walk(library_path, onerror=on_walk_error):
         if cancellation_requested():
             print(
                 "[AudiobookScanner][CANCELLED] "
@@ -1275,11 +1301,20 @@ def scan_audiobook_library(library_path, library_id=None, force=False, cancel_ev
                     continue
                 changed += 1
                 print(f"[AudiobookScanner][CHANGED] library_id={library_id} reason=track_signature_changed folder_path={normalized_root}")
-            if was_new_folder:
+            # 숨긴 책의 경로는 다른 책이 옮겨 온 곳으로 보지 않는다. 아래 일반 스캔이 숨긴 책을 되살린다.
+            if was_new_folder and normalized_root not in moved_finder.hidden_paths:
                 match = moved_finder.find(root)
                 if match:
                     row, track_paths = match
-                    AudiobookRepository.relocate_audiobook(row['id'], os.path.normpath(root), os.path.basename(os.path.normpath(root)), track_paths)
+                    try:
+                        AudiobookRepository.relocate_audiobook(row['id'], os.path.normpath(root), os.path.basename(os.path.normpath(root)), track_paths)
+                    except Exception as move_error:
+                        # 옛 책은 그대로 두고(이번 실행에서 숨기지 않음) 이 폴더는 건너뛴다. 다음 스캔이 다시 옮겨 본다.
+                        moved_finder.held_ids.add(row['id'])
+                        errors += 1
+                        print(f"[AudiobookScanner][MOVE_ERROR] audiobook_id={row['id']} to={normalized_root}: {move_error}")
+                        dirs.clear()
+                        continue
                     moved_finder.moved_ids.add(row['id'])
                     moved += 1
                     was_new_folder = False  # 새 책이 아니라 옮겨진 책 (신간 이벤트 없음)
@@ -1302,7 +1337,13 @@ def scan_audiobook_library(library_path, library_id=None, force=False, cancel_ev
 
     # Cancellation can arrive after os.walk yielded its last directory.
     # Never hide missing records after an interrupted scan.
-    hidden = 0 if cancellation_requested() else _hide_unmatched_missing(moved_finder, library_path, library_id)
+    hidden = 0
+    if cancellation_requested():
+        print(f"[AudiobookScanner][MISSING_HELD] library_id={library_id} reason=cancelled")
+    elif walk_errors:
+        print(f"[AudiobookScanner][MISSING_HELD] library_id={library_id} reason=walk_error count={len(walk_errors)}")
+    else:
+        hidden = _hide_unmatched_missing(moved_finder, library_path, library_id)
 
     _dispatch_audiobook_new_items_events(library_id, new_items)
 

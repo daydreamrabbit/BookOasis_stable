@@ -329,7 +329,7 @@ function emptyTrashAll() {
 }
 
 // 언어를 바꾸면 이미 그린 줄(버튼 이름, 체크박스 이름, 실패 안내)과 서재 필터 안내를 새 언어로 다시 그린다.
-window.addEventListener('bookoasis_language_changed', () => {
+window.addEventListener('kiwiki_language_changed', () => {
     if (!document.getElementById('trash-list-body')) return;
     updateTrashFilterLabel();
     if (trashView?.list) renderTrashList(trashView.list);

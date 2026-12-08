@@ -84,7 +84,7 @@ def get_plugin_load_status_webhook_api():
 def check_add_plugin_api():
     """
     비공개(private) 플러그인이 자기 자신의 선택적 활성화 여부를 스스로 판단할 수 있도록 하는 조회 API.
-    베타 테스트 단계라 고정된 단일 plugin_id("security-bookoasis-plugin")만 지원하며,
+    베타 테스트 단계라 고정된 단일 plugin_id("security-kiwiki-plugin")만 지원하며,
     운영자가 .env/docker-compose override 또는 DB 설정값의 ADD_PLUGIN을 정확히 이 값으로
     설정해두지 않는 한, 비공개 플러그인은 이 값을 확인해 스스로 비활성 상태로 남아야 한다.
     조회한 plugin_id 하나의 일치 여부만 반환하며, ADD_PLUGIN 설정값 자체는 노출하지 않는다.
@@ -434,10 +434,28 @@ def get_detail_sidebar_widgets_api():
     except Exception as error:
         return _plugin_operation_failed(error)
 
+def _rating_refused(refusal):
+    return jsonify(success=False, error=_t(refusal.message_key),
+                   error_code=refusal.code), refusal.status
+
+
+def _rating_context(source):
+    return {
+        'series_name': source.get('series_name', ''),
+        'library_id': source.get('library_id') or None,
+        'book_id': source.get('book_id') or None,
+        'author': source.get('author', ''),
+        'isbn': source.get('isbn', ''),
+    }
+
+
 @plugin_routes_bp.route('/api/media/rating-widget', methods=['GET'])
 @login_required
 def get_rating_widget_api():
-    """조회한 보관함에서 현재 이용할 수 있는 커뮤니티 별점을 반환한다."""
+    """조회한 보관함에서 현재 이용할 수 있는 별점(평균·인원·내 별점)을 반환한다.
+
+    일반·성인 서재는 앱에 들어 있는 별점(services/rating_service.py)만 쓴다. 오디오북·영상 강좌는
+    rating_widget을 선언한 플러그인이 있을 때만 그 플러그인이 답한다."""
     db_type = request.args.get('type', 'general').strip()
     if db_type not in MEDIA_DB_TYPES:
         return jsonify(success=False, error=_t('api.err_invalid_media_type'),
@@ -445,15 +463,16 @@ def get_rating_widget_api():
     if not check_adult_permission(db_type):
         return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
 
-    context = {
-        'series_name': request.args.get('series_name', ''),
-        'library_id': request.args.get('library_id') or None,
-        'book_id': request.args.get('book_id') or None,
-        'author': request.args.get('author', ''),
-        'isbn': request.args.get('isbn', ''),
-    }
+    context = _rating_context(request.args)
 
     try:
+        from services import rating_service
+        if db_type in rating_service.RATED_TYPES:
+            try:
+                return jsonify(rating_service.get_rating(db_type, context)), 200
+            except rating_service.RatingRefused as refusal:
+                return _rating_refused(refusal)
+
         from services.metadata_factory import MetadataFactory
         provider = MetadataFactory.get_active_rating_provider(db_type, role=session.get('role'))
         if not provider:
@@ -469,8 +488,8 @@ def get_rating_widget_api():
 @plugin_routes_bp.route('/api/media/rating-widget/submit', methods=['POST'])
 @login_required
 def submit_rating_widget_api():
-    """커뮤니티 별점 제출. rating_widget을 선언한 provider의 submit_rating()을 호출한다 -
-    시리즈당 1회/하루 상한 등 실제 어뷰징 방지 로직은 provider(relay 호출부)가 책임진다."""
+    """별점 저장(0.5~5)·취소(0). 일반·성인 서재는 앱의 별점에 사용자마다 하나씩 저장한다.
+    오디오북·영상 강좌는 rating_widget을 선언한 플러그인의 submit_rating()/cancel_rating()을 부른다."""
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify(success=False, error=_t('api.err_rating_body'),
@@ -498,29 +517,34 @@ def submit_rating_widget_api():
                        error_code='invalid_rating_value'), 400
     rating = round(rating * 2) / 2
 
-    context = {
-        'series_name': payload.get('series_name', ''),
-        'library_id': payload.get('library_id') or None,
-        'book_id': payload.get('book_id') or None,
-        'author': payload.get('author', ''),
-        'isbn': payload.get('isbn', ''),
-    }
+    context = _rating_context(payload)
 
     try:
-        from services.metadata_factory import MetadataFactory
-        provider = MetadataFactory.get_active_rating_provider(db_type, role=session.get('role'))
-        if not provider:
-            return jsonify(success=False, error=_t('api.err_rating_provider_unavailable'),
-                           error_code='rating_provider_unavailable'), 404
-
-        if rating == 0:
-            cancel = getattr(provider, 'cancel_rating', None)
-            if not callable(cancel):
-                return jsonify({'success': False, 'error': '이 별점 플러그인은 평점 취소를 지원하지 않습니다.'}), 400
-            result = cancel(db_type, context)
+        from services import rating_service
+        provider = None
+        if db_type in rating_service.RATED_TYPES:
+            try:
+                result = rating_service.submit_rating(db_type, context, rating)
+            except rating_service.RatingRefused as refusal:
+                return _rating_refused(refusal)
         else:
-            result = provider.submit_rating(db_type, context, rating)
-        if result.get('success'):
+            from services.metadata_factory import MetadataFactory
+            provider = MetadataFactory.get_active_rating_provider(db_type, role=session.get('role'))
+            if not provider:
+                return jsonify(success=False, error=_t('api.err_rating_provider_unavailable'),
+                               error_code='rating_provider_unavailable'), 404
+            if rating == 0:
+                cancel = getattr(provider, 'cancel_rating', None)
+                if not callable(cancel):
+                    return jsonify(success=False, error=_t('api.err_rating_cancel_unsupported'),
+                                   error_code='rating_cancel_unsupported'), 400
+                result = cancel(db_type, context)
+            else:
+                result = provider.submit_rating(db_type, context, rating)
+        # Built-in ratings need no cache reset: rating sorts read them fresh on every
+        # request (get_books_list and the jump index skip their caches for rating_*),
+        # and no other cached list depends on them. A plugin may cache its export.
+        if provider is not None and result.get('success'):
             try:
                 invalidate = getattr(provider, 'invalidate_sort_ratings', None)
                 if callable(invalidate):

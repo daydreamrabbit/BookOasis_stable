@@ -6,11 +6,11 @@
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2eee2">
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1a2017">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kiwiki - 로그인</title>
+    <!-- Favicon -->
     <link rel="icon" type="image/png" sizes="16x16" href="{{ static_asset_url('images/favicon-16.png') }}">
     <link rel="icon" type="image/png" sizes="32x32" href="{{ static_asset_url('images/favicon-32.png') }}">
     <link rel="icon" type="image/png" sizes="48x48" href="{{ static_asset_url('images/favicon-48.png') }}">
-    <title>Kiwiki - 로그인</title>
-    <!-- Favicon -->
     <!-- FontAwesome -->
     <link rel="stylesheet" href="{{ static_asset_url('lib/font-awesome/css/all.min.css') }}">
     <link rel="stylesheet" href="{{ static_asset_url('css/login.css') }}">
@@ -130,11 +130,11 @@
     document.addEventListener('DOMContentLoaded', async () => {
         await i18n.init();
         i18n.translateDOM();
-        document.title = i18n.t('login.page_title', 'BookOasis - 로그인');
+        document.title = i18n.t('login.page_title', 'Kiwiki - 로그인');
         i18n.renderLanguageSelector('#login-i18n-container', { id: 'login-language' });
     });
-    window.addEventListener('bookoasis_language_changed', () => {
-        document.title = i18n.t('login.page_title', 'BookOasis - 로그인');
+    window.addEventListener('kiwiki_language_changed', () => {
+        document.title = i18n.t('login.page_title', 'Kiwiki - 로그인');
     });
 </script>
 </body>

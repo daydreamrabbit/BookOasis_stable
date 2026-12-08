@@ -121,7 +121,7 @@ export function initProfileCommunity(renderAvatar=null){
   if(communityInitialized)return;communityInitialized=true;
   const dialog=communityDialog();if(!dialog)return;
   dialog.addEventListener('close',()=>{communityGeneration++;communityController?.abort();clearTimeout(communitySearchTimer);});
-  window.addEventListener('bookoasis:view-changing',communityClose);
+  window.addEventListener('kiwiki:view-changing',communityClose);
   document.getElementById('profile-community-enabled')?.addEventListener('change',async event=>{
     if(communitySettingsSaving||!communitySettings)return;
     const enabled=event.target.checked;communitySettingsSaving=true;communitySettingsToken++;event.target.disabled=true;

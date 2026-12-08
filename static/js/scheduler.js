@@ -345,7 +345,7 @@ function initScheduleActionDelegation() {
   });
 
   // 언어를 바꾸면 행 안의 상태·버튼 문구도 새 언어로 다시 그린다(탭이 열려 있을 때만 조회한다).
-  window.addEventListener('bookoasis_language_changed', () => {
+  window.addEventListener('kiwiki_language_changed', () => {
     refreshLibraryScheduleStatuses().catch(() => {});
     refreshScanSettingsLanguage();
   });

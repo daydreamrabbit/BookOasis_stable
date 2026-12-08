@@ -23,10 +23,22 @@ def _load_translations():
             _translations[lang] = {}
     _loaded = True
 
+# static/js/i18n.js saves the browser's language in the current cookie and expires the one from
+# before the product was renamed. A browser that has not opened a page since still sends only the
+# former cookie, so it is read when the current one is missing.
+LANG_COOKIES = ('kiwiki_lang', 'bookoasis_lang')  # kiwiki-rename: keep (current, former)
+
+
+def request_language(default='ko'):
+    """Language chosen in this browser: the current cookie, else the former one, else default."""
+    current, former = (request.cookies.get(name) for name in LANG_COOKIES)
+    return current or former or default
+
+
 def get_text(translation_key, lang=None, **kwargs):
     """
     Retrieve translation string.
-    If lang is not provided, defaults to request cookie 'bookoasis_lang'.
+    If lang is not provided, defaults to request cookie 'kiwiki_lang'.
     Falls back to 'ko' if not found.
     """
     if not _loaded:
@@ -34,7 +46,7 @@ def get_text(translation_key, lang=None, **kwargs):
         
     if not lang:
         try:
-            lang = request.cookies.get('bookoasis_lang', 'ko')
+            lang = request_language('ko')
         except Exception:
             lang = 'ko'
 

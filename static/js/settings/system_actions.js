@@ -25,7 +25,7 @@ const VAAPI_RUNNING = { icon: 'fa-spinner fa-spin', hue: '' };
 const VAAPI_UNKNOWN = { icon: 'fa-circle-info', hue: '' };
 
 // 마지막으로 보여 준 점검 상태. 화면 언어를 바꾸면 이 값으로 다시 그린다.
-// 서버가 만든 상세 줄(detail)은 요청할 때의 언어(bookoasis_lang 쿠키)로 오므로 그 언어 표시(lang)를 달아 그대로 둔다.
+// 서버가 만든 상세 줄(detail)은 요청할 때의 언어(kiwiki_lang 쿠키)로 오므로 그 언어 표시(lang)를 달아 그대로 둔다.
 let vaapiView = null;
 
 function vaapiColor(hue) {
@@ -196,7 +196,7 @@ export async function runVaapiCheck() {
 window.runVaapiCheck = runVaapiCheck;
 
 // 화면 언어를 바꾸면 점검 결과의 상태 문구·라벨도 새 언어로 다시 그린다.
-window.addEventListener('bookoasis_language_changed', () => {
+window.addEventListener('kiwiki_language_changed', () => {
   const resultEl = document.getElementById('vaapi-check-result');
   if (vaapiView && resultEl && resultEl.style.display !== 'none') renderVaapiView(resultEl, vaapiView);
 });

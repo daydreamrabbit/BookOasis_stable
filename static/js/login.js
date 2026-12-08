@@ -6,7 +6,7 @@ const MIN_PASSWORD_LENGTH = 4;
 // - 카드마다 오류 상자(#<card>-error, role="alert")가 하나다. 문구를 쓴 뒤 보이므로 화면 낭독기가 바로 읽는다.
 // - 문제 입력칸에는 aria-invalid="true"와 오류 상자를 가리키는 aria-describedby를 달고, 첫 칸으로 초점을 옮긴다.
 //   다시 보내면 지운다. 입력칸과 상관없는 실패(서버 연결, 로그인 제한)는 초점을 옮기지 않는다.
-// - 화면 쪽 문구는 login 절의 번역 키로 쓰고, 언어를 바꾸면 아래 bookoasis_language_changed 처리기가 새 언어로 다시 쓴다.
+// - 화면 쪽 문구는 login 절의 번역 키로 쓰고, 언어를 바꾸면 아래 kiwiki_language_changed 처리기가 새 언어로 다시 쓴다.
 //   서버가 보낸 문구는 이미 화면 언어로 번역돼 있으므로 글자 그대로 넣는다.
 const AUTH_FIELDS = {
     login: ['username', 'password'],
@@ -97,7 +97,7 @@ function showAuthError(card, message, fields = []) {
 }
 
 // 언어를 바꾸면 화면 쪽 문구(번역 키)와 '문의 번호' 라벨을 새 언어로 다시 쓴다. 서버 문구와 번호는 그대로 둔다.
-window.addEventListener('bookoasis_language_changed', () => {
+window.addEventListener('kiwiki_language_changed', () => {
     Object.keys(AUTH_FIELDS).forEach(renderAuthMessage);
 });
 

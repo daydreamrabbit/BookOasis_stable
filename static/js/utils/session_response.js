@@ -9,7 +9,7 @@ export function notifySessionExpired(redirectOnUnauthorized) {
   if (shouldRedirect) loginRedirectPending = true;
   if (!sessionExpiredNotified && typeof browser.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
     sessionExpiredNotified = true;
-    browser.dispatchEvent(new CustomEvent('bookoasis:session-expired', {
+    browser.dispatchEvent(new CustomEvent('kiwiki:session-expired', {
       detail: { http_status: 401, redirecting: Boolean(shouldRedirect) },
     }));
   }

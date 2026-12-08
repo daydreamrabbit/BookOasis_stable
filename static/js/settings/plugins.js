@@ -28,7 +28,7 @@ function externalPlugins(plugins) {
   return (Array.isArray(plugins) ? plugins : []).filter(plugin => plugin && plugin.builtin !== true);
 }
 
-const PLUGIN_SETTINGS_ORDER_STORAGE_KEY = 'bookoasis:pluginSettingsOrder';
+const PLUGIN_SETTINGS_ORDER_STORAGE_KEY = 'kiwiki:pluginSettingsOrder';
 const PLUGIN_SETTINGS_ORDER_SETTING_KEY = 'PLUGIN_SETTINGS_ORDER';
 
 function parsePluginOrder(rawValue) {
@@ -627,7 +627,7 @@ function sampleFailureView(res) {
   });
 }
 
-window.addEventListener('bookoasis_language_changed', () => {
+window.addEventListener('kiwiki_language_changed', () => {
   document.querySelectorAll('#settings-plugins-container > .plugin-settings-card').forEach(applyPluginCardLabels);
 });
 

@@ -386,6 +386,7 @@ def run_scan_job(db_type, db_path, library_id, physical_path, force=False, initi
     # DB가 현재 최적화(VACUUM 등) 튜닝 진행 중인 경우, 완료될 때까지 안전하게 대기
     from services.db_tuning_service import is_db_tuning
     from services.scan_cancellation import ScanCancelledError
+    from repositories.category_lifecycle import LibraryNotWritable, library_writable
     import time
     import threading
     from utils.library_scan_progress import ThrottledStageReporter
@@ -396,6 +397,15 @@ def run_scan_job(db_type, db_path, library_id, physical_path, force=False, initi
     cancel_event = threading.Event()
     cancel_monitor_stop = threading.Event()
 
+    def library_closed():
+        """A category delete or move owns the library: the scan stops as if cancelled."""
+        try:
+            return not library_writable(db_type, library_id)
+        except Exception as state_error:
+            # The engine checks again before every write.
+            print(f"[Scanner-Trigger WARNING] Library state check failed: {state_error}")
+            return False
+
     def is_scan_cancel_requested():
         """Read the queue flag first, with library status as a compatibility fallback."""
         try:
@@ -405,6 +415,9 @@ def run_scan_job(db_type, db_path, library_id, physical_path, force=False, initi
                     return True
         except Exception as queue_cancel_error:
             print(f"[Scanner-Trigger WARNING] Queue cancel flag check failed; using library status fallback: {queue_cancel_error}")
+
+        if library_closed():
+            return True
 
         try:
             from repositories.scheduler_repository import SchedulerRepository
@@ -476,6 +489,12 @@ def run_scan_job(db_type, db_path, library_id, physical_path, force=False, initi
 
         return True, 'ok'
     
+    if library_closed():
+        msg = f"스캔 건너뜀 - DB={db_type}, LibraryID={library_id}: 서재를 삭제하거나 옮기는 중입니다."
+        print(f"[Scanner-Trigger] {msg}")
+        write_scan_log(msg)
+        raise ScanCancelledError('The library is being deleted or moved.')
+
     wait_count = 0
     while is_db_tuning(db_type):
         if is_scan_cancel_requested():
@@ -754,6 +773,8 @@ def run_scan_job(db_type, db_path, library_id, physical_path, force=False, initi
                     raise ScanCancelledError('사용자 요청으로 라이브러리 스캔이 중단되었습니다.')
                 break
             except Exception as scan_err:
+                if isinstance(scan_err, LibraryNotWritable):
+                    raise ScanCancelledError('The library is being deleted or moved.') from scan_err
                 if isinstance(scan_err, ScanCancelledError) or cancel_event.is_set():
                     raise ScanCancelledError('사용자 요청으로 라이브러리 스캔이 중단되었습니다.') from scan_err
                 if attempt < max_scan_attempts and is_transient_scan_error(scan_err):

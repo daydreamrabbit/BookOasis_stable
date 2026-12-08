@@ -3,20 +3,16 @@
 bookmark_repository.py – MariaDB 전용 EPUB/TXT 뷰어 북마크(현재 위치 표식) CRUD 데이터 액세스 레이어.
 """
 import database
+from repositories.book_transfer_map import write_book
 
 class BookmarkRepository:
     @staticmethod
     def create_bookmark(db_type, book_id, user_id, format, chapter_idx, percent=0, label=None):
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
-            # Serialize bookmark writes for an existing volume without changing its table.
-            cursor.execute(
-                "SELECT id FROM books WHERE id = %s AND COALESCE(is_deleted, 0) = 0 FOR UPDATE",
-                (book_id,),
-            )
+        # 카테고리 이동으로 옮겨진 도서는 새 행에 쓰고, 삭제된 도서면 BookGone을 낸다.
+        # 휴지통의 도서면 None.
+        def write(cursor, _kind, book):
+            cursor.execute("SELECT id FROM books WHERE id = %s AND COALESCE(is_deleted, 0) = 0", (book,))
             if not cursor.fetchone():
-                conn.rollback()
                 return None
 
             cursor.execute(
@@ -26,11 +22,10 @@ class BookmarkRepository:
                   AND chapter_idx = %s AND percent = %s AND BINARY label <=> BINARY %s
                 ORDER BY id LIMIT 1
                 """,
-                (book_id, user_id, format, chapter_idx, percent, label),
+                (book, user_id, format, chapter_idx, percent, label),
             )
             existing = cursor.fetchone()
             if existing:
-                conn.commit()
                 return existing['id']
 
             cursor.execute(
@@ -38,16 +33,13 @@ class BookmarkRepository:
                 INSERT INTO epub_bookmarks (book_id, user_id, format, chapter_idx, percent, label)
                 VALUES (%s, %s, %s, %s, %s, %s)
                 """,
-                (book_id, user_id, format, chapter_idx, percent, label)
+                (book, user_id, format, chapter_idx, percent, label)
             )
-            bookmark_id = cursor.lastrowid
-            conn.commit()
-            return bookmark_id
-        except Exception as e:
-            conn.rollback()
-            raise e
-        finally:
-            conn.close()
+            return cursor.lastrowid
+
+        # Serialize bookmark writes for an existing volume without changing its table:
+        # the book row is locked FOR UPDATE, so the duplicate check sees the last write.
+        return write_book(db_type, book_id, write, exclusive=True, maria=True)
 
     @staticmethod
     def get_book_bookmarks(db_type, book_id, user_id):

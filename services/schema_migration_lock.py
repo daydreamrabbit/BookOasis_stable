@@ -1,4 +1,4 @@
-"""Serialize schema writers targeting a shared BookOasis database set."""
+"""Serialize schema writers targeting a shared Kiwiki database set."""
 
 from contextlib import closing, contextmanager
 import hashlib

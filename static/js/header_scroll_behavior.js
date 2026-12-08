@@ -40,7 +40,7 @@
       upwardDistance = 0;
       header.classList.remove('library-header--hidden');
     }
-    window.addEventListener('bookoasis:view-changing', revealForNavigation);
+    window.addEventListener('kiwiki:view-changing', revealForNavigation);
     window.addEventListener('popstate', revealForNavigation);
     for (const eventName of ['wheel', 'touchmove']) {
       scrollEl.addEventListener(eventName, () => {

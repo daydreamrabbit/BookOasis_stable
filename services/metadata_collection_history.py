@@ -8,7 +8,8 @@ from pathlib import Path
 
 def _history_path():
     import database
-    return Path(os.environ.get('BOOKOASIS_METADATA_HISTORY_DB') or os.path.join(database.DB_DIR, 'metadata_collection_history.db'))
+    from utils.env_compat import env
+    return Path(env('METADATA_HISTORY_DB') or os.path.join(database.DB_DIR, 'metadata_collection_history.db'))
 
 
 @contextmanager

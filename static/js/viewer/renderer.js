@@ -35,6 +35,10 @@ let preloadGeneration = 0;
 let preloadAbortController = null;
 let preloadWindowBookId = null;
 let preloadThroughPhysical = -1;
+// 직전 프리로드 기준 페이지. 뒤로 이동했는지 판단해 준비 구간을 새 위치에서 다시 잡는다.
+let preloadBasePhysical = -1;
+// 워커가 큐에서 꺼내 받는 중인 물리 페이지. 구간을 다시 잡을 때 같은 페이지를 두 번 요청하지 않는다.
+const preloadInFlight = new Set();
 let splitModeActive = false;
 
 function createComicLoadTrace(details = {}) {
@@ -75,8 +79,10 @@ function clearBlobCache() {
   });
   splitCropCacheMap.clear();
   currentPreloadQueue = [];
+  preloadInFlight.clear();
   preloadWindowBookId = null;
   preloadThroughPhysical = -1;
+  preloadBasePhysical = -1;
 }
 
 // ──────────────────────────────────────────────────
@@ -958,7 +964,8 @@ const PRELOAD_WINDOW_SIZE = 16;
 const PRELOAD_REFILL_REMAINING = 8;
 
 async function _preloadWorker(currentBookId, generation, signal) {
-  while (currentPreloadQueue.length > 0) {
+  // 세대를 꺼내기 전에 확인한다. 닫힌 책의 워커가 새 책 큐의 페이지를 꺼내 버리지 않게 한다.
+  while (generation === preloadGeneration && currentPreloadQueue.length > 0) {
     // shift()는 동기 호출이라 await 지점이 끼어들기 전에 각 워커가 서로 다른 인덱스를 가져가므로
     // 별도 락 없이도 워커 간 중복 소비가 발생하지 않는다.
     const nextIdx = currentPreloadQueue.shift();
@@ -972,10 +979,12 @@ async function _preloadWorker(currentBookId, generation, signal) {
 
     // 범위 검사 및 이미 캐싱된 것은 패스 (분할 모드에서도 프리로드 대상은 항상 물리 페이지 인덱스)
     const cacheKey = `${currentBookId}_${nextIdx}`;
-    if (nextIdx >= getPhysicalTotalPages() || nextIdx < 0 || blobCacheMap.has(cacheKey)) {
+    if (nextIdx >= getPhysicalTotalPages() || nextIdx < 0 || blobCacheMap.has(cacheKey)
+        || preloadInFlight.has(nextIdx)) {
       continue;
     }
 
+    preloadInFlight.add(nextIdx);
     try {
       const url = FileLoader.getPageStreamUrl(nextIdx);
       // 현재 페이지 fetch(priority: 'high')에 대역폭/커넥션 우선순위를 양보한다 —
@@ -997,6 +1006,9 @@ async function _preloadWorker(currentBookId, generation, signal) {
       if (e?.name !== 'AbortError') {
         console.error(`[Preload-Blob Fail] Page ${nextIdx}:`, e);
       }
+    } finally {
+      // 책을 닫거나 바꾼 뒤 끝난 이전 세대 요청은 새 세대의 진행 표시를 지우지 않는다.
+      if (generation === preloadGeneration) preloadInFlight.delete(nextIdx);
     }
   }
 }
@@ -1052,27 +1064,36 @@ function preloadNextPages() {
   if (preloadWindowBookId !== currentBookId) {
     preloadWindowBookId = currentBookId;
     preloadThroughPhysical = basePhysical;
-  }
-
-  // 버퍼보다 빠르게 앞으로 이동한 경우 이미 지나친 대기 페이지만 건너뛴다.
-  if (basePhysical > preloadThroughPhysical) {
-    currentPreloadQueue = currentPreloadQueue.filter(index => index > basePhysical);
+  } else if (basePhysical < preloadBasePhysical) {
+    // 뒤로 이동하면(탐색 막대·목차·이전 페이지) 예전 최고 지점은 새 위치 앞쪽이 준비됐다는 뜻이 아니다.
+    // 그대로 두면 예전 구간을 다시 지날 때까지 아무것도 미리 받지 않으므로 새 위치에서 구간을 다시 잡는다.
     preloadThroughPhysical = basePhysical;
   }
+  preloadBasePhysical = basePhysical;
+
+  // 이미 지나친 페이지와 새 구간 밖의 대기 페이지는 받지 않는다.
+  const windowEnd = basePhysical + PRELOAD_WINDOW_SIZE;
+  currentPreloadQueue = currentPreloadQueue.filter(index => index > basePhysical && index <= windowEnd);
+  // 버퍼보다 빠르게 앞으로 이동한 경우 준비 구간을 현재 위치부터 다시 센다.
+  if (basePhysical > preloadThroughPhysical) preloadThroughPhysical = basePhysical;
   // 사용자가 준비된 구간의 절반가량을 소비하면 다음 구간을 미리 받기 시작한다.
   if (preloadThroughPhysical - basePhysical > PRELOAD_REFILL_REMAINING) return;
 
   const pagesToLoad = [];
   const start = Math.max(basePhysical + 1, preloadThroughPhysical + 1);
-  const end = Math.min(physicalTotal - 1, basePhysical + PRELOAD_WINDOW_SIZE);
-  for (let nextIdx = start; nextIdx <= end; nextIdx += 1) {
-    if (!blobCacheMap.has(`${currentBookId}_${nextIdx}`)) pagesToLoad.push(nextIdx);
-  }
+  const end = Math.min(physicalTotal - 1, windowEnd);
   if (end < start) return;
+  const queued = new Set(currentPreloadQueue);
+  for (let nextIdx = start; nextIdx <= end; nextIdx += 1) {
+    if (blobCacheMap.has(`${currentBookId}_${nextIdx}`) || queued.has(nextIdx) || preloadInFlight.has(nextIdx)) continue;
+    pagesToLoad.push(nextIdx);
+  }
   preloadThroughPhysical = end;
 
-  // 캐시가 바닥나기 전에 다음 구간을 공유 큐에 추가한다.
-  startSequentialPreload(pagesToLoad);
+  // 캐시가 바닥나기 전에 다음 구간을 공유 큐에 추가한다. 뒤로 이동한 뒤에도 가까운 페이지부터 받도록 정렬한다.
+  currentPreloadQueue.push(...pagesToLoad);
+  currentPreloadQueue.sort((a, b) => a - b);
+  startSequentialPreload();
 }
 
 export function clearComicViewer() {

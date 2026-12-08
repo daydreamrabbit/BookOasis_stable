@@ -1,11 +1,11 @@
 # Portable defaults. Keep host-specific paths/devices/DB services in .env or docker-compose.override.yml.
-x-bookoasis-image: &bookoasis-image
+x-kiwiki-image: &kiwiki-image
   image: bookoasis:local
   build:
     context: .
     dockerfile: Dockerfile
 
-x-bookoasis-volumes: &bookoasis-volumes
+x-kiwiki-volumes: &kiwiki-volumes
   - type: bind
     source: ./db
     target: /app/db
@@ -57,10 +57,10 @@ x-bookoasis-volumes: &bookoasis-volumes
 
 services:
   bookoasis-volume-check:
-    <<: *bookoasis-image
+    <<: *kiwiki-image
     container_name: bookoasis_volume_check
     restart: unless-stopped
-    volumes: *bookoasis-volumes
+    volumes: *kiwiki-volumes
     entrypoint: ["sh", "-c", "while :; do sleep 3600; done"]
     healthcheck:
       test:
@@ -71,13 +71,14 @@ services:
       start_period: 0s
 
   bookoasis:
-    <<: *bookoasis-image
+    <<: *kiwiki-image
     container_name: bookoasis
     restart: unless-stopped
     stop_grace_period: 1m
     ports:
-      - "${BOOKOASIS_PORT:-5930}:5930"
-    volumes: *bookoasis-volumes
+      # KIWIKI_PORT, or BOOKOASIS_PORT from an .env written before the rename.  # kiwiki-rename: keep
+      - "${KIWIKI_PORT:-${BOOKOASIS_PORT:-5930}}:5930"  # kiwiki-rename: keep
+    volumes: *kiwiki-volumes
     env_file:
       - .env
     environment:

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-# BookOasis Engine (boe-core-a17f3c9) - VFS(rclone) 캐시 사전 갱신 로직
-# Copyright (c) BookOasis contributors. Licensed under the GNU AGPLv3 (see LICENSE).
+# Kiwiki VFS(rclone) 캐시 사전 갱신 로직
+# Copyright (c) Kiwiki contributors. Licensed under the GNU AGPLv3 (see LICENSE).
 # 이 파일을 포함한 수정본을 네트워크 서비스로 운용하는 경우, AGPLv3 13조에 따라
 # 이용자에게 대응 소스코드(Corresponding Source)를 제공해야 하며, 5조에 따라
 # 위 저작권/라이선스 고지를 임의로 제거할 수 없습니다.
@@ -13,7 +13,7 @@ import base64
 import time
 import database
 from utils.drive_helper import is_remote_path, is_gdrive_url, is_rclone_vfs_path, get_rclone_refresh_dirs
-from utils.engine_signature import ENGINE_NAME, ENGINE_SIGNATURE
+from utils.engine_signature import ENGINE_USER_AGENT
 
 
 def _docker_localhost_rc_hint(rc_url):
@@ -131,7 +131,7 @@ def _rc_request_headers(rc_url):
     """rc_url의 userinfo(basic auth)를 헤더로 옮기고, 인증정보가 빠진 깨끗한 URL을 함께 반환."""
     headers = {
         'Content-Type': 'application/json',
-        'User-Agent': f'{ENGINE_NAME}/{ENGINE_SIGNATURE}',
+        'User-Agent': ENGINE_USER_AGENT,
     }
     parsed = urllib.parse.urlparse(rc_url)
     if parsed.username and parsed.password:
@@ -159,7 +159,7 @@ def detect_mount_root_from_proc_mounts(remote_name, physical_path=None):
     경로를 찾는다. rclone RC의 mount/listmounts는 CLI(`rclone mount ...`)로 시작한
     마운트를 추적하지 못하는 경우가 실제로 확인됐다(2026-08-22, `--rc`가 걸려 있어도
     listmounts가 빈 배열을 반환) — OS 마운트 테이블을 직접 읽는 이 방법이 rclone 버전/RC
-    등록 방식과 무관하게 항상 정확하다. BookOasis 프로세스가 rclone과 같은 마운트
+    등록 방식과 무관하게 항상 정확하다. Kiwiki 프로세스가 rclone과 같은 마운트
     네임스페이스에 있을 때만 동작(도커라면 호스트 /proc 마운트가 없는 한 안 보일 수 있음)
     — 그 경우 detect_mount_root_via_rc()로 폴백."""
     remote_name = (remote_name or '').strip().rstrip(':')
@@ -282,7 +282,7 @@ def detect_mount_root_via_rc(rc_urls, physical_path):
 
 def detect_mount_root(remote_name, physical_path, rc_urls):
     """마운트 루트 자동 감지 진입점. /proc/mounts(OS 마운트 테이블, 항상 정확하지만
-    BookOasis와 rclone이 같은 마운트 네임스페이스에 있어야 함)를 먼저 시도하고, 실패하면
+    Kiwiki와 rclone이 같은 마운트 네임스페이스에 있어야 함)를 먼저 시도하고, 실패하면
     RC의 mount/listmounts(그 마운트가 RC로 등록됐을 때만 보임)로 폴백한다."""
     mount_root = detect_mount_root_from_proc_mounts(remote_name, physical_path)
     if mount_root:
@@ -310,7 +310,7 @@ def refresh_vfs_paths(remote_paths, rc_urls):
                         # 복제/재사용된 경우 네트워크 트래픽에서도 출처를 식별할 수 있게 한다.
                         headers = {
                             'Content-Type': 'application/json',
-                            'User-Agent': f'{ENGINE_NAME}/{ENGINE_SIGNATURE}',
+                            'User-Agent': ENGINE_USER_AGENT,
                         }
 
                         if parsed.username and parsed.password:

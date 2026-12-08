@@ -1,7 +1,7 @@
 /* author_group_toggle.js – 작가별 모음 / 기본(시리즈) 그리드 뷰 전환 모듈 */
 import { state } from './state.js';
 import { loadBooksList } from './book_list.js';
-import { setListViewMode, syncTableModeUi } from './table_view/mode.js';
+import { isTableModeActive, setListViewMode, syncTableModeUi } from './table_view/mode.js';
 
 export function applyGroupModeButtonState(mode) {
   const safeMode = mode === 'author' ? 'author' : 'default';
@@ -42,8 +42,15 @@ function pushGroupModeHistory(mode, authorKey) {
 
 export function switchGroupMode(mode) {
   if (mode === 'table') {
-    setListViewMode('grid');
-    syncTableModeUi();
+    if (isTableModeActive()) return;
+    setListViewMode('table');
+    if (!syncTableModeUi()) {
+      setListViewMode('grid');
+      return;
+    }
+    state.authorKeyFilter = '';
+    state.currentPage = 1;
+    loadBooksList(false);
     return;
   }
 

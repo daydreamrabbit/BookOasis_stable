@@ -12,6 +12,7 @@ from api.auth import login_required, check_adult_permission, check_download_perm
 from api.helpers.validation import parse_media_id
 from api.query_errors import database_busy, query_failure
 from utils.http_errors import failure_response, protect_reference, request_rejection
+from repositories.book_transfer_map import BookGone
 from repositories.category_repository import CategoryRepository
 from repositories.opds_visibility import book_file
 from repositories.series_delete_repository_shared import SeriesDeleteSelectionError
@@ -465,6 +466,9 @@ def _save_favorite(update, message_key, *, book_id=None, name_field=None, name_e
         from services.series_service import SeriesService
         SeriesService.invalidate_all_books_cache()
         return jsonify(success=True, message=_t(message_key))
+    except BookGone:
+        # A category delete removed the book or is removing it.
+        return request_rejection(404, 'book_not_found', 'api.err_book_not_found')
     except Exception as error:
         if database_busy(error):
             return query_failure(error)

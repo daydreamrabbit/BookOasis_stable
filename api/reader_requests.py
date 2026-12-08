@@ -7,7 +7,8 @@ from flask import after_this_request, jsonify, request, session
 
 import database
 from api.auth import check_adult_permission, check_book_rating_permission
-from repositories.opds_visibility import book_file
+from repositories.book_transfer_map import BookGone
+from repositories.opds_visibility import book_file, progress_target
 from repositories.series_progress_scope import book_ids as edition_book_ids
 from utils.http_errors import failure_response
 from utils.i18n import _t
@@ -104,6 +105,9 @@ def web_reader(kinds=BOOK_KINDS, *, beacon=False):
                 return view(kind, session['user_id'], data)
             except ReaderInput as error:
                 return error.response()
+            except BookGone:
+                # A category delete removed the book after the request found it.
+                return ReaderInput('api.err_book_not_found', 404).response()
             except Exception as error:
                 return unavailable(error)
 
@@ -125,6 +129,23 @@ def selected_book(kind, user_id, raw_id):
     if not row:
         raise ReaderInput('api.err_book_not_found', 404)
     return book_id, row
+
+
+def progress_book(kind, user_id, raw_id):
+    """(database, book id) a progress save writes to.
+
+    A save for a book that a category move took to the other database lands on its new
+    row, after the same adult and rating checks there."""
+    book_id = integer(raw_id)
+    target = progress_target(kind, book_id, user_id)
+    if target is None:
+        raise ReaderInput('api.err_book_not_found', 404)
+    target_kind, target_id = target
+    if not check_adult_permission(target_kind):
+        raise ReaderInput('api.err_no_adult_access', 403)
+    if not check_book_rating_permission(target_kind, target_id):
+        raise ReaderInput('api.err_no_rating_access', 403)
+    return target_kind, target_id
 
 
 def selected_scope(kind, book_id, row, data):

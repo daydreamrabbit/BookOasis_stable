@@ -1,9 +1,10 @@
 from flask import Blueprint, g, jsonify, request
 
 from api.helpers.reader_notes import (
-    prepare_reader_notes_request, private_reader_notes, reject_reader_note,
+    prepare_reader_notes_request, private_reader_notes, reader_note_book_gone, reject_reader_note,
 )
 from api.query_errors import query_failure
+from repositories.book_transfer_map import BookGone
 from utils.http_errors import request_rejection
 from utils.reader_note_errors import ReaderNoteInputError
 from services.bookmark_service import BookmarkService
@@ -29,7 +30,8 @@ def create_bookmark(book_id):
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return request_rejection(400, 'expected_json_object', 'api.expected_json_object')
-    db_type, user_id = g.reader_note_access
+    _, user_id = g.reader_note_access
+    db_type, book_id = g.reader_note_book
     try:
         bookmark_id = BookmarkService.create_bookmark(
             db_type, book_id, user_id,
@@ -43,6 +45,8 @@ def create_bookmark(book_id):
         return jsonify(success=True, bookmark_id=bookmark_id)
     except ReaderNoteInputError as error:
         return reject_reader_note(error)
+    except BookGone:
+        return reader_note_book_gone()
     except Exception as error:
         return query_failure(error)
 

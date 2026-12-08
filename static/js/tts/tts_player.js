@@ -73,7 +73,7 @@ function kv(el, obj) {
 }
 let toastTimer = null;
 function toast(msg) {
-  if (embedMode) { window.parent.postMessage({ source: 'bookoasis-tts', type: 'toast', text: msg }, location.origin); return; }
+  if (embedMode) { window.parent.postMessage({ source: 'kiwiki-tts', type: 'toast', text: msg }, location.origin); return; }
   const el = $('toast');
   el.textContent = msg; el.hidden = false; el.style.opacity = '1';
   clearTimeout(toastTimer);
@@ -317,7 +317,7 @@ function reportListen(force = false, useBeacon = false, atEnd = false) {
     chapter: book.chapter, chapterCount: book.chapters.length, offset: atEnd ? S.text.length : seg.start,
     txtChunkStarts: book.format === 'epub' ? [] : txtChunkStarts(),
   });
-  // 떠날 때(beacon)는 서버 버퍼를 거치지 않고 바로 저장 — BookOasis 창이 곧바로 다시 읽어 간다
+  // 떠날 때(beacon)는 서버 버퍼를 거치지 않고 바로 저장 — Kiwiki 창이 곧바로 다시 읽어 간다
   const progressBody = progress && JSON.stringify({ db_type: dbType, book_id: Number(bookId), ...progress, ...(useBeacon ? { flush_immediately: true } : {}) });
   try {
     if (useBeacon && navigator.sendBeacon) {
@@ -330,8 +330,8 @@ function reportListen(force = false, useBeacon = false, atEnd = false) {
   } catch (e) { /* 동기화 실패는 재생에 영향 없음 */ }
 }
 
-// 읽기 진행도를 저장했다고 BookOasis 창에 알린다 → 목록/상세/홈이 새로고침 없이 갱신된다 (static/js/tts_progress_listener.js)
-const progressChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('bookoasis-tts-progress') : null;
+// 읽기 진행도를 저장했다고 Kiwiki 창에 알린다 → 목록/상세/홈이 새로고침 없이 갱신된다 (static/js/tts_progress_listener.js)
+const progressChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('kiwiki-tts-progress') : null;
 function notifyProgress() {
   try { progressChannel?.postMessage({ db_type: dbType, book_id: Number(bookId) }); } catch (e) { /* 무시 */ }
 }
@@ -517,7 +517,7 @@ function prepareReaderPosition() {
   const requestId = ++positionRequest;
   // Background playback must not await requestAnimationFrame in the reader.
   if (document.hidden) {
-    window.parent.postMessage({ source: 'bookoasis-tts', type: 'prepare-position', requestId,
+    window.parent.postMessage({ source: 'kiwiki-tts', type: 'prepare-position', requestId,
       format: book.format, chapter_idx: book.format === 'epub' ? book.chapter : 0,
       char_offset: segment.start, text: segment.text }, location.origin);
     return Promise.resolve(true);
@@ -525,7 +525,7 @@ function prepareReaderPosition() {
   return new Promise(resolve => {
     const timer = setTimeout(() => { pendingReaderPositions.delete(requestId); resolve(false); }, 10000);
     pendingReaderPositions.set(requestId, ready => { clearTimeout(timer); resolve(ready); });
-    window.parent.postMessage({ source: 'bookoasis-tts', type: 'prepare-position', requestId,
+    window.parent.postMessage({ source: 'kiwiki-tts', type: 'prepare-position', requestId,
       format: book.format, chapter_idx: book.format === 'epub' ? book.chapter : 0,
       char_offset: segment.start, text: segment.text }, location.origin);
   });
@@ -605,7 +605,7 @@ function primeAudio() {
   return p;
 }
 
-window.addEventListener('bookoasis-tts-unlock', () => {
+window.addEventListener('kiwiki-tts-unlock', () => {
   if (embedMode && !playerDisposed && (!S.active || S.userPaused)) S.primePromise = primeAudio();
 });
 
@@ -803,7 +803,7 @@ async function changeChapter(idx, keepPlaying) {
 function setMediaSession() {
   if (!('mediaSession' in navigator)) return;
   navigator.mediaSession.metadata = new MediaMetadata({
-    title: book.title || 'BookOasis',
+    title: book.title || 'Kiwiki',
     artist: book.format === 'epub' ? book.chapters[book.chapter] || '' : '',
     album: t('media_album'),
   });
@@ -894,7 +894,7 @@ function renderNow({ instant = false, seek = false } = {}) {
     const segment = S.segments[S.cur];
     try {
       window.parent.postMessage({
-        source: 'bookoasis-tts', type: 'position', format: book.format,
+        source: 'kiwiki-tts', type: 'position', format: book.format,
         seek,
         chapter_idx: book.format === 'epub' ? book.chapter : 0,
         char_offset: segment.start, text: segment.text,
@@ -925,7 +925,7 @@ function isPausedByUser() {
 }
 
 function renderPlayBtn() {
-  if (embedMode) window.parent.postMessage({ source: 'bookoasis-tts', type: 'playback-state',
+  if (embedMode) window.parent.postMessage({ source: 'kiwiki-tts', type: 'playback-state',
     paused: !S.active || S.userPaused }, window.location.origin);
   const playing = S.active && !S.waiting && !isPausedByUser();
   const waiting = S.active && S.waiting;
@@ -985,7 +985,7 @@ function openSheet(id) {
   $('backdrop').hidden = embedMode && id === 'settingsSheet';
   $(id).hidden = false;
   if (embedMode && id === 'settingsSheet') {
-    window.parent.postMessage({ source: 'bookoasis-tts', type: 'settings-state', open: true }, window.location.origin);
+    window.parent.postMessage({ source: 'kiwiki-tts', type: 'settings-state', open: true }, window.location.origin);
   }
 }
 function closeSheets() {
@@ -994,7 +994,7 @@ function closeSheets() {
   $('settingsSheet').hidden = true;
   $('chapterSheet').hidden = true;
   if (embedMode && wasSettingsOpen) {
-    window.parent.postMessage({ source: 'bookoasis-tts', type: 'settings-state', open: false }, window.location.origin);
+    window.parent.postMessage({ source: 'kiwiki-tts', type: 'settings-state', open: false }, window.location.origin);
   }
 }
 $('backdrop').onclick = closeSheets;
@@ -1025,13 +1025,13 @@ function changeVoice(patch) {
   if (embedMode) {
     const resume = S.active && !S.userPaused;
     pauseForNavigation();
-    if (resume) window.parent.postMessage({ source: 'bookoasis-tts', type: 'request-start' }, location.origin);
+    if (resume) window.parent.postMessage({ source: 'kiwiki-tts', type: 'request-start' }, location.origin);
   } else if (S.active) restartAt(S.cur);
 }
 
 let navigationGeneration = 0;
 let playerDisposed = false;
-window.addEventListener('bookoasis-tts-dispose', () => {
+window.addEventListener('kiwiki-tts-dispose', () => {
   if (playerDisposed) return;
   playerDisposed = true;
   saveOffset();
@@ -1074,19 +1074,19 @@ function renderSettings() {
 $('followToggle').onchange = () => { ui.follow = $('followToggle').checked; saveUi(); follow(ui.follow); };
 $('settingsBtn').onclick = () => { renderSettings(); openSheet('settingsSheet'); };
 $('closeEmbedBtn').onclick = () => {
-  if (embedMode) window.parent.postMessage({ source: 'bookoasis-tts', type: 'close' }, window.location.origin);
+  if (embedMode) window.parent.postMessage({ source: 'kiwiki-tts', type: 'close' }, window.location.origin);
 };
 window.addEventListener('message', (event) => {
   if (playerDisposed) return;
   if (!embedMode || event.source !== window.parent || event.origin !== window.location.origin) return;
-  if (event.data?.source !== 'bookoasis-viewer') return;
+  if (event.data?.source !== 'kiwiki-viewer') return;
   if (event.data.type === 'position-ready') {
     pendingReaderPositions.get(event.data.requestId)?.(event.data.ready === true);
     pendingReaderPositions.delete(event.data.requestId);
     return;
   }
   if (event.data.type === 'toggle-play') {
-    if (!S.active || isPausedByUser()) window.parent.postMessage({ source: 'bookoasis-tts', type: 'request-start' }, location.origin);
+    if (!S.active || isPausedByUser()) window.parent.postMessage({ source: 'kiwiki-tts', type: 'request-start' }, location.origin);
     else togglePlay();
     return;
   }
@@ -1118,7 +1118,7 @@ window.addEventListener('message', (event) => {
     openSheet('settingsSheet');
   }
 });
-if (embedMode) window.parent.postMessage({ source: 'bookoasis-tts', type: 'reader-ready' }, window.location.origin);
+if (embedMode) window.parent.postMessage({ source: 'kiwiki-tts', type: 'reader-ready' }, window.location.origin);
 $('speedBtn').onclick = () => {
   const next = SPEEDS[(SPEEDS.indexOf(settings.speed) + 1) % SPEEDS.length] ?? SPEEDS[1];
   changeVoice({ speed: next });
@@ -1153,9 +1153,9 @@ $('copyLog').onclick = async () => {
 };
 
 // ---- 조작 ----
-// 닫기: 도서 메뉴/상세/뷰어는 새 탭으로 여니 그 탭을 닫아 원래 BookOasis 창으로 돌아간다.
+// 닫기: 도서 메뉴/상세/뷰어는 새 탭으로 여니 그 탭을 닫아 원래 Kiwiki 창으로 돌아간다.
 // 스크립트가 연 탭이 아니면(주소를 직접 연 경우 등) 브라우저가 닫기를 막으므로, 같은 탭에서 첫 화면으로 간다
-// (새 창을 띄우지 않는다 — 예전 ← 버튼은 BookOasis 창이 두 개가 되곤 했다).
+// (새 창을 띄우지 않는다 — 예전 ← 버튼은 Kiwiki 창이 두 개가 되곤 했다).
 $('closeBtn').onclick = () => {
   saveOffset();
   reportListen(true, true);
@@ -1164,7 +1164,7 @@ $('closeBtn').onclick = () => {
 };
 $('playBtn').onclick = () => {
   if (embedMode && (!S.active || isPausedByUser())) {
-    window.parent.postMessage({ source: 'bookoasis-tts', type: 'request-start' }, location.origin);
+    window.parent.postMessage({ source: 'kiwiki-tts', type: 'request-start' }, location.origin);
   } else togglePlay();
 };
 $('prevBtn').onclick = () => { follow(true, false); restartAt(S.cur - 1); };
@@ -1187,7 +1187,7 @@ $('seek').oninput = () => {
 $('seek').onchange = () => {
   if (embedMode) {
     if (S.active && !S.userPaused) { S.userPaused = true; player.pause(); renderPlayBtn(); }
-    window.parent.postMessage({ source: 'bookoasis-tts', type: 'reader-seek', value: $('seek').value }, window.location.origin);
+    window.parent.postMessage({ source: 'kiwiki-tts', type: 'reader-seek', value: $('seek').value }, window.location.origin);
     return;
   }
   const i = Number($('seek').value);
@@ -1214,7 +1214,7 @@ new ResizeObserver(() => {
   const dockHeight = Math.ceil($('dock').getBoundingClientRect().height);
   document.documentElement.style.setProperty('--dock-h', `${dockHeight}px`);
   if (embedMode) {
-    window.parent.postMessage({ source: 'bookoasis-tts', type: 'dock-height', height: dockHeight }, window.location.origin);
+    window.parent.postMessage({ source: 'kiwiki-tts', type: 'dock-height', height: dockHeight }, window.location.origin);
   }
 }).observe($('dock'));
 function placeholder(msg) {

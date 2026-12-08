@@ -26,12 +26,12 @@ let profileLoadToken = 0;
 let savingProfile = false;
 let profileCharts=null;
 
-if(typeof window!=='undefined')window.addEventListener('bookoasis:profile-charts-loaded',event=>{
+if(typeof window!=='undefined')window.addEventListener('kiwiki:profile-charts-loaded',event=>{
   profileCharts=event.detail;
   if(profileData?.statistics){renderSummary(profileData.statistics);renderGenreOverview();}
 });
 
-if(typeof window!=='undefined')window.addEventListener('bookoasis:activity-color-saved',event=>{
+if(typeof window!=='undefined')window.addEventListener('kiwiki:activity-color-saved',event=>{
   profileLoadToken++;
   if(profileData?.profile)profileData.profile.activity_color=event.detail.color;
 });
@@ -43,7 +43,7 @@ export function normalizeProfileAppearance(value={}) {
   if(!/^#[0-9a-f]{6}$/i.test(accent))throw new Error(pt('profile.err_accent','강조색을 확인해 주세요.'));
   if(typeof banner_url!=='string'||banner_url.length>480||/[\s\\]/.test(banner_url))throw new Error(pt('profile.err_banner','배너 이미지 주소를 확인해 주세요.'));
   if(banner_url){
-    const parsed=new URL(banner_url,'https://bookoasis.invalid');
+    const parsed=new URL(banner_url,'https://kiwiki.invalid');
     if((!(banner_url.startsWith('/')&&!banner_url.startsWith('//'))&&!banner_url.startsWith('https://'))||parsed.username||parsed.password)throw new Error(pt('profile.err_banner_scheme','https:// 또는 /로 시작하는 이미지 주소를 입력하세요.'));
   }
   return {bio,banner_url,accent};
@@ -346,7 +346,7 @@ export async function loadUserProfile({ year = null, headerOnly = false } = {}) 
 }
 
 function switchProfileTab(tabName) {
-  window.dispatchEvent(new Event('bookoasis:profile-rendering'));
+  window.dispatchEvent(new Event('kiwiki:profile-rendering'));
   document.querySelectorAll('[data-profile-tab]').forEach((button) => button.classList.toggle('active', button.dataset.profileTab === tabName));
   document.querySelectorAll('[data-profile-panel]').forEach((panel) => { panel.hidden = panel.dataset.profilePanel !== tabName; });
   if(profileData?.statistics)renderHeatmap(profileData.statistics);
@@ -390,7 +390,7 @@ function renderAvatarOptions() {
 }
 
 // 기본 프로필 그림의 이름. 서버가 보내는 키(oasis, moon …)를 화면 언어 이름으로 바꾼다.
-const AVATAR_NAMES={oasis:'오아시스',moon:'달',leaf:'나뭇잎',wave:'물결',star:'별',cat:'고양이',paw:'발자국',spark:'반짝임'};
+const AVATAR_NAMES={oasis:'책',moon:'달',leaf:'나뭇잎',wave:'물결',star:'별',cat:'고양이',paw:'발자국',spark:'반짝임'};
 function avatarName(key){
   return Object.prototype.hasOwnProperty.call(AVATAR_NAMES,key)?pt(`profile.avatar_${key}`,AVATAR_NAMES[key]):String(key);
 }

@@ -9,9 +9,27 @@ import datetime
 import threading
 import database
 from services.scan_cancellation import DocumentScanPaused, ScanCancelledError
+from repositories.category_lifecycle import LibraryNotWritable
 
 # SIGTERM/SIGINT 수신 시 워커 루프를 안전 종료하기 위한 전역 플래그
 stop_requested = False
+
+# Category deletes and moves (services/category_service.py). They cannot be cancelled: the library
+# is already marked, and only finishing the steps or a failed-step retry ends that state.
+CATEGORY_TASK_TYPES = ('library_delete', 'library_transfer')
+_CATEGORY_KEY_PREFIXES = tuple(f'{task_type}_' for task_type in CATEGORY_TASK_TYPES)
+_CATEGORY_RECOVERY_SECONDS = 60
+_CATEGORY_PAUSED = object()
+# A category step that only waited too long (category_service.category_wait_error) runs again after
+# these pauses. A finished chunk starts the count again, so only a holder that never lets go fails the
+# step: after about ten minutes it shows on the queue page as before.
+_CATEGORY_WAIT_RETRY_SECONDS = (5, 10, 20, 40, 60, 60, 60, 60, 60, 60, 60, 60)
+_CATEGORY_WAIT_POLL_SECONDS = 0.5
+_SPACE_RECLAIM_POLL_SECONDS = 1.0
+
+
+def is_category_task_key(task_key):
+    return str(task_key or '').startswith(_CATEGORY_KEY_PREFIXES)
 
 
 def _is_recent_scan_finished_at(value, now=None, max_age_seconds=20):
@@ -97,7 +115,7 @@ class ScannerQueue:
                 target_hash = hashlib.sha256(f'{db_type}:{normalized_ids}'.encode('utf-8')).hexdigest()[:16]
                 return f'lazy_scan_books_{target_hash}'
             return 'lazy_scan'
-        elif task_type in ('library_scan', 'cover_scan', 'library_delete', 'library_transfer'):
+        elif task_type in ('library_scan', 'cover_scan') + CATEGORY_TASK_TYPES:
             db_type = kwargs.get('db_type', 'general')
             library_id = kwargs.get('library_id')
             return f"{task_type}_{db_type}_{library_id}"
@@ -121,7 +139,6 @@ class ScannerQueue:
     def enqueue(self, task_type, *, raise_on_error=False, **kwargs):
         task_key = self._get_task_key(task_type, kwargs)
         force_requeue = kwargs.pop('force_requeue', False)
-        kwargs.pop('ensure_worker', None)
         active_states = ('pending', 'running', 'exit_pending')
         try:
             from repositories.scanner_queue_repository import ScannerQueueRepository
@@ -285,14 +302,6 @@ class ScannerQueue:
                     'stage': row.get('stage'),
                     'status': row['status'],
                 })
-            from repositories.category_lifecycle import failed_operations
-            status['failed_category_operations'] = failed_operations()
-            category_tasks = ([status['running']] if status['running'] else []) + status['pending']
-            for task in category_tasks:
-                if task.get('type') in ('library_delete', 'library_transfer'):
-                    task['library_name'] = (task.get('kwargs') or {}).get('library_name') or (
-                        f"카테고리 #{(task.get('kwargs') or {}).get('library_id')}"
-                    )
         except Exception as e:
             if raise_on_error:
                 raise
@@ -327,9 +336,7 @@ class ScannerQueue:
 
     def cancel_pending_task(self, task_key, *, raise_on_error=False):
         """대기열에 있는 특정 작업 1건을 취소(cancelled) 처리합니다."""
-        if not task_key:
-            return False
-        if str(task_key).startswith(('library_delete_', 'library_transfer_')):
+        if not task_key or is_category_task_key(task_key):
             return False
         try:
             from repositories.scanner_queue_repository import ScannerQueueRepository
@@ -356,9 +363,7 @@ class ScannerQueue:
         Lazy-Scanner는 subprocess를 종료하고, 라이브러리 스캐너는
         협력적 취소 이벤트를 감지해 현재 작업을 안전하게 마무리합니다.
         """
-        if not task_key:
-            return False
-        if str(task_key).startswith(('library_delete_', 'library_transfer_')):
+        if not task_key or is_category_task_key(task_key):
             return False
         try:
             from repositories.scanner_queue_repository import ScannerQueueRepository
@@ -375,39 +380,129 @@ class ScannerQueue:
 
 
 def _recover_category_operations(sq, startup=False):
-    """Recreate resumable jobs from durable library markers."""
+    """Queue the category steps that a durable library marker still asks for.
+
+    A marked library (delete 1, move source 2) or a receiver whose source is gone (3) needs a
+    queue row. At startup a failed row is queued again; later checks leave failed rows for the
+    admin's retry. Only the exception type is logged.
+
+    The markers are read under the category lock. A move request holds it from the moment it
+    marks the source until the receiver exists or the library is back, so the check never
+    queues a move that the request then answers as not started. A busy lock skips this round."""
     try:
-        from repositories.category_lifecycle import pending_operations, transaction
+        from repositories import category_lifecycle as lifecycle
         from repositories.scanner_queue_repository import ScannerQueueRepository
-        operations = pending_operations()
-        for target in ('general', 'adult'):
-            source = 'adult' if target == 'general' else 'general'
-            with transaction(target, write=False) as conn:
-                q = conn.cursor()
-                q.execute('SELECT id,transfer_target_id FROM libraries WHERE pending_delete=3')
-                receivers = [dict(row) for row in q.fetchall()]
-            for row in receivers:
-                with transaction(source, write=False) as conn:
-                    q = conn.cursor()
-                    q.execute('SELECT id FROM libraries WHERE id=?', (row['transfer_target_id'],))
-                    exists = q.fetchone()
-                if not exists:
-                    operations.append({'db_type': source, 'id': row['transfer_target_id'],
-                                       'pending_delete': 2, 'transfer_target_id': row['id']})
-        for row in operations:
-            kind = row['db_type']
-            task_type = 'library_delete' if int(row['pending_delete']) == 1 else 'library_transfer'
-            kwargs = dict(db_type=kind, library_id=int(row['id']))
-            if task_type == 'library_transfer':
-                kwargs.update(to_type='adult' if kind == 'general' else 'general',
-                              target_library_id=row['transfer_target_id'])
-            task_key = sq._get_task_key(task_type, kwargs)
-            existing = ScannerQueueRepository.get_task_by_key(task_key)
+        from utils import category_operation_lock
+        steps = []
+        with category_operation_lock.operation_guard():
+            for row in lifecycle.pending_operations():
+                kind, state = row['db_type'], int(row['pending_delete'] or 0)
+                options = dict(db_type=kind, library_id=int(row['id']), library_name=row.get('name'))
+                if state == 1:
+                    steps.append(('library_delete', options))
+                elif state == 2 and kind in lifecycle.TRANSFER_KINDS:
+                    options.update(to_type=lifecycle.other_transfer_kind(kind),
+                                   target_library_id=row.get('transfer_target_id'))
+                    steps.append(('library_transfer', options))
+            for row in lifecycle.orphaned_receivers():
+                steps.append(('library_transfer', dict(db_type=row['db_type'], library_id=int(row['id']),
+                                                       to_type=row['to_type'],
+                                                       target_library_id=int(row['target_library_id']),
+                                                       library_name=row.get('name'))))
+        # Queued outside the lock: the markers read under it were kept, not left in the middle of a request.
+        for task_type, options in steps:
+            options = {name: value for name, value in options.items() if value is not None}
+            existing = ScannerQueueRepository.get_task_by_key(sq._get_task_key(task_type, options))
             if existing and (not startup or existing['status'] in ('pending', 'running', 'exit_pending')):
                 continue
-            sq.enqueue(task_type, **kwargs)
+            sq.enqueue(task_type, **options)
     except Exception as error:
-        sq.log(f'카테고리 작업 복구 확인 실패: {error}')
+        sq.log(f'Category operation recovery check failed ({type(error).__name__})')
+
+
+def _pause_before_category_retry(seconds):
+    """Sleep before a waiting category step runs again. True when the worker is asked to stop meanwhile."""
+    deadline = time.monotonic() + seconds
+    while not stop_requested:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        time.sleep(min(left, _CATEGORY_WAIT_POLL_SECONDS))
+    return True
+
+
+def _process_category_operation(sq, task_id, task_type, kwargs):
+    """Run one category delete or move. Returns the finished step's result (a dict), _CATEGORY_PAUSED
+    when the worker is stopping, or the "<code> [<reference>]" line of a failure.
+
+    A run that only waited too long runs again after a pause (_CATEGORY_WAIT_RETRY_SECONDS). Every run
+    continues from what the earlier ones committed, as after a restart."""
+    from repositories.scanner_queue_repository import ScannerQueueRepository
+    from services.category_service import (
+        CATEGORY_STAGE_DELETE, CATEGORY_STAGE_TRANSFER, CATEGORY_STAGE_WAITING, CategoryOperationPaused,
+        CategoryService, category_failure_line, category_wait_error)
+    counted = {'earlier': 0, 'now': 0}  # items removed or moved by earlier runs, and by this one
+
+    def write_stage(stage):
+        try:
+            ScannerQueueRepository.update_task_stage(task_id, stage)
+        except Exception as error:
+            sq.log(f'Category stage update skipped ({type(error).__name__})')
+
+    def report_stage(stage):
+        kind, _, count = str(stage).partition(':')
+        if kind in (CATEGORY_STAGE_DELETE, CATEGORY_STAGE_TRANSFER) and count.isdigit():
+            # Each run counts from zero; the queue page keeps one count for the whole step.
+            counted['now'] = int(count)
+            stage = f"{kind}:{counted['earlier'] + counted['now']}"
+        write_stage(stage)
+
+    waits = 0
+    while True:
+        try:
+            result = CategoryService.run_category_operation(
+                task_type, kwargs.get('db_type'), kwargs.get('library_id'),
+                to_type=kwargs.get('to_type'), target_library_id=kwargs.get('target_library_id'),
+                content_kind=kwargs.get('content_kind'), report_stage=report_stage,
+                should_stop=lambda: stop_requested)
+        except CategoryOperationPaused:
+            sq.log(f'Category step paused for shutdown: id={task_id}, type={task_type}')
+            return _CATEGORY_PAUSED
+        except Exception as error:
+            if counted['now']:
+                waits = 0  # this run finished a chunk before it had to wait
+            counted['earlier'] += counted['now']
+            counted['now'] = 0
+            if not category_wait_error(error) or waits >= len(_CATEGORY_WAIT_RETRY_SECONDS):
+                line = category_failure_line(error)
+                sq.log(f'Category step failed: id={task_id}, type={task_type}, {line}')
+                return line
+            delay = _CATEGORY_WAIT_RETRY_SECONDS[waits]
+            waits += 1
+            sq.log(f'Category step waited too long: id={task_id}, type={task_type}, '
+                   f'retry {waits}/{len(_CATEGORY_WAIT_RETRY_SECONDS)} in {delay} s ({type(error).__name__})')
+            write_stage(CATEGORY_STAGE_WAITING)
+            if _pause_before_category_retry(delay):
+                sq.log(f'Category step paused for shutdown: id={task_id}, type={task_type}')
+                return _CATEGORY_PAUSED
+            continue
+        return result or {}
+
+
+def _space_reclaim_running():
+    """A space reclaim (VACUUM) holds its database's write lock until it ends, and the queue lives in
+    the general database. The worker takes no task while one runs in this process."""
+    from services.db_tuning_service import is_any_db_tuning
+    return is_any_db_tuning()
+
+
+def _start_space_reclaim(sq, db_type):
+    """Reclaim a deleted or moved library's space once its task's result and cache signals are written."""
+    try:
+        from services import category_service
+        category_service._start_space_reclaim(db_type)
+    except Exception as error:
+        sq.log(f'Space reclaim skipped: db={db_type} ({type(error).__name__})')
 
 
 def run_scanner_worker_loop():
@@ -447,16 +542,25 @@ def run_scanner_worker_loop():
 def _consume_scanner_tasks(sq, ScannerQueueRepository):
     global stop_requested
     last_stale_check = time.time()
-    last_category_recovery = 0.0
+    last_category_recovery = time.time()
+    waiting_for_reclaim = False
 
     while True:
         if stop_requested:
             sq.log("Shutdown flag detected. Exiting scanner worker loop.")
             break
 
+        if _space_reclaim_running():
+            if not waiting_for_reclaim:
+                sq.log("Space reclaim (VACUUM) running. The next task waits for it.")
+                waiting_for_reclaim = True
+            time.sleep(_SPACE_RECLAIM_POLL_SECONDS)
+            continue
+        waiting_for_reclaim = False
+
         # 5분 간격 주기적 고착 작업 자동 정화 (OS 프로세스 소멸 검사)
         now_ts = time.time()
-        if now_ts - last_category_recovery > 60:
+        if now_ts - last_category_recovery > _CATEGORY_RECOVERY_SECONDS:
             _recover_category_operations(sq)
             last_category_recovery = now_ts
         if now_ts - last_stale_check > 300:
@@ -523,6 +627,8 @@ def _consume_scanner_tasks(sq, ScannerQueueRepository):
             error_message = None
             cancelled = False
             yielded = False
+            requeue_stage = None
+            reclaim_db_type = None
             selected_progress = None
             from services import scan_delivery
             # queue_source removes the generation before forwarding runtime arguments.
@@ -549,20 +655,26 @@ def _consume_scanner_tasks(sq, ScannerQueueRepository):
                         _process_cover_scan(sq, **kwargs)
                     elif task_type == 'gdrive_copy':
                         _process_gdrive_copy(sq, task_id, **kwargs)
-                    elif task_type in ('library_delete', 'library_transfer'):
-                        from services.category_service import CategoryService
-                        CategoryService.run_category_operation(
-                            task_type, kwargs['db_type'], int(kwargs['library_id']),
-                            to_type=kwargs.get('to_type'),
-                            target_library_id=kwargs.get('target_library_id'),
-                            report_stage=lambda stage: ScannerQueueRepository.update_task_stage(task_id, stage),
-                        )
+                    elif task_type in CATEGORY_TASK_TYPES:
+                        outcome = _process_category_operation(sq, task_id, task_type, kwargs)
+                        if outcome is _CATEGORY_PAUSED:
+                            from services.category_service import CATEGORY_STAGE_PAUSED
+                            yielded, requeue_stage = True, CATEGORY_STAGE_PAUSED
+                        elif isinstance(outcome, str):
+                            error_message = outcome
+                        else:
+                            reclaim_db_type = outcome.get('reclaim')
                     else:
                         error_message = f"Unknown task type: {task_type}"
                         sq.log(error_message)
                 except ScanCancelledError as cancel_err:
                     cancelled = True
                     sq.log(f"🛑 Task cancelled by user request: key={task_key}, type={task_type}, id={task_id} ({cancel_err})")
+                except LibraryNotWritable:
+                    # A folder watch or a selected series scan reached a library that a
+                    # category delete or move owns: it stops like a cancel, not a failure.
+                    cancelled = True
+                    sq.log(f"🛑 Task stopped: the library is being deleted or moved: key={task_key}, type={task_type}, id={task_id}")
                 except Exception as work_err:
                     import traceback
                     tb_str = traceback.format_exc()
@@ -589,6 +701,8 @@ def _consume_scanner_tasks(sq, ScannerQueueRepository):
                                 'kwargs': {**selected_args, '_selected_book_results': selected_progress},
                                 'stage': '서버 종료 · 선택 도서 스캔 재개 대기',
                             }
+                        elif requeue_stage:
+                            requeue_options = {'stage': requeue_stage}
                         if not ScannerQueueRepository.requeue_yielded_task(task_id, **requeue_options):
                             # A cancel request may arrive at the batch boundary.
                             cancelled = True
@@ -609,18 +723,22 @@ def _consume_scanner_tasks(sq, ScannerQueueRepository):
                 sq.log(f"Task result update done: key={task_key}, type={task_type}, id={task_id}")
 
             # 다중 선택 스캔은 일부 항목이 실패해도 앞서 처리된 권의 DB 변경을 반영해야 한다.
-            if (not error_message or task_type in ('batch_book_scan', 'folder_watch')) and not cancelled and selected_progress is None:
+            category_step = task_type in CATEGORY_TASK_TYPES
+            if ((not error_message or task_type in ('batch_book_scan', 'folder_watch')) and not cancelled
+                    and selected_progress is None and not (category_step and yielded)):
                 # 스캔 완료 시 신규 추가 도서 대시보드 캐시 무효화
                 try:
                     from utils.redis_helper import redis_delete_pattern
                     target_db = kwargs.get('db_type', 'general')
                     recent_added_db_types = ['general', 'adult', 'audiobook', 'video'] if task_type == 'lazy_scan' else [target_db]
-                    if task_type == 'library_transfer':
+                    if task_type == 'library_transfer' and kwargs.get('to_type') not in (None, target_db):
                         recent_added_db_types = [target_db, kwargs['to_type']]
                     for recent_added_db_type in recent_added_db_types:
                         redis_delete_pattern(f"cache:recent_added*:{recent_added_db_type}:*")
                     from services.system_health_service import SystemHealthService
-                    summary_db_types = ['general', 'adult'] if task_type == 'lazy_scan' else [target_db]
+                    # A category step already rebuilt the summaries of the stores it changed.
+                    summary_db_types = [] if category_step else (
+                        ['general', 'adult'] if task_type == 'lazy_scan' else [target_db])
                     for summary_db_type in summary_db_types:
                         if summary_db_type == 'audiobook':
                             continue
@@ -646,6 +764,8 @@ def _consume_scanner_tasks(sq, ScannerQueueRepository):
                 except Exception as cache_err:
                     sq.log(f"Failed to invalidate recently_added cache: {cache_err}")
 
+            if reclaim_db_type:
+                _start_space_reclaim(sq, reclaim_db_type)
             sq.log(f"Task finished: key={task_key}, type={task_type}, id={task_id}, status={result_status}")
             
         except Exception as loop_err:
@@ -1080,6 +1200,8 @@ def _process_batch_book_scan(
                 results[result_key] = None
             else:
                 record_failure(book_id, f'{title}: {message or "스캔 실패"}')
+        except LibraryNotWritable:
+            raise  # the worker ends the task as cancelled, as for a selected series scan
         except Exception as scan_error:
             record_failure(book_id, f'{title}: {scan_error}')
 

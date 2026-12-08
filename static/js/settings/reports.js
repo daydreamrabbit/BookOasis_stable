@@ -22,6 +22,7 @@ const SCAN_ERROR_PREFIXES = [
   ['ERR_LAZY_COVER_FAIL: ', 'ERR_LAZY_COVER_FAIL'],
   ['Lazy 스캔 중 표지 복원 실패: ', 'ERR_LAZY_COVER_FAIL'],
   ['ERR_LAZY_OFFSET_FAIL: ', 'ERR_LAZY_OFFSET_FAIL'],
+  ['ERR_LAZY_DB_WRITE_FAIL: ', 'ERR_LAZY_DB_WRITE_FAIL'],
 ];
 const LEGACY_NO_COVER = '도서 내 표지 이미지가 존재하지 않거나 추출 결과가 0바이트(빈 파일)입니다.';
 
@@ -109,7 +110,7 @@ function reportOptionText(option) {
       : `${time} (오류 ${option.dataset.reportCount}건)`);
 }
 
-window.addEventListener('bookoasis_language_changed', () => {
+window.addEventListener('kiwiki_language_changed', () => {
   paintReportNotice();
   document.querySelectorAll('#report-file-select option[data-report-kind]').forEach(option => {
     option.textContent = reportOptionText(option);
@@ -201,6 +202,32 @@ const SCAN_HISTORY_STATUS = {
   canceled: ['status_cancelled', '취소', 'color-mix(in srgb, #f59e0b 50%, var(--app-text-primary))', 'fa-ban'],
 };
 
+// 언어 팩 문구. i18n이 없거나 팩에 없는 키면 빈 글을 돌려준다(키 이름을 화면에 내지 않는다).
+function packText(key, values = {}) {
+  const text = window.i18n ? window.i18n.t(key, values) : '';
+  return text === key ? '' : text;
+}
+
+// 보관함 종류 → 화면 이름의 번역 키(scan_activity_status.js와 같다).
+const HISTORY_STORE_KEYS = { general: 'header.general_books', adult: 'header.adult_books', audiobook: 'header.audiobooks', video: 'header.videos' };
+
+// 행의 이름. 서버는 지워진 서재처럼 이름을 모르는 행을 이름 없이 보낸다(repositories/scan_history.py).
+// 그런 행은 화면 언어로 서재 번호와 보관함을, 서재가 없는 작업이면 작업 종류와 보관함을 적는다.
+function historyName(item) {
+  if (item.library_name) return String(item.library_name);
+  const storeKey = Object.prototype.hasOwnProperty.call(HISTORY_STORE_KEYS, item.db_type) ? HISTORY_STORE_KEYS[item.db_type] : '';
+  const store = (storeKey && packText(storeKey)) || String(item.db_type ?? '');
+  if (item.library_id) return packText('notify.scan.library_fallback', { id: item.library_id, db_type: store });
+  const task = packText(`notify.scan.task.${item.task_type}`) || packText('notify.scan.task.default');
+  return packText('settings.scan_history_task_without_library', { task, db_type: store });
+}
+
+// 스캔이 아닌 작업(서재 삭제·이동)은 이름 밑에 종류를 적는다. 대기열 화면과 같은 번역 키와 아이콘이다.
+const HISTORY_TASK_LABELS = {
+  library_delete: ['queue.type_library_delete', 'fa-trash-can'],
+  library_transfer: ['queue.type_library_transfer', 'fa-right-left'],
+};
+
 // 마지막으로 받은 내용. 언어를 바꾸면 서버에 다시 묻지 않고 이것으로 행을 다시 그린다.
 let scanHistoryView = null;
 
@@ -230,17 +257,26 @@ function scanHistoryRow(item) {
     ? escapeReportText(item.finished_at)
     : (item.status === 'running' ? historyText('in_progress', '진행 중...') : '-');
   const relativeTime = escapeReportText(formatRelativeTime(item.finished_at || item.started_at || item.enqueue_at));
+  const task = Object.prototype.hasOwnProperty.call(HISTORY_TASK_LABELS, item.task_type) ? HISTORY_TASK_LABELS[item.task_type] : null;
+  const taskLabel = task
+    ? `<span class="scan-history-task" style="display: block; margin-top: 0.2rem; color: var(--app-text-secondary); font-size: 0.78rem; font-weight: 600;"><i class="fa-solid ${task[1]}" aria-hidden="true"></i> ${escapeReportText(packText(task[0]))}</span>`
+    : '';
+  // 서재 삭제·이동의 실패는 서버가 화면 언어로 보낸 사유 밑에 문의 번호를 적는다(대기열 화면과 같다).
+  const reference = errorReference(item);
+  const referenceLine = reference
+    ? `<span class="scan-history-reference" style="display: block;">${escapeReportText(packText('common.error_reference_label'))}: <span translate="no">${escapeReportText(reference)}</span></span>`
+    : '';
 
   return `
     <tr style="border-bottom: 1px solid rgba(255,255,255,0.05); hover: background: rgba(255,255,255,0.02);">
-      <td style="padding: 0.8rem 1rem; font-weight: 600; color: var(--app-text-primary);">${escapeReportText(item.library_name)}</td>
+      <td style="padding: 0.8rem 1rem; font-weight: 600; color: var(--app-text-primary);">${escapeReportText(historyName(item))}${taskLabel}</td>
       <td style="padding: 0.8rem 1rem; text-align: center; color: color-mix(in srgb, var(--app-accent) 60%, var(--app-text-primary)); font-weight: 600; font-size: 0.82rem;">${relativeTime}</td>
       <td style="padding: 0.8rem 1rem; text-align: center; color: var(--app-text-muted); font-family: monospace; font-size: 0.8rem;">${startedAt}</td>
       <td style="padding: 0.8rem 1rem; text-align: center; color: var(--app-text-muted); font-family: monospace; font-size: 0.8rem;">${finishedAt}</td>
       <td style="padding: 0.8rem 1rem; text-align: center;">${triggerBadge}</td>
       <td style="padding: 0.8rem 1rem; text-align: center; font-size: 0.8rem;">${statusBadge}</td>
     </tr>
-    ${item.failure_reason ? `<tr class="scan-history-failure-reason"><td colspan="6" style="padding:.5rem 1rem 1rem;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--app-text-secondary)">${historyText('cause', '원인')}: ${escapeReportText(item.failure_reason)}</td></tr>` : ''}
+    ${item.failure_reason ? `<tr class="scan-history-failure-reason"><td colspan="6" style="padding:.5rem 1rem 1rem;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--app-text-secondary)">${historyText('cause', '원인')}: ${escapeReportText(item.failure_reason)}${referenceLine}</td></tr>` : ''}
   `;
 }
 
@@ -266,7 +302,7 @@ function renderScanHistory() {
 }
 
 // 머리글은 data-i18n으로 바뀐다. 행의 종류·상태·경과 시각은 여기서 그렸으므로 언어가 바뀌면 다시 그린다.
-window.addEventListener('bookoasis_language_changed', renderScanHistory);
+window.addEventListener('kiwiki_language_changed', renderScanHistory);
 
 // 스캔 히스토리 이력 (최대 20건, 레이지스캔 제외) 비동기 로딩 및 렌더링
 export async function loadScanHistory() {

@@ -6,12 +6,12 @@
 // - 취소: '취소'나 Esc를 누르면 미리보기 전의(=저장된) 테마로 돌아간다.
 // 설정을 떠나거나(다른 화면), 다른 설정 탭을 열거나, 페이지가 숨겨지면(다른 탭·앱, 닫기) 저장하지 않고 되돌린다.
 // data-app-theme을 지켜보는 플러그인은 미리보기에도 그대로 따라 바뀐다. 미리보기인지 알아야 하는 쪽은
-// window의 'bookoasis:theme-preview' 이벤트(detail: theme, savedTheme, previewing, reason)를 들으면 된다.
+// window의 'kiwiki:theme-preview' 이벤트(detail: theme, savedTheme, previewing, reason)를 들으면 된다.
 import * as api from '../api.js';
 import { failureText } from './system_actions.js';
 import { createErrorReference, errorReference } from '../app_state.js';
 
-const PREVIEW_EVENT = 'bookoasis:theme-preview';
+const PREVIEW_EVENT = 'kiwiki:theme-preview';
 export const DEFAULT_DASHBOARD_THEME = '@system';
 
 let savedTheme = null;    // 계정에 저장된(설정 응답으로 받은) 테마. 취소하면 이 테마로 돌아간다.
@@ -343,7 +343,7 @@ export function initThemePicker({ save } = {}) {
   });
 
   // 설정을 떠나면(다른 화면) 저장하지 않고 되돌린다. 다른 설정 탭은 settings_tab.js가 되돌린다.
-  window.addEventListener('bookoasis:view-changing', (event) => {
+  window.addEventListener('kiwiki:view-changing', (event) => {
     if (event.detail?.viewName !== 'settings') cancelThemePreview('leave');
   });
   document.addEventListener('visibilitychange', () => {

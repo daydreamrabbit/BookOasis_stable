@@ -222,5 +222,12 @@ def generate_css():
     return '\n\n'.join(parts)
 
 
+def css_version(css=None):
+    """generate_css() 결과의 짧은 내용 지문. 첫 화면이 CSS URL에 붙이고, 응답의 ETag로도 쓴다."""
+    import hashlib
+    text = generate_css() if css is None else css
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]
+
+
 # 서버 기동 시 최초 1회 스캔 (이후 재스캔은 관리자가 API로 트리거)
 load_themes()

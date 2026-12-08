@@ -1,4 +1,4 @@
-# BookOasis CPython 3.12 on Debian 13 Linux amd64 and arm64.
+# Kiwiki CPython 3.12 on Debian 13 Linux amd64 and arm64.
 # Exact wheel hashes from the paired amd64 and arm64 wheelhouses.
 # Direct constraints are maintained in requirements.txt.
 

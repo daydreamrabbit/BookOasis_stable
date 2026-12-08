@@ -10,26 +10,35 @@ const invoke = (name, args) => {
   return viewer ? viewer[name](...args) : loadViewer().then(module => module[name](...args));
 };
 let openingGeneration = 0;
+
+// 언어 팩 문구. 사전을 아직 못 읽었으면(키가 그대로 오면) 한국어 기본 문구를 쓴다.
+function feedbackText(key, fallback, vars = {}) {
+  const text = window.i18n?.t?.(key, vars);
+  if (text && text !== key) return text;
+  return String(fallback).replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
+}
+
+function reportOpenFailure(error) {
+  console.error('[Viewer] open failed:', error);
+  const reason = describeLoadFailure(error);
+  const message = reason
+    ? feedbackText('common.viewer_open_failed_cause', '뷰어를 열지 못했습니다. 페이지를 새로 고친 뒤 다시 시도해 주세요. (원인: {reason})', { reason })
+    : feedbackText('common.viewer_open_failed', '뷰어를 열지 못했습니다. 페이지를 새로 고친 뒤 다시 시도해 주세요.');
+  window.showToast?.(message, 'error');
+}
+
+// 뷰어 모듈은 불러왔지만 여는 중에 오류가 나면(동기 예외·거부된 Promise) 원인을 알린다.
 function invokeOpenReader(viewer, args) {
   try {
     const result = viewer.openReader(...args);
     if (result && typeof result.then === 'function') {
-      return result.catch((error) => {
-        reportOpenFailure(error);
-      });
+      return result.catch(reportOpenFailure);
     }
     return result;
   } catch (error) {
     reportOpenFailure(error);
     return undefined;
   }
-}
-
-function reportOpenFailure(error) {
-  console.error('[Viewer] 열기 실패:', error);
-  const reason = describeLoadFailure(error);
-  const message = reason ? `뷰어를 열지 못했습니다. 원인: ${reason}` : '뷰어를 열지 못했습니다. 브라우저 콘솔에서 오류를 확인해 주세요.';
-  window.showToast?.(message, 'error');
 }
 
 export const openReader = (...args) => {
@@ -39,7 +48,7 @@ export const openReader = (...args) => {
   return loadViewer().then(module => {
     if (generation === openingGeneration) return invokeOpenReader(module, args);
   }).catch(() => {
-    // loadViewer가 구체적인 실패 원인을 기록하고 사용자에게 이미 알렸다.
+    // lazyModule이 모듈을 불러오지 못한 원인을 이미 기록하고 알렸다.
     return undefined;
   });
 };

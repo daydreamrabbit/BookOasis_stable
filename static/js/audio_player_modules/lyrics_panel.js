@@ -8,7 +8,7 @@
 
 import { scrollBehavior } from '../utils/motion.js';
 
-const LYRICS_OPEN_KEY = 'bookoasis.music.lyrics';
+const LYRICS_OPEN_KEY = 'kiwiki.music.lyrics';
 
 function readOpenPref() {
   try {

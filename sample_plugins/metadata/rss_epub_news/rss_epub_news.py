@@ -43,7 +43,7 @@ from plugins.metadata.base import BaseMetadataProvider
 FEED_MAX_BYTES = 5 * 1024 * 1024
 IMAGE_MAX_BYTES = 2 * 1024 * 1024
 MAX_IMAGES_PER_BOOK = 150
-FEED_USER_AGENT = "BookOasis-RSS/1.0 (feed reader)"
+FEED_USER_AGENT = "Kiwiki-RSS/1.0 (feed reader)"
 IMAGE_TYPES = {
     "image/jpeg": "jpg", "image/jpg": "jpg", "image/png": "png",
     "image/gif": "gif", "image/webp": "webp",
@@ -687,7 +687,7 @@ class RssEpubNewsProvider(BaseMetadataProvider):
 
     @staticmethod
     def _claim_today():
-        d = os.path.join(tempfile.gettempdir(), "bookoasis_rss_epub")
+        d = os.path.join(tempfile.gettempdir(), "kiwiki_rss_epub")
         os.makedirs(d, exist_ok=True)
         today = datetime.now().strftime("%Y%m%d")
         for old in os.listdir(d):  # 지난 날짜 lock 정리

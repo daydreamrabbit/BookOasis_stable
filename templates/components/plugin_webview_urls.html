@@ -1,5 +1,5 @@
 {# 플러그인 웹뷰/미디어 프록시 공개 API(static/js/plugin_webview_api.js)가 첫 요청을 보내는 주소.
-   - 주소는 앱의 URL 생성기(url_for)가 만든다. 앱을 /bookoasis 같은 하위 경로에 설치하면 WSGI가 알려 준
+   - 주소는 앱의 URL 생성기(url_for)가 만든다. 앱을 /kiwiki 같은 하위 경로에 설치하면 WSGI가 알려 준
      설치 경로(SCRIPT_NAME)가 앞에 한 번 붙고, 웹 루트 설치에서는 지금까지와 같은 /api/webview/... 다.
      프록시가 헤더로 주장하는 접두어(X-Forwarded-Prefix 등)는 읽지 않는다.
    - 라우트는 api/routes/plugin_webview_routes.py 에 있다(api_bp 'media_api' 아래의 'plugin_webview').

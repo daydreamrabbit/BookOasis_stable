@@ -1,6 +1,6 @@
 // Only the same browser tab/account may resume a reader. Never auto-start TTS.
 import { state } from '../state.js';
-const KEY = 'bookoasis_open_viewer';
+const KEY = 'kiwiki_open_viewer';
 const FORMATS = new Set(['zip', 'cbz', 'imgdir', 'pdf', 'txt', 'epub']);
 function account() { return String(window.currentUser?.id || window.currentUser?.username || state.currentUser?.id || state.currentUser?.username || ''); }
 function write(entry) { try { sessionStorage.setItem(KEY, JSON.stringify(entry)); } catch {} }

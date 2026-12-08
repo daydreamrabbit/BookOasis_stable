@@ -331,7 +331,7 @@
 // Closing must work before the asynchronously loaded speech engine is ready.
 document.getElementById('closeEmbedBtn').onclick = function () {
   if (new URLSearchParams(location.search).get('embed') === '1') {
-    window.parent.postMessage({ source: 'bookoasis-tts', type: 'close' }, location.origin);
+    window.parent.postMessage({ source: 'kiwiki-tts', type: 'close' }, location.origin);
   }
 };
 </script>

@@ -77,6 +77,10 @@ def is_within(path, parent):
         return False
 
 
+def update_setting(name):
+    return os.environ.get(f'KIWIKI_UPDATE_{name}') or os.environ.get(f'BOOKOASIS_UPDATE_{name}', '')
+
+
 def utc_now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
@@ -159,8 +163,8 @@ def request_json(url):
 
 
 def latest_main_commit():
-    info = request_json(f'https://api.github.com/repos/{REPOSITORY}/commits/main')
-    sha = str(info.get('sha') or '').strip().lower()
+    info = request_json(f'https://api.github.com/repos/{REPOSITORY}/git/ref/heads/main')
+    sha = str((info.get('object') or {}).get('sha') or '').strip().lower()
     if not re.fullmatch(r'[0-9a-f]{40}', sha):
         raise UpdateError('GitHub main 커밋 번호가 올바르지 않습니다.')
     return sha
@@ -489,7 +493,7 @@ class HostUpdater:
         self.request_path = self.logs / 'bookoasis-update-request.json'
         self.status_path = self.logs / 'bookoasis-update-status.json'
         self.processing_path = self.update_root / 'processing-request.json'
-        configured_worker = worker_path or os.environ.get('BOOKOASIS_UPDATE_WORKER_PATH')
+        configured_worker = worker_path or update_setting('WORKER_PATH')
         self.worker_path = pathlib.Path(configured_worker).expanduser().resolve() if configured_worker else None
 
     def status(self, request_id, state, message, **extra):
@@ -1013,12 +1017,12 @@ for item in changes:
 def main():
     parser = argparse.ArgumentParser(description='BookOasis GitHub host updater')
     parser.add_argument('--watch', action='store_true', help='Poll the host request file and apply queued updates.')
-    parser.add_argument('--root', default=os.environ.get('BOOKOASIS_UPDATE_ROOT', ''), help='BookOasis Compose project directory.')
-    parser.add_argument('--worker-path', default=os.environ.get('BOOKOASIS_UPDATE_WORKER_PATH', ''), help='Installed worker file to refresh after updates.')
+    parser.add_argument('--root', default=update_setting('ROOT'), help='BookOasis Compose project directory.')
+    parser.add_argument('--worker-path', default=update_setting('WORKER_PATH'), help='Installed worker file to refresh after updates.')
     parser.add_argument('--poll-seconds', type=float, default=2.0)
     args = parser.parse_args()
     if not args.root:
-        parser.error('Set BOOKOASIS_UPDATE_ROOT or pass --root.')
+        parser.error('Set KIWIKI_UPDATE_ROOT, BOOKOASIS_UPDATE_ROOT, or pass --root.')
     updater = HostUpdater(args.root, args.worker_path or None)
     updater.recover_interrupted_request()
     if not args.watch:

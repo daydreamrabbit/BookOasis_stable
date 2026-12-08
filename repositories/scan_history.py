@@ -2,6 +2,7 @@
 import json
 
 import database
+from repositories.category_lifecycle import TASK_TYPES as CATEGORY_TASK_TYPES
 
 
 def _library_names(conn, kind):
@@ -37,14 +38,12 @@ def _history_item(row, names):
     else:
         trigger = 'cron' if 'cron' in str(item.get('task_key', '')).lower() else 'manual'
 
-    library_name = names.get(f'{kind}_{library_id}')
-    if not library_name:
-        if item['task_type'] == 'cover_scan':
-            library_name = f'표지 스캔 (DB: {kind})'
-        elif library_id:
-            library_name = f'카테고리 #{library_id}'
-        else:
-            library_name = f'전체 스캔 ({kind})'
+    # A delete or move keeps the name it was queued with: a finished one removed the library row.
+    # Any other row of a removed library has no name here. The page names such a row in its own
+    # language from library_id, db_type and task_type (static/js/settings/reports.js).
+    queued_name = args.get('library_name') if item['task_type'] in CATEGORY_TASK_TYPES else None
+    library_name = (queued_name if isinstance(queued_name, str) and queued_name
+                    else names.get(f'{kind}_{library_id}')) or None
     item.update(db_type=kind, library_id=library_id, library_name=library_name, trigger_type=trigger)
     return item
 

@@ -154,11 +154,63 @@ def _rating_expressions(conn, keywords):
     return level, _directory_expression(conn), params
 
 
+class AnchorsGone(LookupError):
+    """Some snapshot anchors no longer exist at all (the book rows were purged), so the
+    order can no longer name their series; the caller reads a fresh order instead."""
+
+
+def _anchor_scope(conn, anchor_ids):
+    """Libraries, series names, book ids and deleted-anchor series keys for a page of anchors.
+
+    A snapshot keeps each series' representative book id. Grouping only the books whose
+    library and series name match those anchors gives the same per-series aggregates as the
+    full listing, because a series never spans libraries or names. The anchor rows are read
+    without the deletion filter: when an anchor volume was deleted (or replaced by a rescan)
+    while its series still has other volumes, the series is found by its group key
+    (library, series name, folder) instead of dropping out of the page."""
+    ids = [int(value) for value in anchor_ids]
+    cursor = conn.cursor()
+    cursor.execute(f"SELECT b.id,b.library_id,COALESCE(NULLIF(b.series_name,''),'기타 단행본') AS group_name,"
+                   f"{_directory_expression(conn)} AS group_dir,COALESCE(b.is_deleted,0) AS is_deleted "
+                   'FROM books b WHERE b.id IN (' + ','.join('?' for _ in ids) + ')', tuple(ids))
+    libraries, names, deleted, found = set(), set(), [], set()
+    for row in cursor.fetchall():
+        found.add(int(row['id']))
+        libraries.add(int(row['library_id']))
+        names.add(str(row['group_name']))
+        if int(row['is_deleted'] or 0):
+            deleted.append((int(row['id']), int(row['library_id']), row['group_name'], row['group_dir']))
+    return sorted(libraries), sorted(names), ids, deleted, [value for value in ids if value not in found]
+
+
 def _query(conn, library_id, user_id, rating, keywords, series_scope=None, library_ids=None,
-           read_filter='', db_type=None, comic_search=None, *, excluded_library_ids=()):
+           read_filter='', db_type=None, comic_search=None, *, excluded_library_ids=(), anchor_scope=None):
     level, directory, params = _rating_expressions(conn, keywords)
     adult_light_novel, adult_web_novel = _adult_novel_expressions(conn)
     where = ['(b.is_deleted=0 OR b.is_deleted IS NULL)']
+    anchor_column = ''
+    anchor_key_params = []
+    if anchor_scope is not None:
+        anchor_libraries, anchor_names, anchor_ids, deleted_anchors = anchor_scope[:4]
+        # Integers only (validated by int()), so the lists can be inlined.
+        where.append('b.library_id IN (' + ','.join(str(int(v)) for v in anchor_libraries or [0]) + ')')
+        # Same membership as COALESCE(NULLIF(series_name,''),'기타 단행본') IN names, but index friendly.
+        name_match = 'b.series_name IN (' + ','.join('?' for _ in anchor_names) + ')' if anchor_names else '1=0'
+        if '기타 단행본' in anchor_names:
+            name_match = f"({name_match} OR b.series_name IS NULL OR b.series_name='')"
+        where.append(name_match)
+        params.extend(anchor_names)
+        anchor_column = ('MIN(CASE WHEN id IN (' + ','.join(str(int(v)) for v in anchor_ids or [0])
+                         + ') THEN id END)')
+        if deleted_anchors:
+            # A deleted anchor names its series by group key; the grouping columns compare with the
+            # same collation the GROUP BY used, so this matches exactly the group it was in.
+            cases = []
+            for anchor, anchor_library, group_name, group_dir in deleted_anchors:
+                cases.append(f'WHEN library_id=? AND group_name=? AND group_dir=? THEN {int(anchor)}')
+                anchor_key_params.extend([int(anchor_library), group_name, group_dir])
+            anchor_column = f"COALESCE({anchor_column},CASE {' '.join(cases)} END)"
+        anchor_column = f',{anchor_column} AS anchor_id'
     if _has_pending_delete_column(conn, db_type):
         where.append('NOT EXISTS(SELECT 1 FROM libraries lifecycle WHERE lifecycle.id=b.library_id AND COALESCE(lifecycle.pending_delete,0)<>0)')
     if library_ids:
@@ -176,6 +228,8 @@ def _query(conn, library_id, user_id, rating, keywords, series_scope=None, libra
     if series_scope is not None:
         where.extend(["COALESCE(NULLIF(b.series_name,''),'기타 단행본')=?", f'({directory})=?'])
         params.extend(series_scope)
+    # anchor_column sits in the grouped SELECT list, after the WHERE above and before HAVING.
+    params.extend(anchor_key_params)
     params.append(rating)
     safe_user = int(user_id or 0)
     read_condition = {'only_read': ' AND MIN(series_completed)=1',
@@ -240,7 +294,7 @@ def _query(conn, library_id, user_id, rating, keywords, series_scope=None, libra
                           OR (document_number>0 AND document_number<={MAX_ORDINAL})
                         THEN 1 ELSE 0 END) AS series_has_numbered_parts,
                {series_cover_id_sql('eligible', database.is_mariadb_mode(), fallback=False)} AS cover_id,
-               {','.join(f"MIN(CASE WHEN {field} IS NOT NULL AND {field}<>'' THEN id END) AS {field}_id" for field in ('author','genre','tags','books_lv','publication_status','series_alias'))}
+               {','.join(f"MIN(CASE WHEN {field} IS NOT NULL AND {field}<>'' THEN id END) AS {field}_id" for field in ('author','genre','tags','books_lv','publication_status','series_alias'))}{anchor_column}
         FROM eligible GROUP BY library_id,group_name,group_dir HAVING MAX(series_level)<=?{read_condition}{comic_condition}
     ) """
     return sql, params
@@ -265,20 +319,41 @@ def _order(maria, sort):
     return f"{norm('g.group_name')} {direction}, {title} {direction}, g.representative_id ASC"
 
 
-def fetch(db_type, library_id, user_id, rating, *, limit=31, offset=0, sort='asc', totals=False, index=False, filters=None, read_filter='', comic_search=None):
+def fetch(db_type, library_id, user_id, rating, *, limit=31, offset=0, sort='asc', totals=False, index=False, filters=None, read_filter='', comic_search=None,
+          order_only=False, anchor_ids=None, anchors_must_exist=False):
+    """List rows for one page, totals, the jump index, or (snapshot cache) the series order.
+
+    order_only: [(representative_id, series_book_count)] for every visible series, in list order.
+    anchor_ids: page rows only for the series whose representative ids are given, returned in
+                that order (series that are no longer visible are left out).
+    anchors_must_exist: raise AnchorsGone when an anchor book row no longer exists at all."""
     keywords = ContentRatingService.get_adult_keywords()
+    if sort in ('rating_desc', 'rating_asc'):
+        from services import plugin_rating_sort
+        sort = plugin_rating_sort.effective_sort(db_type, sort)
     conn = database.get_connection(db_type)
     plugin_sort = sort in ('rating_desc', 'rating_asc') and not totals
     try:
+        anchor_scope = None
+        if anchor_ids is not None:
+            if not anchor_ids:
+                return []
+            anchor_scope = _anchor_scope(conn, anchor_ids)
+            if anchors_must_exist and anchor_scope[4]:
+                raise AnchorsGone(anchor_scope[4])
+            if not anchor_scope[0]:
+                return []
         if filters is not None:
             from services.advanced_search_service import filtered_query
             sql, params = filtered_query(conn, library_id, user_id, rating, filters, keywords)
         else:
-            sql, params = _query(conn, library_id, user_id, rating, keywords, read_filter=read_filter, db_type=db_type, comic_search=comic_search)
+            sql, params = _query(conn, library_id, user_id, rating, keywords, read_filter=read_filter, db_type=db_type, comic_search=comic_search,
+                                 anchor_scope=anchor_scope)
         plugin_join = ''
         if plugin_sort:
             from services import plugin_rating_sort
-            expression = plugin_rating_sort.prepare(conn, db_type)
+            # The list's own account, not the browser session (App OPDS may sign in with Basic auth).
+            expression = plugin_rating_sort.prepare(conn, db_type, user_id)
             sql += f''' , plugin_rated AS (
                 SELECT g.representative_id, MAX(r.rating) AS rating FROM grouped g
                 JOIN scoped s ON s.library_id=g.library_id AND s.group_name=g.group_name AND s.group_dir=g.group_dir
@@ -289,8 +364,10 @@ def fetch(db_type, library_id, user_id, rating, *, limit=31, offset=0, sort='asc
         prefix_length = len(sql)
         if totals:
             sql += 'SELECT COUNT(*) AS total_series_count, COALESCE(SUM(series_book_count),0) AS total_book_count FROM grouped'
+        elif order_only:
+            sql += "SELECT g.representative_id AS id,g.series_book_count FROM grouped g JOIN books b ON b.id=g.representative_id " + plugin_join + ' ORDER BY ' + _order(database.is_mariadb_mode(), sort)
         elif index:
-            sql += "SELECT g.representative_id AS id,g.library_id,g.group_name AS series_name,g.group_dir,g.series_level,b.title,b.title_alias,b.file_format FROM grouped g JOIN books b ON b.id=g.representative_id " + plugin_join + ' ORDER BY ' + _order(database.is_mariadb_mode(), sort)
+            sql += "SELECT g.representative_id AS id,g.library_id,g.group_name AS series_name,g.group_dir,g.series_level,g.series_book_count,b.title,b.title_alias,b.file_format FROM grouped g JOIN books b ON b.id=g.representative_id " + plugin_join + ' ORDER BY ' + _order(database.is_mariadb_mode(), sort)
         else:
             # Rich fields are fetched only for the selected page, not all books.
             sql += """SELECT b.id,b.library_id,b.series_name,b.title,b.title_alias,b.file_path,b.file_format,b.created_at,
@@ -302,9 +379,16 @@ def fetch(db_type, library_id, user_id, rating, *, limit=31, offset=0, sort='asc
             """ + ('b.score AS score,' if sort == 'score_desc' else '') + ','.join(f'{field}_book.{field} AS rated_{field}' for field in ('author','genre','tags','books_lv','publication_status','series_alias'))
             if plugin_sort:
                 sql += ',pr.rating AS plugin_rating'
+            if anchor_scope is not None:
+                sql += ',g.anchor_id AS snapshot_anchor_id'
             sql += " FROM grouped g JOIN books b ON b.id=g.representative_id " + plugin_join + ' LEFT JOIN books cover ON cover.id=g.cover_id '
             sql += ' '.join(f'LEFT JOIN books {field}_book ON {field}_book.id=g.{field}_id' for field in ('author','genre','tags','books_lv','publication_status','series_alias'))
-            sql += ' ORDER BY ' + _order(database.is_mariadb_mode(), sort)
+            if anchor_scope is not None:
+                # Only the requested series; the caller's snapshot already fixed their order.
+                sql += ' WHERE g.anchor_id IS NOT NULL'
+                limit = None
+            else:
+                sql += ' ORDER BY ' + _order(database.is_mariadb_mode(), sort)
             if limit is not None:
                 sql += ' LIMIT ? OFFSET ?'
                 params.extend([max(0, int(limit)), max(0, int(offset))])
@@ -320,6 +404,13 @@ def fetch(db_type, library_id, user_id, rating, *, limit=31, offset=0, sort='asc
         rows = [dict(r) for r in cur.fetchall()]
         if index:
             return rows
+        if order_only:
+            return [(int(r['id']), int(r['series_book_count'] or 0)) for r in rows]
+        if anchor_scope is not None:
+            position = {anchor: pos for pos, anchor in enumerate(anchor_scope[2])}
+            rows.sort(key=lambda row: position.get(int(row['snapshot_anchor_id']), len(position)))
+            for row in rows:
+                row.pop('snapshot_anchor_id', None)
         for row in rows:
             row['cover_image'] = row.pop('rated_cover')
             row['cover_updated_at'] = row.pop('rated_cover_updated')
@@ -338,7 +429,11 @@ def fetch(db_type, library_id, user_id, rating, *, limit=31, offset=0, sort='asc
             conn.close()
 
 
-def _reader_library_totals_sql(conn, db_type, user_id, rating, keywords):
+def _visible_series_sql(conn, db_type, user_id, rating, keywords, columns='', column_params=()):
+    """One row per series the reader may open: granted, open shelves and a series level within the rating.
+
+    columns are extra aggregates over the series' volumes (alias b); their parameters come first.
+    """
     if rating < 20:
         level, directory, params = _rating_expressions(conn, keywords)
         having = f'HAVING MAX({level})<=?'
@@ -350,9 +445,7 @@ def _reader_library_totals_sql(conn, db_type, user_id, rating, keywords):
         active_library = (' AND NOT EXISTS (SELECT 1 FROM libraries l WHERE l.id=b.library_id '
                           'AND COALESCE(l.pending_delete,0)<>0)')
     return f"""
-        SELECT library_id, COUNT(*) AS series_count, SUM(volumes) AS book_count
-        FROM (
-            SELECT b.library_id, COUNT(*) AS volumes
+            SELECT b.library_id, COUNT(*) AS volumes{columns}
             FROM books b
             WHERE (b.is_deleted=0 OR b.is_deleted IS NULL)
               AND b.library_id IN (SELECT p.library_id FROM user_category_permissions p
@@ -360,9 +453,16 @@ def _reader_library_totals_sql(conn, db_type, user_id, rating, keywords):
               {active_library}
             GROUP BY b.library_id, COALESCE(NULLIF(b.series_name,''),'기타 단행본'), {directory}
             {having}
-        ) visible_series
+    """, (*column_params, user_id, *params)
+
+
+def _reader_library_totals_sql(conn, db_type, user_id, rating, keywords):
+    series, params = _visible_series_sql(conn, db_type, user_id, rating, keywords)
+    return f"""
+        SELECT library_id, COUNT(*) AS series_count, SUM(volumes) AS book_count
+        FROM ({series}) visible_series
         GROUP BY library_id
-    """, (user_id, *params)
+    """, params
 
 
 def library_counts_for_reader(db_type, user_id, rating):
@@ -373,6 +473,53 @@ def library_counts_for_reader(db_type, user_id, rating):
         cursor.execute(*_reader_library_totals_sql(conn, db_type, user_id, rating, keywords))
         return {int(row['library_id']): {'series_count': int(row['series_count']),
                                          'book_count': int(row['book_count'])} for row in cursor.fetchall()}
+
+
+# Format groups of the statistics view. Image folders are read like comic archives.
+COLLECTION_FORMAT_GROUPS = (
+    ('comic', ('zip', 'cbz', 'rar', 'cbr', '7z', 'tar', 'imgdir')),
+    ('ebook', ('epub', 'txt')),
+    ('pdf', ('pdf',)),
+    ('audio', ('mp3', 'm4a', 'm4b', 'aac', 'flac', 'ogg', 'opus', 'wav')),
+)
+
+
+def reader_collection_summary(db_type, user_id, rating, added_since):
+    """Series, volumes, format groups and recent additions over what the reader's library list shows.
+
+    added_since: (week_start, month_start) as text in the database clock, compared with books.created_at.
+    The visible series are exactly those library_counts_for_reader counts, so the totals equal
+    the sum of the reader's shelf badges.
+    """
+    keywords = ContentRatingService.get_adult_keywords() if rating < 20 else []
+    fmt = "LOWER(COALESCE(b.file_format,''))"
+    columns = ''
+    for name, formats in COLLECTION_FORMAT_GROUPS:
+        listed = ','.join(f"'{value}'" for value in formats)
+        columns += f", SUM(CASE WHEN {fmt} IN ({listed}) THEN 1 ELSE 0 END) AS fmt_{name}"
+    columns += (", SUM(CASE WHEN b.created_at>=? THEN 1 ELSE 0 END) AS added_week"
+                ", SUM(CASE WHEN b.created_at>=? THEN 1 ELSE 0 END) AS added_month")
+    groups = [name for name, _ in COLLECTION_FORMAT_GROUPS]
+    totals = ', '.join(f'COALESCE(SUM(fmt_{name}),0) AS fmt_{name}' for name in groups)
+    with database.connection(db_type) as conn:
+        cursor = conn.cursor()
+        series, params = _visible_series_sql(conn, db_type, user_id, rating, keywords, columns, tuple(added_since))
+        cursor.execute(f"""
+            SELECT COUNT(*) AS series, COALESCE(SUM(volumes),0) AS books, {totals},
+                   COALESCE(SUM(added_week),0) AS added_week, COALESCE(SUM(added_month),0) AS added_month
+            FROM ({series}) visible_series
+        """, params)
+        row = dict(cursor.fetchone() or {})
+    books = int(row.get('books') or 0)
+    formats = {name: int(row.get(f'fmt_{name}') or 0) for name in groups}
+    formats['other'] = max(0, books - sum(formats.values()))
+    return {
+        'series': int(row.get('series') or 0),
+        'books': books,
+        'formats': formats,
+        'added_week': int(row.get('added_week') or 0),
+        'added_month': int(row.get('added_month') or 0),
+    }
 
 
 def visible_book_selection(conn, db_type, book_ids, user_id, rating, keywords, expand_series=False):
@@ -482,6 +629,71 @@ def level_for_book(db_type, book_id):
         return result['level'] if result else None
     finally:
         conn.close()
+
+
+def _series_name_rows(conn, keywords, library_id, series_name):
+    """(sql, params) of the folder and rating level of each active book the shelf lists under this series name.
+
+    The list groups books without a series name under '기타 단행본' (COALESCE(NULLIF(series_name,''),'기타 단행본')).
+    Each branch is an equality on series_name and library_id, which the books(series_name, library_id)
+    index serves even without statistics; for an OR of them SQLite reads the whole shelf instead.
+    """
+    level, directory, level_params = _rating_expressions(conn, keywords)
+    name = str(series_name or '')
+    matches = ([("b.series_name IN (?, '')", (name,)), ('b.series_name IS NULL', ())] if name == '기타 단행본'
+               else [('b.series_name=?', (name,))])
+    branches, params = [], []
+    for match, match_params in matches:
+        branches.append(f"""SELECT {directory} AS folder,({level}) AS level FROM books b
+            WHERE (b.is_deleted=0 OR b.is_deleted IS NULL) AND b.library_id=? AND {match}""")
+        params.extend((*level_params, library_id, *match_params))
+    return ' UNION ALL '.join(branches), params
+
+
+def series_name_within_rating(db_type, library_id, series_name, rating, keywords=None):
+    """Whether the shelf's list shows this series name at the rating: one of its folder groups is within it.
+
+    Reads only that name's rows in that shelf (books(series_name, library_id) index), so a page that
+    is polled often, such as Scan Activity, can name a series only to readers who can see it.
+    keywords: the adult keywords, read once by a caller that checks several names.
+    """
+    if keywords is None:
+        keywords = ContentRatingService.get_adult_keywords()
+    with database.connection(db_type) as conn:
+        rows, params = _series_name_rows(conn, keywords, library_id, series_name)
+        cursor = conn.cursor()
+        cursor.execute(f'SELECT 1 FROM ({rows}) r GROUP BY r.folder HAVING MAX(r.level)<=? LIMIT 1', (*params, rating))
+        return cursor.fetchone() is not None
+
+
+def book_within_rating(db_type, library_id, book_id, user_id, rating, keywords=None):
+    """Whether the reader's list has this book in this shelf: granted shelf and series level within the rating.
+
+    The rule of visible_book_selection, read as the book's row by id and then only its series' rows in
+    that shelf (books(series_name, library_id) index), not every book of the shelf.
+    keywords: the adult keywords, read once by a caller that checks several books.
+    """
+    if keywords is None:
+        keywords = ContentRatingService.get_adult_keywords()
+    with database.connection(db_type) as conn:
+        active_library = ''
+        if _has_pending_delete_column(conn, db_type):
+            active_library = ('AND NOT EXISTS (SELECT 1 FROM libraries l WHERE l.id=b.library_id '
+                              'AND COALESCE(l.pending_delete,0)<>0)')
+        cursor = conn.cursor()
+        cursor.execute(f"""SELECT b.library_id,b.series_name,b.file_path,b.file_format FROM books b
+            WHERE b.id=? AND b.library_id=? AND COALESCE(b.is_deleted,0)=0
+              AND EXISTS (SELECT 1 FROM user_category_permissions p
+                          WHERE p.library_id=b.library_id AND p.user_id=? AND p.has_access=1)
+              {active_library}""", (book_id, library_id, user_id))
+        row = cursor.fetchone()
+        if not row:
+            return False
+        _, name, folder = _series_group(row)
+        rows, params = _series_name_rows(conn, keywords, library_id, name)
+        cursor.execute(f'SELECT MAX(r.level) AS level FROM ({rows}) r WHERE r.folder=?', (*params, folder))
+        result = cursor.fetchone()
+    return result is not None and result['level'] is not None and int(result['level']) <= int(rating)
 
 
 def levels_for_libraries(db_type, library_ids):

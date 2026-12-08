@@ -78,7 +78,7 @@ def audit_file(filepath):
 
 def main():
     print("=" * 60)
-    print(" BookOasis MariaDB SQL 예약어 및 구문 전수 감사 & 자동 교정 도구")
+    print(" Kiwiki MariaDB SQL 예약어 및 구문 전수 감사 & 자동 교정 도구")
     print("=" * 60)
 
     total_files = 0

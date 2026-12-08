@@ -18,6 +18,10 @@ def is_db_tuning(db_type='general'):
     """현재 데이터베이스가 튜닝(VACUUM 등) 작업 중인지 반환"""
     return _tuning_status.get(db_type, False)
 
+def is_any_db_tuning():
+    """Whether this process is tuning (VACUUM etc.) any database."""
+    return any(_tuning_status.values())
+
 def optimize_database(db_type='general'):
     """
     데이터베이스 최적화를 수행합니다:

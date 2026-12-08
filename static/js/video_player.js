@@ -213,7 +213,7 @@ function initMediaSession(meta, episode, videoEl, hasPrev, hasNext) {
 
   navigator.mediaSession.metadata = new MediaMetadata({
     title: `#${episode.episode_number} ${episode.title}`,
-    artist: meta.series_name || meta.title || 'BookOasis',
+    artist: meta.series_name || meta.title || 'Kiwiki',
     album: meta.series_name || meta.title || 'Video Course',
     artwork: meta.cover_image ? [{ src: meta.cover_image }] : []
   });

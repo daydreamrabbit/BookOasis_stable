@@ -375,7 +375,7 @@ def _xmp_attribute(root, namespace, local_name):
 
 
 def parse_pdf_xmp_metadata(xmp_data):
-    """Extract BookOasis fields from a decoded PDF XMP metadata stream.
+    """Extract Kiwiki fields from a decoded PDF XMP metadata stream.
 
     Explicit Genre and Tags properties are independent. ``dc:subject`` is a
     backwards-compatible Genre fallback only, so subject values are no longer

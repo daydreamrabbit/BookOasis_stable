@@ -14,7 +14,7 @@ class DashboardCssDemoMetadataProvider(BaseMetadataProvider):
     home_widget = {
         "title": "CSS 데모 위젯",
         "subtitle": "dashboard.html/css 예시",
-        "provider": "BookOasis",
+        "provider": "Kiwiki",
         "icon": "fa-solid fa-palette",
         "order": 70,
         "layout": "grid",

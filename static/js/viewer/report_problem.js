@@ -77,7 +77,7 @@ export function showViewerReportAction(message, subMessage) {
     btn.setAttribute('aria-disabled', 'true');
     let result = null;
     try {
-      // 로그인이 풀린 401은 api.js가 'bookoasis:session-expired'로 알린다(session_notice.js). 뷰어는 떠나지 않는다.
+      // 로그인이 풀린 401은 api.js가 'kiwiki:session-expired'로 알린다(session_notice.js). 뷰어는 떠나지 않는다.
       result = await requestJson('/api/problems/user-report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

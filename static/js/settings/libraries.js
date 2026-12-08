@@ -11,18 +11,26 @@ function panelIsOpen() {
     && document.getElementById('settings-tab-libraries')?.getClientRects().length > 0;
 }
 
-// 사이드바에 같은 '일부만 받음' 안내(문의 번호 포함)가 있는지(category/index.js). 전화기에서는 접힌 메뉴 안에 있다.
+// 사이드바에 서재 목록 안내('일부만 받음' 또는 '불러오지 못함')가 있는지(category/index.js). 전화기에서는 접힌 메뉴 안에 있다.
 function sidebarNoticeShown() {
   return !!document.getElementById('sidebar-libraries-degraded');
 }
 
+// 그 안내가 문의 번호를 보이는지. 연결이 끊겨 실패한 안내에는 번호가 없다.
+function sidebarReferenceShown() {
+  return !!document.querySelector('#sidebar-libraries-degraded .app-state__ref');
+}
+
 // DB가 잠시 바빠 서재 목록을 일부만 받았을 때의 안내. 정말 서재가 없을 때의 문구와 다르게, 지워진 것이
-// 없다고 알린다. 문의 번호는 사이드바 안내에 이미 있으면 여기서 다시 쓰지 않는다(한 화면에 한 번).
+// 없다고 알린다. 문의 번호는 사이드바 안내가 이미 번호를 보이면 감춘다(한 화면에 한 번).
+// 지우지 않고 감춘다. 사이드바 안내가 나중에 번호 없이 다시 그려지거나(연결 끊김) 사라지면 category/index.js가
+// 이 번호를 다시 보인다. 그렇지 않으면 화면 어디에도 번호가 남지 않는다.
 function showDegradedStatus(status, data, hasRows) {
   const text = document.createElement('span');
   text.dataset.i18n = hasRows ? 'settings.libraries_partial' : 'settings.libraries_degraded';
   text.textContent = i18n.t(text.dataset.i18n);
-  const reference = sidebarNoticeShown() ? null : createErrorReference(errorReference(data));
+  const reference = createErrorReference(errorReference(data));
+  if (reference) reference.hidden = sidebarReferenceShown();
   status.replaceChildren(...[text, reference].filter(Boolean));
 }
 
@@ -85,7 +93,7 @@ export async function loadSettingsLibraries() {
   }
 }
 
-window.addEventListener('bookoasis:libraries-changed', event => {
+window.addEventListener('kiwiki:libraries-changed', event => {
   if (event.detail?.type === state.currentLibraryType && panelIsOpen()) loadSettingsLibraries();
 });
 

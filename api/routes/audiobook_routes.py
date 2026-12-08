@@ -524,11 +524,34 @@ def audiobook_track_transcode_status(aid, tid):
     needs_transcode, _ = _needs_audio_transcode(file_path, ext)
     return jsonify({'success': True, 'needs_transcode': needs_transcode})
 
+def _listening_measure(update):
+    """Listening time for the statistics view, worked out inside the save.
+
+    The repository calls the returned function under the save's write lock with the
+    position this save replaces, so two saves that arrive together (pause and close
+    send several) cannot both count the same stretch. It returns (today, seconds) or None.
+    played_seconds is what the player reports it played since its previous save;
+    pages loaded before that report existed omit it.
+    """
+    import datetime
+    from services.audiobook_listening import listened_seconds
+    data = request.get_json(force=True, silent=True)
+    played = data.get('played_seconds') if isinstance(data, dict) else None
+    if isinstance(played, bool) or not isinstance(played, (int, float, str)):
+        played = None
+
+    def measure(previous):
+        seconds = listened_seconds(previous, update.part_id, update.current_time, update.playback_rate, played)
+        return (datetime.date.today().isoformat(), seconds) if seconds > 0 else None
+    return measure
+
+
 @audiobook_bp.route('/api/media/audiobooks/<int:aid>/progress', methods=['GET', 'POST'])
 @private_progress
 @login_required
 def audiobook_progress_api(aid):
     from repositories.audiobook_repository import AudiobookRepository
+    from repositories.book_transfer_map import BookGone
 
     try:
         title = AudiobookRepository.get_audiobook_by_id(aid)
@@ -564,7 +587,10 @@ def audiobook_progress_api(aid):
         AudiobookRepository.save_audiobook_progress(
             aid, user_id, update.part_id, update.current_time, total_pct, update.playback_rate,
             update.is_completed, track_progress=track_progress,
+            listened=_listening_measure(update),
         )
+    except BookGone:
+        return request_rejection(404, 'media_progress_item_not_found', 'api.media_progress.item_not_found')
     except ProgressInputError as error:
         reason = str(error)
         return request_rejection(400, f'media_progress_{reason}', f'api.media_progress.{reason}')

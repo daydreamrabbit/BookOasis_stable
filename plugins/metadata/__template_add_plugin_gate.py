@@ -13,7 +13,7 @@ What this template demonstrates:
 - The plugin calls GET /api/media/plugins/add-plugin-check?plugin_id=<own id> itself and
   only proceeds when the response says enabled=True. If not enabled, every hook must do
   nothing and return a quiet "skipped" result — never raise, never log the check as an error.
-- Beta-stage note: today the server only recognizes ADD_PLUGIN == "security-bookoasis-plugin".
+- Beta-stage note: today the server only recognizes ADD_PLUGIN == "security-kiwiki-plugin".
   Any other plugin_id will always come back enabled=False. See docs/guide_plugins.md
   ("비공개(private) 플러그인 선택적 활성화 (ADD_PLUGIN, 베타 테스트 단계)") for the current
   status of this convention and how it may be extended later.
@@ -39,7 +39,7 @@ class ExampleAddPluginGatedMetadataProvider(BaseMetadataProvider):
 
     # Plugin identity — must match the id checked against ADD_PLUGIN.
     # Rename this to your own private plugin's id when you copy this template.
-    id = "security-bookoasis-plugin"
+    id = "security-kiwiki-plugin"
     name = "예시 비공개 플러그인 (ADD_PLUGIN 게이트)"
     is_searchable = True
     config_schema = []
@@ -105,7 +105,7 @@ class ExampleAddPluginGatedMetadataProvider(BaseMetadataProvider):
     def on_scan_new_books_detected(self, db_type, payload):
         if not self._is_add_plugin_enabled():
             # Quiet no-op — this is the expected, normal state for anyone
-            # who hasn't set ADD_PLUGIN=security-bookoasis-plugin.
+            # who hasn't set ADD_PLUGIN=security-kiwiki-plugin.
             return {
                 "success": True,
                 "skipped": True,

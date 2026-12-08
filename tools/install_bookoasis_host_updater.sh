@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="${BOOKOASIS_UPDATE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
-SERVICE_USER="${BOOKOASIS_UPDATE_USER:-$(id -un)}"
+# KIWIKI_* first; BOOKOASIS_* from before the rename still works.  # kiwiki-rename: keep
+ROOT="${KIWIKI_UPDATE_ROOT:-${BOOKOASIS_UPDATE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}}"  # kiwiki-rename: keep
+SERVICE_USER="${KIWIKI_UPDATE_USER:-${BOOKOASIS_UPDATE_USER:-$(id -un)}}"  # kiwiki-rename: keep
 SERVICE_GROUP="$(id -gn "$SERVICE_USER")"
-WORKER_DIR="${BOOKOASIS_UPDATE_WORKER_DIR:-/home/$SERVICE_USER/.local/lib/bookoasis}"
+# The worker folder and unit name stay as installed: existing workers refresh themselves in place.
+WORKER_DIR="${KIWIKI_UPDATE_WORKER_DIR:-${BOOKOASIS_UPDATE_WORKER_DIR:-/home/$SERVICE_USER/.local/lib/bookoasis}}"  # kiwiki-rename: keep
 WORKER_PATH="$WORKER_DIR/host_update_worker.py"
 UNIT_PATH="/etc/systemd/system/bookoasis-github-updater.service"
 TEMP_UNIT="$(mktemp)"
 trap 'rm -f "$TEMP_UNIT"' EXIT
 
 if [[ ! -f "$ROOT/docker-compose.yml" || ! -d "$ROOT/logs" ]]; then
-  echo "BookOasis Compose 경로와 logs 폴더를 확인할 수 없습니다: $ROOT" >&2
+  echo "Kiwiki Compose 경로와 logs 폴더를 확인할 수 없습니다: $ROOT" >&2
   exit 1
 fi
 if [[ ! -f "$(dirname "${BASH_SOURCE[0]}")/bookoasis_host_updater.py" ]]; then
@@ -25,7 +27,7 @@ install -m 0750 "$(dirname "${BASH_SOURCE[0]}")/bookoasis_host_updater.py" "$WOR
 
 cat > "$TEMP_UNIT" <<EOF
 [Unit]
-Description=BookOasis GitHub Update Worker
+Description=Kiwiki GitHub Update Worker
 After=docker.service
 Wants=docker.service
 
@@ -35,8 +37,8 @@ User=$SERVICE_USER
 Group=$SERVICE_GROUP
 SupplementaryGroups=docker
 WorkingDirectory=$ROOT
-Environment=BOOKOASIS_UPDATE_ROOT=$ROOT
-Environment=BOOKOASIS_UPDATE_WORKER_PATH=$WORKER_PATH
+Environment=KIWIKI_UPDATE_ROOT=$ROOT
+Environment=KIWIKI_UPDATE_WORKER_PATH=$WORKER_PATH
 ExecStart=/usr/bin/python3 $WORKER_PATH --watch
 Restart=always
 RestartSec=3

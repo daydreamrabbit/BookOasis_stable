@@ -2557,7 +2557,7 @@ input:checked + .toggle-switch-slider::before {
 #media-viewer-modal .ridi-viewer-tools #btn-viewer-tts-settings[style*="display: none"] {
     display: none !important;
 }
-::highlight(bookoasis-tts-current) {
+::highlight(kiwiki-tts-current) {
     background: rgba(255, 194, 58, .62);
     color: inherit;
     text-decoration: underline 2px rgba(255, 194, 58, .95);

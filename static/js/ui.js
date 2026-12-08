@@ -10,8 +10,9 @@ import { showToast } from './view_manager.js';
 import { buildFallbackCoverUrl, getBookCoverSrc, buildTextCoverDataUri, coverAlignToObjectPosition } from './cover_fallback.js';
 import { stripLeadingBracketTags, stripTrailingBracketSuffix, middleTruncateTitle } from './series_display.js';
 import { coverRatioAttr } from './utils/cover_ratio.js';
-import { initGridPruning, resetGridPruning, notifyCardsAppended, notifyCardsPrepended } from './grid_pruning.js';
-import { clearBookSelection, syncBookSelectionCard } from './book_selection.js';
+import { initGridPruning, resetGridPruning, notifyCardsAppended, notifyCardsPrepended, getPrunedCards, setPrunedCards } from './grid_pruning.js';
+import { reconcileGrid, seriesItemKey, seriesItemSignature } from './grid_reconcile.js';
+import { clearBookSelection, syncBookSelectionCard, reconcileBookSelection } from './book_selection.js';
 import {
   readNextFavoriteStatus, applyFavoriteState, snapshotFavoriteState, restoreFavoriteState,
   isFavoritePending, setFavoritePending, favoriteFailureNotice,
@@ -58,7 +59,7 @@ const lazyImageObserver = ('IntersectionObserver' in window)
     });
   }, {
     // 200px -> 100px: 동시에 뷰포트 근처로 들어오는 이미지 수를 줄여 디코드 스파이크를
-    // 낮추는 방향으로 조정 (bookoasis_kavita_performance_improvement_proposal.txt #10, A/B 튜닝)
+    // 낮추는 방향으로 조정 (목록 성능 개선 제안 #10, A/B 튜닝)
     rootMargin: '100px 0px',
     threshold: 0.01
   })
@@ -618,6 +619,14 @@ export function renderHistoryGrid(booksList) {
 // (renderBooksGrid -> appendBooksGrid의 highPriorityCount 참고). 무한 스크롤로 뒤에 붙는
 // 카드나 정리(pruning) 후 복원되는 카드는 이미 화면 안/밖 여부가 다르므로 해당 없음(undefined).
 function buildSeriesGridCard(item, priority) {
+  const card = createSeriesGridCard(item, priority);
+  // 백그라운드 갱신(reconcileBooksGrid)이 같은 시리즈의 카드를 찾아 그대로 다시 쓰는 데 쓴다.
+  card._seriesKey = seriesItemKey(item);
+  card._seriesSignature = seriesItemSignature(item);
+  return card;
+}
+
+function createSeriesGridCard(item, priority) {
   const detailDisplayTitle = resolveCardDisplayTitle(item, true);
   const currentLibraryId = String(state.currentLibraryId ?? '');
   const isSpecialCategory = ['home', 'history', 'plugins', 'settings'].includes(currentLibraryId)
@@ -661,6 +670,52 @@ export function renderBooksGrid(seriesList, { preserveSelection = false, emptySt
 
   container.innerHTML = '';
   appendBooksGrid(seriesList, INITIAL_HIGH_PRIORITY_IMAGE_COUNT);
+}
+
+// 내용만 바뀐 카드를 새로 만들 때, 같은 표지를 이미 불러온 이미지 엘리먼트를 새 카드로 옮긴다.
+// 새 카드는 1x1 자리 표시 이미지에서 시작해 다시 받아 오며 서서히 나타나므로, 옮기지 않으면 깜빡인다.
+function adoptLoadedCover(oldCard, newCard) {
+  const oldImg = oldCard.querySelector('.book-card-cover img');
+  const newImg = newCard.querySelector('.book-card-cover img');
+  if (!oldImg || !newImg || !oldImg.classList.contains('is-loaded')) return;
+  const wanted = newImg.dataset.src || newImg.getAttribute('src');
+  if (!wanted || oldImg.getAttribute('src') !== wanted) return;
+  lazyImageObserver?.unobserve(newImg);
+  oldImg.alt = newImg.alt;
+  const style = newImg.getAttribute('style');
+  if (style === null) oldImg.removeAttribute('style');
+  else oldImg.setAttribute('style', style);
+  oldImg.onerror = newImg.onerror;
+  oldImg.removeAttribute('fetchpriority');
+  newImg.replaceWith(oldImg);
+}
+
+// 스캔·변경 알림 뒤의 백그라운드 갱신. 그리드를 비우지 않고 카드 키로 맞춰(grid_reconcile.js)
+// 그대로인 카드·표지·스크롤 위치·키보드 초점·선택을 유지한다. 목록에서 빠진 시리즈의 선택만 풀고,
+// 대표 책이 바뀐 시리즈의 선택은 새 카드로 옮긴다(book_selection.js reconcileBookSelection).
+// 그릴 카드가 없던 화면(빈 안내, 오류)이면 보통 렌더링으로 바꾸고(선택 유지), 결과가 비었으면 선택도 푼다.
+export function reconcileBooksGrid(seriesList, { emptyState = null } = {}) {
+  const container = document.getElementById('books-list-container');
+  if (!container) return null;
+  const pruned = getPrunedCards();
+  if (!seriesList.length || (!container.querySelector(':scope > .book-card') && !pruned.length)) {
+    renderBooksGrid(seriesList, { preserveSelection: seriesList.length > 0, emptyState });
+    return { rendered: true };
+  }
+  const stats = reconcileGrid(container, seriesList, {
+    buildCard: (item) => buildSeriesGridCard(item),
+    prunedCards: pruned,
+    setPrunedCards,
+    scrollRoot: document.querySelector('.library-main-content'),
+    adoptCover: adoptLoadedCover,
+    onChanges: ({ removed, replaced }) => reconcileBookSelection({
+      removed,
+      replaced,
+      remaining: [...getPrunedCards(), ...container.querySelectorAll(':scope > .book-card')],
+    }),
+  });
+  notifyCardsAppended(seriesList);
+  return stats;
 }
 
 // 도서 시리즈 목록 추가 (무한 스크롤 연동)

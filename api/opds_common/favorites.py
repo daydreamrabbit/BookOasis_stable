@@ -11,7 +11,7 @@ from services.opds_service import get_favorite_books_page
 def favorite_books_feed(is_adult, *, app_catalog):
     account = current_opds_account(is_adult=is_adult)
     if not account:
-        return unauthorized_response('BookOasis App OPDS' if app_catalog else 'BookOasis OPDS Catalog')
+        return unauthorized_response('Kiwiki App OPDS' if app_catalog else 'Kiwiki OPDS Catalog')
 
     kind = 'adult' if is_adult else 'general'
     prefix = '/app-opds' if app_catalog else '/opds'

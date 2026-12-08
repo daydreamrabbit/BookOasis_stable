@@ -250,6 +250,16 @@ CREATE TABLE IF NOT EXISTS audiobook_track_progress (
     INDEX idx_audiobook_track_progress_lookup (audiobook_id, user_id, track_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+CREATE TABLE IF NOT EXISTS audiobook_listen_log (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    audiobook_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    listen_date DATE NOT NULL,
+    listened_seconds INT NOT NULL DEFAULT 0,
+    UNIQUE KEY uq_audiobook_listen_day (audiobook_id, user_id, listen_date),
+    INDEX idx_audiobook_listen_log_user_date (user_id, listen_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 CREATE TABLE IF NOT EXISTS kosync_credentials (
     user_id BIGINT PRIMARY KEY,
     key_hash VARCHAR(255) NOT NULL,
@@ -370,6 +380,13 @@ CREATE TABLE IF NOT EXISTS reading_progress_sync_state (
     KEY idx_progress_sync_user (user_id),
     FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS book_transfer_map (
+    book_id BIGINT PRIMARY KEY,
+    target_db_type VARCHAR(20) NOT NULL,
+    target_book_id BIGINT NOT NULL,
+    moved_at DATETIME DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE IF NOT EXISTS user_progress (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,

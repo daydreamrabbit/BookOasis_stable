@@ -1,6 +1,6 @@
 // kosync_settings.js – 계정 메뉴의 "KOReader 동기화" (동기화 비밀번호 설정)
 //
-// KOReader 진행 동기화(kosync)는 비밀번호의 MD5만 보내서 BookOasis 로그인 비밀번호로는 확인할 수 없다.
+// KOReader 진행 동기화(kosync)는 비밀번호의 MD5만 보내서 Kiwiki 로그인 비밀번호로는 확인할 수 없다.
 // 그래서 계정마다 '동기화 비밀번호'를 따로 정한다(/api/kosync/settings). 서버 주소와 사용자명을 보여 주고,
 // 사용자가 KOReader에 그대로 옮겨 적게 한다.
 //
@@ -168,7 +168,7 @@ export function initKosyncSettings() {
     renderMessage();
   };
   document.addEventListener('i18nReady', rerender);
-  window.addEventListener('bookoasis_language_changed', rerender);
+  window.addEventListener('kiwiki_language_changed', rerender);
 
   // 처음 화면에서도 "켜짐" 배지를 보이도록 상태만 한 번 읽는다
   loadState();

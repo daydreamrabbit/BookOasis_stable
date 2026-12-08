@@ -112,13 +112,13 @@ export async function openFolderWatch(libraryId, type, onSaved) {
   };
   // 닫히면 연 버튼으로 돌아간다. 저장 뒤 행이 다시 그려져 버튼이 바뀌었으면 같은 서재의 새 버튼을 찾는다.
   dialog.addEventListener('close', () => {
-    window.removeEventListener('bookoasis_language_changed', onLanguage);
+    window.removeEventListener('kiwiki_language_changed', onLanguage);
     dialog.remove();
     const target = opener?.isConnected ? opener
       : document.querySelector(`[data-role="folder-watch-settings"][data-library-id="${CSS.escape(String(libraryId))}"]`);
     if (target && (document.activeElement === document.body || !document.activeElement)) target.focus({ preventScroll: true });
   });
-  window.addEventListener('bookoasis_language_changed', onLanguage);
+  window.addEventListener('kiwiki_language_changed', onLanguage);
   dialog.innerHTML = `<h3 id="folder-watch-title" data-i18n="scheduler.watch_settings">${escape(watchText('scheduler.watch_settings', '폴더 감시 설정'))}</h3>
     <p data-role="folder-watch-loading" role="status" data-i18n="scheduler.watch_loading">${escape(watchText('scheduler.watch_loading', '폴더 감시 설정을 불러오는 중…'))}</p>
     <div class="folder-watch-error" data-role="folder-watch-error" role="alert" hidden></div>

@@ -21,7 +21,24 @@ const selectionKeys=['categories',...optionKeys];
 const ex=key=>'exclude_'+key;
 const empty=()=>({categories:[],series:'',author:'',cover_artist:'',publisher:[],publication_status:[],genre:[],tags:[],rating:[],genre_mode:'and',tags_mode:'and',...Object.fromEntries(selectionKeys.map(key=>[ex(key),[]]))});
 const copy=value=>JSON.parse(JSON.stringify(value));
-let panel,button,form,message,submit,draft=empty(),choices={},request,serial=0,busy=false,openedType,optionsTimer,note=['',{}],fieldStatus={},optionState={},optionScope=0,optionJobs=new Set(),librariesState='',scopePending=false,fieldMode={};
+let panel,button,form,message,submit,retry,draft=empty(),choices={},request,serial=0,busy=false,openedType,optionsTimer,note=['',{}],fieldStatus={},optionState={},optionScope=0,optionJobs=new Set(),librariesState='',scopePending=false,fieldMode={};
+// 패널을 다시 열 때 다시 쓰는 카테고리 목록(종류별)과 선택값(종류·범위·항목별). 1분이 지나거나 서재·등급·제외 설정이 바뀌었다는 알림이 오면 버린다.
+// 사이드바가 서재 목록을 받으면(kiwiki_libraries_loaded) 그 목록을 그대로 쓴다. 권한과 등급은 서버가 요청마다 다시 확인한다.
+const REUSE_MS=60_000;const reuse=new Map();
+// 버릴 때마다 세대를 올린다. 요청을 보낸 뒤 세대가 바뀌었으면 그 응답은 기억하지 않는다(버리기 전의 값일 수 있다).
+let reuseGeneration=0;
+function reused(key){const hit=reuse.get(key);if(hit&&Date.now()-hit.at<REUSE_MS)return hit.value;reuse.delete(key);return null;}
+function remember(key,value,generation=reuseGeneration){if(generation!==reuseGeneration)return;reuse.set(key,{at:Date.now(),value});}
+function forget(test){reuseGeneration++;for(const key of [...reuse.keys()])if(!test||test(key))reuse.delete(key);}
+const ofType=type=>key=>key.startsWith(`options:${type}:`)||key===`libraries:${type}`;
+const optionsKey=(type,filters,key)=>`options:${type}:${JSON.stringify([[...filters.categories].sort(),[...filters.exclude_categories].sort()])}:${key}`;
+// 사이드바가 목록을 다시 받으면(스캔 완료·서재 변경 뒤 등) 그 종류의 선택값도 버린다.
+window.addEventListener('kiwiki_libraries_loaded',e=>{const d=e.detail||{};forget(ofType(d.type));if(Array.isArray(d.libraries))remember('libraries:'+d.type,d.libraries.map(l=>({value:String(l.id),label:l.name})));});
+for(const name of ['kiwiki:libraries-changed','kiwiki:rating-changed','kiwiki:metadata-settings-saved'])window.addEventListener(name,()=>forget());
+// 책이 바뀌면(스캔·메타데이터 수정 뒤 서버 알림, library_auto_refresh.js) 그 종류의 값을 버린다.
+// 서버 알림이 없는 환경에서는 스캔이 끝났다는 알림(scan_activity_status.js)으로 모든 선택값을 버린다.
+window.addEventListener('kiwiki:books-changed',e=>{const type=e.detail?.type;forget(type?ofType(type):null);});
+window.addEventListener('kiwiki:scan-activity',e=>{if(e.detail&&e.detail.active===false)forget(key=>key.startsWith('options:'));});
 // 그 항목에서 고른 값(포함·제외)의 수
 const chosen=key=>draft[key].length+draft[ex(key)].length;
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
@@ -41,7 +58,8 @@ function updateBusy(){busy=librariesState==='loading'||[...optionJobs].some(job=
 // 지금 받아야 하는 항목: 펼쳐져 있거나 고른 값이 있는 것.
 function wantedOptions(){return optionKeys.filter(k=>chosen(k)>0||form.querySelector(`[data-field="${k}"]`)?.open);}
 // 읽는 중이거나 읽은 항목은 다시 받지 않는다. 실패한 항목은 다시 펼치면 다시 받는다. 카테고리 목록을 받기 전에는 범위를 모르므로 기다린다.
-function ensureOptions(keys,announce=false){if(librariesState!=='ready')return;keys=keys.filter(k=>!['loading','loaded'].includes(optionState[k]));if(keys.length)return loadOptions(keys,announce);if(announce)say('advanced_search.scope_hint');}
+// 카테고리 목록을 못 받았으면 항목을 펼칠 때 목록부터 다시 받는다.
+function ensureOptions(keys,announce=false){if(librariesState==='failed')return loadCategories();if(librariesState!=='ready')return;keys=keys.filter(k=>!['loading','loaded'].includes(optionState[k]));if(keys.length)return loadOptions(keys,announce);if(announce)say('advanced_search.scope_hint');}
 // 카테고리를 바꾸면 이전 응답과 진행 중 요청을 버리고 모든 항목을 '안 읽음'으로 돌린다. 펼친 항목과 고른 값이 있는 항목만 새 범위로 다시 받는다.
 function scheduleOptionsLoad(){clearTimeout(optionsTimer);abortOptions();optionScope++;optionState={};for(const k of optionKeys){delete choices[k];renderChoices(k,true);}scopePending=true;updateBusy();optionsTimer=setTimeout(()=>{scopePending=false;updateBusy();ensureOptions(wantedOptions(),true);},250);}
 // 항목마다 '포함 / 제외'(라디오 묶음, 기본 포함)를 둔다. 확인란은 지금 고른 쪽의 목록을 바꾸고, 다른 쪽에 있던 값을 고르면 그쪽에서 뺀다.
@@ -69,16 +87,27 @@ function renderChoices(key,loading=false,error=''){
       row.append(check,el('span',v.label));if(mark)row.append(mark);list.append(row);}
     if(!matches.length)list.append(el('p',t('advanced_search.no_values')));};input.addEventListener('input',draw);draw();restore();
 }
+// 요청한 항목에만 적용한다. 고른 값도 읽은 항목에서만 걸러 낸다. 실패 안내가 남아 있으면(다시 펼쳐 받은 경우) 지운다.
+function applyOptions(keys,options,announce,prunes){
+  let removed=0;for(const key of keys){const values=options[key]||[];for(const list of [key,ex(key)]){const prior=draft[list].length;draft[list]=draft[list].filter(x=>values.includes(x));removed+=prior-draft[list].length;}choices[key]=values.map(value=>({value,label:label(key,value)}));optionState[key]='loaded';renderChoices(key);}
+  if(removed||announce||prunes||['advanced_search.options_failed','advanced_search.options_timeout'].includes(note[0]))say(removed?'advanced_search.removed_values':'advanced_search.scope_hint',{count:removed});
+  updateBusy();
+}
 // announce: 패널을 열 때·카테고리를 바꿀 때만 상태 안내를 쓴다. 항목을 펼쳐 읽을 때는 그 항목 안에만 보이고, 실패와 값 해제만 안내한다.
 async function loadOptions(keys,announce){
-  const controller=new AbortController();const job={controller,prunes:keys.some(k=>chosen(k)>0)};optionJobs.add(job);
-  let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;controller.abort();},30_000);const session=serial,scope=optionScope;
+  const prunes=keys.some(k=>chosen(k)>0);const filters={categories:[...draft.categories],exclude_categories:[...draft.exclude_categories]};
+  // 같은 종류·범위에서 1분 안에 받은 항목만 요청하면 다시 받지 않는다.
+  const fresh=Object.fromEntries(keys.map(key=>[key,reused(optionsKey(openedType,filters,key))]));
+  if(keys.every(key=>fresh[key])){applyOptions(keys,fresh,announce,prunes);return;}
+  const controller=new AbortController();const job={controller,prunes};optionJobs.add(job);
+  let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;controller.abort();},30_000);const session=serial,scope=optionScope,type=openedType;
   for(const key of keys){optionState[key]='loading';renderChoices(key,true);}updateBusy();if(announce||job.prunes)say('advanced_search.options_loading');
-  try{const q=new URLSearchParams({type:openedType,filters:JSON.stringify({categories:draft.categories,exclude_categories:draft.exclude_categories}),fields:keys.join(',')});const data=await json('/api/media/advanced-search/options?'+q,controller.signal);if(session!==serial||scope!==optionScope||openedType!==state.currentLibraryType)return;
-    // 요청한 항목에만 적용한다(응답에 다른 항목이 있어도 쓰지 않는다). 고른 값도 읽은 항목에서만 걸러 낸다.
-    let removed=0;for(const key of keys){const values=data.options?.[key]||[];for(const list of [key,ex(key)]){const prior=draft[list].length;draft[list]=draft[list].filter(x=>values.includes(x));removed+=prior-draft[list].length;}choices[key]=values.map(value=>({value,label:label(key,value)}));optionState[key]='loaded';renderChoices(key);}
-    // 실패 안내가 남아 있으면(다시 펼쳐 받은 경우) 지운다.
-    if(removed||announce||job.prunes||['advanced_search.options_failed','advanced_search.options_timeout'].includes(note[0]))say(removed?'advanced_search.removed_values':'advanced_search.scope_hint',{count:removed});
+  const generation=reuseGeneration;
+  try{const q=new URLSearchParams({type,filters:JSON.stringify(filters),fields:keys.join(',')});const data=await json('/api/media/advanced-search/options?'+q,controller.signal);
+    // 요청한 항목만 기억한다(응답에 다른 항목이 있어도 쓰지 않는다).
+    const received=Object.fromEntries(keys.map(key=>[key,data.options?.[key]||[]]));for(const key of keys)remember(optionsKey(type,filters,key),received[key],generation);
+    if(session!==serial||scope!==optionScope||openedType!==state.currentLibraryType)return;
+    applyOptions(keys,received,announce,job.prunes);
   }catch(e){if(session!==serial||scope!==optionScope)return;if(e.name==='AbortError'&&!timedOut)return;const reason=timedOut?'advanced_search.timeout_short':'advanced_search.load_failed_short';for(const key of keys){optionState[key]='error';renderChoices(key,false,reason);}say(timedOut?'advanced_search.options_timeout':'advanced_search.options_failed',undefined,timedOut?null:e.data);}
   finally{clearTimeout(timeout);optionJobs.delete(job);if(session===serial)updateBusy();}
 }
@@ -145,12 +174,22 @@ async function open(){
   for(const key of ['categories','publisher','publication_status','genre','tags','rating'])renderChoices(key,true);
   const modes=el('div',undefined,'advanced-modes');for(const key of ['genre','tags']){const row=el('label');row.append(tx('span','advanced_search.mode_'+key),' ');const select=el('select');select.name=key;select.setAttribute('aria-label',t('advanced_search.mode_'+key));for(const [value,text]of [['and','advanced_search.mode_and'],['or','advanced_search.mode_or']]){const opt=tx('option',text);opt.value=value;select.append(opt);}select.value=draft[key+'_mode'];select.addEventListener('change',()=>draft[key+'_mode']=select.value);row.append(select);modes.append(row);}form.append(modes);
   message=el('p','','advanced-message');message.setAttribute('role','status');note=['',{}];submit=tx('button','common.search','advanced-submit');submit.type='submit';submit.disabled=true;
-  const actions=el('div',undefined,'advanced-actions');const reset=tx('button','common.reset','advanced-reset');reset.type='button';reset.addEventListener('click',resetSearch);actions.append(reset,submit);
+  const actions=el('div',undefined,'advanced-actions');const reset=tx('button','common.reset','advanced-reset');reset.type='button';reset.addEventListener('click',resetSearch);
+  // 카테고리 목록을 못 받으면 보이는 '다시 시도'. 창을 닫지 않고 입력값을 둔 채 다시 받는다.
+  retry=tx('button','common.retry','advanced-retry');retry.type='button';retry.dataset.role='advanced-retry';retry.hidden=true;retry.addEventListener('click',()=>loadCategories());actions.append(retry,reset,submit);
   // 패널을 열면 바로 첫 입력칸으로 초점을 옮긴다(목록을 기다리지 않는다). Escape나 닫기는 상세검색 버튼으로 돌려준다.
   form.append(message,actions);panel.hidden=false;button.setAttribute('aria-expanded','true');position();form.querySelector('input')?.focus();
-  const current=++serial;request?.abort();const controller=new AbortController();request=controller;let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;controller.abort();},30_000);
-  try{const data=await json('/api/media/libraries?type='+openedType,controller.signal);if(current!==serial)return;choices.categories=(data.libraries||[]).map(l=>({value:String(l.id),label:l.name}));const allowed=new Set(choices.categories.map(v=>v.value));for(const key of ['categories',ex('categories')])draft[key]=draft[key].filter(v=>allowed.has(v));renderChoices('categories');librariesState='ready';updateBusy();await ensureOptions(wantedOptions(),true);if(!panel.hidden&&!panel.contains(document.activeElement)&&[document.body,null].includes(document.activeElement))form.querySelector('input')?.focus();}
-  catch(e){if(current!==serial)return;if(e.name==='AbortError'&&!timedOut)return;librariesState='failed';busy=false;submit.disabled=false;for(const key of ['categories','publisher','publication_status','genre','tags','rating'])renderChoices(key,false,timedOut?'advanced_search.timeout_short':'advanced_search.load_failed_short');say(timedOut?'advanced_search.libraries_timeout':'advanced_search.libraries_failed',undefined,timedOut?null:e.data);}
+  ++serial;const known=reused('libraries:'+openedType);
+  if(known){applyCategories(known);await ensureOptions(wantedOptions(),true);}else await loadCategories();
+}
+function applyCategories(list){choices.categories=list.map(v=>({...v}));const allowed=new Set(list.map(v=>v.value));for(const key of ['categories',ex('categories')])draft[key]=draft[key].filter(v=>allowed.has(v));renderChoices('categories');librariesState='ready';retry.hidden=true;updateBusy();}
+// 카테고리 목록(이름만, 수는 받지 않는다)을 받는다. 실패하면 '다시 시도'를 보이고, 누르거나 항목을 펼치면 창을 닫지 않고 다시 받는다.
+async function loadCategories(){
+  const session=serial,type=openedType;request?.abort();const controller=new AbortController();request=controller;let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;controller.abort();},30_000);
+  const refocus=document.activeElement===retry;if(librariesState==='failed'){for(const key of ['categories',...optionKeys])renderChoices(key,true);say('');}
+  librariesState='loading';retry.hidden=true;updateBusy();const generation=reuseGeneration;
+  try{const data=await json(`/api/media/libraries?type=${type}&counts=0`,controller.signal);if(session!==serial||request!==controller)return;const list=(data.libraries||[]).map(l=>({value:String(l.id),label:l.name}));remember('libraries:'+type,list,generation);applyCategories(list);await ensureOptions(wantedOptions(),true);if(!panel.hidden&&!panel.contains(document.activeElement)&&[document.body,null].includes(document.activeElement))form.querySelector('input')?.focus();}
+  catch(e){if(session!==serial||request!==controller)return;if(e.name==='AbortError'&&!timedOut)return;librariesState='failed';busy=false;submit.disabled=false;for(const key of ['categories',...optionKeys])renderChoices(key,false,timedOut?'advanced_search.timeout_short':'advanced_search.load_failed_short');say(timedOut?'advanced_search.libraries_timeout':'advanced_search.libraries_failed',undefined,timedOut?null:e.data);retry.hidden=false;if(refocus)retry.focus();}
   finally{clearTimeout(timeout);}
 }
 export function initAdvancedSearch(){
@@ -161,8 +200,8 @@ export function initAdvancedSearch(){
   button.addEventListener('click',open);window.addEventListener('resize',position);
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!panel.hidden){e.preventDefault();e.stopPropagation();close();}},true);
   document.addEventListener('pointerdown',e=>{if(!panel.hidden&&!e.composedPath().includes(panel)&&!e.composedPath().includes(button))close();});
-  window.addEventListener('bookoasis:advanced-search-changed',()=>{if(!panel.hidden&&openedType!==state.currentLibraryType)close();renderActive();});
-  document.addEventListener('i18nReady',relabel);window.addEventListener('bookoasis_language_changed',relabel);
+  window.addEventListener('kiwiki:advanced-search-changed',()=>{if(!panel.hidden&&openedType!==state.currentLibraryType)close();renderActive();});
+  document.addEventListener('i18nReady',relabel);window.addEventListener('kiwiki_language_changed',relabel);
   renderActive();
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initAdvancedSearch);else initAdvancedSearch();

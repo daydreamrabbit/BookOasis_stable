@@ -26,8 +26,9 @@ class BookScanRepository:
         return dict(row) if row else None
 
     @staticmethod
-    def update_book_scanned_metadata(db_type, book_id, series_name, cover_image, meta):
-        """스캐너 탐색 결과를 도서 메타데이터에 반영"""
+    def update_book_scanned_metadata(db_type, book_id, series_name, cover_image, meta, library_id=None):
+        """스캐너 탐색 결과를 도서 메타데이터에 반영. library_id(책을 찾은 서재)를 주면
+        책의 서재를 삭제·이동하는 중일 때 쓰지 않고 LibraryNotWritable을 낸다."""
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
         try:
@@ -118,6 +119,10 @@ class BookScanRepository:
             save_book_uci(cursor, book_id, meta.get('uci'), placeholder='?')
             from services.scan_delivery import record_selected
             record_selected(cursor, book_id)
+            if library_id is not None:
+                # 삭제·이동이 그사이 서재를 가져갔으면 아무것도 남기지 않는다(커밋 직전 확인).
+                from repositories.category_lifecycle import require_book_library_writable
+                require_book_library_writable(cursor, book_id, library_id)
             conn.commit()
             return True
         except Exception as e:
@@ -127,14 +132,21 @@ class BookScanRepository:
             conn.close()
 
     @staticmethod
-    def fill_empty_book_metadata(db_type, book_id, fields):
+    def fill_empty_book_metadata(db_type, book_id, fields, library_id=None):
         """파일 내장 메타데이터로 도서의 "비어 있는" 컬럼만 채운다(덮어쓰지 않음, 잠긴 도서는 무변경).
-        채운 컬럼 이름 목록을 반환한다."""
+        채운 컬럼 이름 목록을 반환한다. library_id는 update_book_scanned_metadata와 같다."""
         candidates = sanitize_fill_candidates(fields)
         if not candidates and not (fields or {}).get('uci'):
             return []
         conn = database.get_connection(db_type)
         cursor = conn.cursor()
+
+        def commit():
+            if library_id is not None:
+                from repositories.category_lifecycle import require_book_library_writable
+                require_book_library_writable(cursor, book_id, library_id)
+            conn.commit()
+
         try:
             filled = []
             if (fields or {}).get('uci'):
@@ -142,7 +154,7 @@ class BookScanRepository:
                 if save_book_uci(cursor, book_id, fields['uci'], placeholder='?', only_if_empty=True):
                     filled.append('uci')
             if not candidates:
-                conn.commit()
+                commit()
                 return filled
             columns = list(candidates)
             cursor.execute(
@@ -151,11 +163,11 @@ class BookScanRepository:
             )
             row = cursor.fetchone()
             if not row or int(row['is_locked'] or 0) == 1:
-                conn.commit()
+                commit()
                 return filled
             to_fill = [column for column in columns if is_empty_value(column, row[column])]
             if not to_fill:
-                conn.commit()
+                commit()
                 return filled
             # SELECT와 UPDATE 사이에 다른 쓰기가 끼어들어도 덮어쓰지 않도록 UPDATE에도 같은 조건을 둔다.
             assignments = ', '.join(
@@ -166,7 +178,7 @@ class BookScanRepository:
                 f"UPDATE books SET {assignments} WHERE id = ? AND COALESCE(metadata_locked, 0) = 0",
                 tuple(candidates[column] for column in to_fill) + (book_id,)
             )
-            conn.commit()
+            commit()
             return filled + to_fill
         except Exception:
             conn.rollback()

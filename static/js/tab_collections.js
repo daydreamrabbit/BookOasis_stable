@@ -17,7 +17,7 @@ const currentDbType = () => state.currentLibraryType || 'general';
 const collectionsUrl = (dbType, path = '') => `/api/v1/collections${path}?db_type=${dbType}`;
 
 // ── 글자 ──
-// 화면과 대화상자의 글자는 언어 팩(collections 절)에서 고른다. 언어를 바꾸면(bookoasis_language_changed) 다시 번역할 수
+// 화면과 대화상자의 글자는 언어 팩(collections 절)에서 고른다. 언어를 바꾸면(kiwiki_language_changed) 다시 번역할 수
 // 있도록 요소에 키를 적어 둔다: data-coll-label(키), data-coll-label-attr(글자 대신 채울 속성들, 띄어 써서 여럿.
 // 예: "title aria-label"). 컬렉션·작품 이름 같은 값은 글자나 속성으로만 들어간다.
 // 값은 마크업에서 data-coll-label-vars(JSON)로 건네받아 labelValues로 옮기고 속성은 지운다. 속성에 남겨 두면
@@ -83,7 +83,7 @@ function applyCollectionsHeader() {
   }
 }
 
-window.addEventListener('bookoasis_language_changed', () => {
+window.addEventListener('kiwiki_language_changed', () => {
   applyCollectionLabels(document);
   applyCollectionsHeader();
 });
@@ -547,7 +547,7 @@ export async function renderCollectionDetail(collectionId) {
 // 다른 종류의 같은 번호 컬렉션을 건드리지 않도록 아무것도 보내지 않고 닫는다.
 const openCollectionDialogs = new Set();
 
-window.addEventListener('bookoasis:session-change', (event) => {
+window.addEventListener('kiwiki:session-change', (event) => {
   const libraryType = event.detail?.libraryType;
   [...openCollectionDialogs].forEach((dialog) => {
     if (dialog.dbType !== libraryType) dialog.close();

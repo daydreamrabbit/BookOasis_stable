@@ -95,6 +95,17 @@ def _save_report_unless_saved(library_id, library_errors, result_summary, db_typ
         print(f"[Scanner ERROR] Scan report save failed: {report_err}")
 
 
+def _require_open_library(db_type, library_id):
+    """Refuse to start in a library that a category delete or move owns.
+
+    Book scans check again in the engine before each commit. The audiobook and video
+    pipelines check in their save step."""
+    from repositories.category_lifecycle import LibraryNotWritable, library_writable
+    if not library_writable(db_type, library_id):
+        print(f"[ScannerEngine] Library {library_id} ({db_type}) is being deleted or moved. The scan does not start.")
+        raise LibraryNotWritable()
+
+
 @scanner_print_control_decorator
 def scan_library(db_path, library_id, physical_path, force=False, skip_vfs_refresh=False, progress_callback=None, cancel_event=None):
     """Scan library path and sync DB with file system (force full reindex if force=True).
@@ -114,6 +125,7 @@ def scan_library(db_path, library_id, physical_path, force=False, skip_vfs_refre
         'adult' if 'adult' in os.path.basename(db_path) else
         'general'
     )
+    _require_open_library(db_type, library_id)
     is_remote = any(is_remote_path(p) for p in target_paths)
     hdd_aggressive_warmup = _is_hdd_aggressive_warmup_enabled(db_type)
     use_aggressive_warmup = bool(hdd_aggressive_warmup and not is_remote)
@@ -271,7 +283,6 @@ def scan_library_path(
     allow_missing=True,
     gdrive_listing=None,
     moves_reconciled=False,
-    emit_plugin_hook=True,
 ):
     """Scan a single book/series subfolder within a library and register just those books
     (used by the 'add one book/series then scan it in' API, as opposed to a full periodic scan)."""
@@ -288,6 +299,10 @@ def scan_library_path(
         'adult' if 'adult' in os.path.basename(db_path) else
         'general'
     )
+
+    if db_type in ('audiobook', 'video'):
+        # Book scans check in the engine, on the scan connection.
+        _require_open_library(db_type, library_id)
 
     from utils.drive_helper import is_gdrive_url
     is_gdrive = is_gdrive_url(target_path)
@@ -312,7 +327,7 @@ def scan_library_path(
         from services.audiobook_scanner import scan_audiobook_library
         scan_audiobook_library(target_path, library_id=library_id, force=force)
         print(f"[Scanner-Audiobook] 🎧 Audiobook single-path scan completed for library_id={library_id}")
-        if force and emit_plugin_hook:
+        if force:
             from tools.scanner.engine import _queue_scan_completed_plugin_hook
             _queue_scan_completed_plugin_hook(db_type, {
                 'db_type': db_type,
@@ -329,7 +344,7 @@ def scan_library_path(
         from services.video_scanner import scan_video_library
         scan_video_library(target_path, library_id=library_id, force=force)
         print(f"[Scanner-Video] 🎬 Video single-path scan completed for library_id={library_id}")
-        if force and emit_plugin_hook:
+        if force:
             from tools.scanner.engine import _queue_scan_completed_plugin_hook
             _queue_scan_completed_plugin_hook(db_type, {
                 'db_type': db_type,
@@ -357,7 +372,6 @@ def scan_library_path(
                 allow_missing=allow_missing,
                 gdrive_listing=gdrive_listing,
                 moves_reconciled=moves_reconciled,
-                emit_plugin_hook=emit_plugin_hook,
                 result_summary=result_summary,
             )
     finally:

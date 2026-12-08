@@ -6,7 +6,10 @@ import { ensureJSZip } from './utils/script_loader.js';
 import { readOpenViewerSession, forgetOpenViewer } from './viewer/open_session.js';
 import * as api from './api.js';
 import { openBookDetail, goBackToList } from './modal.js';
-import { matchesRetainedDetailHistory, restoreBehindDetail } from './detail/history_navigation.js';
+import {
+  matchesRetainedDetailHistory, restoreBehindDetail, allowHistoryLeaveFromDetail, consumeDetailReturn, currentHistoryIndex,
+  mayLeaveVisibleDetail,
+} from './detail/history_navigation.js';
 import { updateCurrentCategoryIndicator } from './category_indicator.js';
 import { openReader, closeMediaViewer, toggleFullscreenViewer, setComicFitMode, changeFontSize, toggleReaderTheme, initKeyboardListener, nextComicPage, prevComicPage, nextPdfPage, prevPdfPage, epubPrevPage, epubNextPage, prevTxtPage, nextTxtPage, flushProgress } from './reader_loader.js';
 import { switchActiveView } from './view_manager.js';
@@ -86,7 +89,7 @@ function initLibraryShellDelegation() {
 
   document.addEventListener('click', (event) => {
     const target = event && event.target && typeof event.target.closest === 'function'
-      ? event.target.closest('[data-role="mobile-brand-home"], [data-role="sidebar-category-static"], [data-role="desktop-sidebar-toggle"], [data-role="library-search-action"], [data-role="library-open-filter"], [data-role="library-sort-toggle"], [data-role="library-type-collapse"], [data-role="library-type-toggle"], [data-role="grouping-mode-toggle"], [data-role="library-filter-reset"], [data-role="detail-back-to-list"]')
+      ? event.target.closest('[data-role="mobile-brand-home"], [data-role="sidebar-category-static"], [data-role="desktop-sidebar-toggle"], [data-role="library-search-action"], [data-role="library-open-filter"], [data-role="library-sort-toggle"], [data-role="library-type-collapse"], [data-role="library-type-toggle"], [data-role="grouping-mode-toggle"], [data-role="library-filter-reset"]')
       : null;
     if (!target) return;
 
@@ -124,9 +127,6 @@ function initLibraryShellDelegation() {
     if (role === 'library-filter-reset') {
       return window.resetAllFilters?.();
     }
-    if (role === 'detail-back-to-list') {
-      return goBackToList();
-    }
   }, true);
 
   document.addEventListener('keydown', (event) => {
@@ -134,6 +134,8 @@ function initLibraryShellDelegation() {
     const target = event.target?.closest?.('[data-role="mobile-brand-home"]');
     if (!target) return;
     event.preventDefault();
+    // 마우스 클릭은 내장 상세가 묻는다. 키보드도 저장하지 않은 편집이 있으면 먼저 묻는다.
+    if (!mayLeaveVisibleDetail()) return;
     selectCategory('home');
   });
 
@@ -187,7 +189,7 @@ function recoverTopCategoryUiAfterBack() {
   }
 
   // 스크롤 복구 판정을 .library-header(검색/필터 카드) 하나만으로 하면, 그보다 더 위에
-  // 있는 .sidebar-header-wrapper(BookOasis 로고+햄버거)가 화면 밖으로 스크롤됐어도
+  // 있는 .sidebar-header-wrapper(Kiwiki 로고+햄버거)가 화면 밖으로 스크롤됐어도
   // .library-header 자체는 아직 화면 안에 남아있어 복구 조건을 못 만족하는 경우가
   // 있었다(실사용자 리포트로 확인: headerRect.top이 -30~-59까지 나가는데도 복구가
   // 트리거 안 됨). html/body가 overflow:hidden이라도 iOS Safari는 키보드 표시/숨김,
@@ -352,6 +354,8 @@ function normalizeMediaType(val) {
 
 // 메인 초기화 함수
 async function initTabMediaLibrary() {
+  // 공개 설정은 언어팩과 상관없으니 사전을 기다리는 동안 받아 둔다(아래 loadInitialSystemSettings가 쓴다).
+  api.prefetchPublicUiSettings();
   // index.html의 i18n 초기화도 DOMContentLoaded에서 비동기로 실행된다. 사전이 준비되기
   // 전에 사이드바를 다시 그리면 번역 키가 그대로 노출됐다가 API 응답 후 또 바뀐다.
   if (!window.i18nReady) {
@@ -405,6 +409,17 @@ async function initTabMediaLibrary() {
   initLibraryTypeHotkeys();
 
   window.addEventListener('popstate', async (event) => {
+    // 머무르기를 골라 상세 기록으로 되돌아온 것이다. 상세와 편집을 그대로 둔다.
+    if (consumeDetailReturn(event.state)) return;
+    // 상세에 저장하지 않은 편집이 있으면 떠나기 전에 묻는다. 머무르기를 고르면 상세와 그 기록을 그대로 둔다.
+    const leavingDetail = document.getElementById('book-detail-view');
+    const openViewer = document.getElementById('media-viewer-modal');
+    if (!allowHistoryLeaveFromDetail({
+      detailVisible: !!leavingDetail && getComputedStyle(leavingDetail).display !== 'none',
+      viewerOpen: !!openViewer && (openViewer.style.display === 'flex' || openViewer.dataset.pendingHistoryClose === 'true'),
+      nextState: event.state,
+      entry: state.detailHistoryEntry,
+    })) return;
     recoverTopCategoryUiAfterBack();
     // 필터 조건은 URL에 포함하지 않는 일시적인 목록 상태다. 브라우저
     // 뒤로가기·다른 화면 이동에서는 이전 상세의 태그 조건을 남기지 않는다.
@@ -452,6 +467,9 @@ async function initTabMediaLibrary() {
     if (canRestoreRetainedDetail) {
       switchActiveView('detail');
       handledDetailNavigation = true;
+      // 뷰어를 닫고 남아 있던 상세로 돌아왔다. 새로 고침으로 뷰어를 복원한 경우에는 상세가 아직 이 기록을
+      // 남기지 않았으므로 여기서 남긴다(저장하지 않은 편집의 뒤로 가기 확인).
+      state.detailHistoryEntry = { state: event.state, index: currentHistoryIndex() };
     }
     
     if (handledDetailNavigation) {
@@ -465,7 +483,7 @@ async function initTabMediaLibrary() {
       const targetLibraryId = event.state.libraryId || 'all';
       const searchQuery = String(event.state.searchQuery || '');
       state.advancedSearch = event.state.advancedSearch || null;
-      window.dispatchEvent(new Event('bookoasis:advanced-search-changed'));
+      window.dispatchEvent(new Event('kiwiki:advanced-search-changed'));
       restoreLibrarySearchQuery(searchQuery);
       const canReuseSearchResults = state.currentLibraryType === targetType
         && String(state.currentLibraryId || '') === String(targetLibraryId)
@@ -952,6 +970,8 @@ async function openLibrarySettings(options, navigationSerial) {
 }
 // 스마트 추천 모듈은 처음 열 때 불러온다. 한 번 불러온 뒤에만 떠날 때 그 요청을 끊는다(미리 불러오지 않는다).
 let smartRecommendModule = null;
+// 통계 화면도 처음 열 때 불러오고, 떠날 때 진행 중인 요청을 끊는다.
+let statsViewModule = null;
 
 export async function selectCategory(id, skipHistory = false, options = {}) {
   const navigationSerial = ++categoryNavigationSerial;
@@ -959,7 +979,13 @@ export async function selectCategory(id, skipHistory = false, options = {}) {
   if (id === 'smart_rec' && state.smartRecommendEnabled === false) {
     id = 'home';
   }
+  // The statistics plugin's old category tab (saved as the last view) opens the built-in view.
+  if (id === 'plugin_stats_dashboard') id = 'stats';
+  if (id === 'stats' && state.statsEnabled === false) {
+    id = 'home';
+  }
   if (id !== 'smart_rec') smartRecommendModule?.cancelSmartRecommendRequests();
+  if (id !== 'stats') statsViewModule?.cancelStatsRequests();
 
   // 장르/태그 빠른 검색은 현재 목록에만 적용한다. 다른 카테고리·검색·상세로
   // 이동하면 이전 조건이 다음 목록까지 남지 않도록 화면 상태를 정리한다.
@@ -1135,6 +1161,24 @@ export async function selectCategory(id, skipHistory = false, options = {}) {
   } else if (id === 'plugins') {
     switchActiveView('plugins');
     loadDashboardPlugins();
+  } else if (id === 'stats') {
+    import('./stats_view.js').then(async (mod) => {
+      statsViewModule = mod;
+      await mod.loadStatsStyles();
+      if (navigationSerial !== categoryNavigationSerial) return;
+      switchActiveView('stats');
+      mod.renderStatsView();
+    }).catch((error) => {
+      console.error('[Stats] view assets failed to load', error);
+      const body = document.querySelector('#library-stats-view [data-role="stats-body"]');
+      if (body && navigationSerial === categoryNavigationSerial) {
+        switchActiveView('stats');
+        renderState(body, {
+          kind: 'error', titleKey: 'common.component_load_failed',
+          actions: [{ id: 'retry', labelKey: 'common.retry', onClick: () => selectCategory('stats', true) }],
+        });
+      }
+    });
   } else if (id.startsWith('plugin_')) {
     const pluginId = id.replace('plugin_', '');
     mountCategoryPluginUI(pluginId);
@@ -1174,6 +1218,8 @@ window.refreshBooksListIfStale = refreshBooksListIfStale;
 window.openReader = openReader;
 window.openBookDetail = openBookDetail;
 window.goBackToList = goBackToList;
+// 검색 Enter와 서재 종류 단축키(search_shortcut_manager.js)가 상세를 떠나기 전에 묻는다.
+window.mayLeaveVisibleDetail = () => mayLeaveVisibleDetail();
 window.invalidateBookListAfterScan = invalidateBookListAfterScan;
 window.refreshBooksListIfStale = refreshBooksListIfStale;
 window.setComicFitMode = setComicFitMode;
@@ -1193,7 +1239,7 @@ window.toggleLibrarySort = toggleLibrarySort;
 window.resumeSeries = resumeSeries;
 
 document.addEventListener('DOMContentLoaded', () => {
-  initializeOnce('__bookoasisLibraryBoot', initTabMediaLibrary)
+  initializeOnce('__kiwikiLibraryBoot', initTabMediaLibrary)
     .catch((error) => {
       console.error('[Library-Init] 초기 화면 구성 실패:', error);
     })

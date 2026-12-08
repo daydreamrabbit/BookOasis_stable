@@ -1,5 +1,5 @@
 // Vendored from https://github.com/supertone-inc/supertonic web/helper.js @1e9799e (MIT, see LICENSE).
-// Only change: the onnxruntime-web import points at BookOasis's COEP-enabled ORT route.
+// Only change: the onnxruntime-web import points at Kiwiki's COEP-enabled ORT route.
 import * as ort from '/tts/ort/ort.all.min.mjs';
 export { ort };
 

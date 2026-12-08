@@ -35,7 +35,9 @@ def _protect_settings_operations(response):
     return response
 
 
-@settings_bp.get('/api/reader-apps/bookoasis.apk')
+@settings_bp.get('/api/reader-apps/kiwiki.apk')
+# Links and bookmarks made before the product was renamed use the former file name.
+@settings_bp.get('/api/reader-apps/bookoasis.apk')  # kiwiki-rename: keep
 @login_required
 def download_reader_extension():
     """Download the original signed reader extension bundled with this release."""
@@ -49,7 +51,7 @@ def download_reader_extension():
         package,
         mimetype='application/vnd.android.package-archive',
         as_attachment=True,
-        download_name='BookOasis-Reader-1.4.34-debug.apk',
+        download_name='Kiwiki-Reader-1.4.34-debug.apk',
         conditional=True,
     )
     response.cache_control.private = True
@@ -89,6 +91,8 @@ PUBLIC_UI_SETTING_KEYS = (
     'TAG_FILTER_SEARCH_SCOPE_ALL',
     'SHOW_TXT_NO_COVER_INFO_BANNER',
     'SHOW_SIDEBAR_CATEGORY_ALL',
+    'STATS_ENABLED',
+    'SHOW_SIDEBAR_STATS',
     'HDD_AGGRESSIVE_WARMUP',
     'AUDIO_MINI_PLAYER_MODE',
     'AUDIO_RIGHT_DOCK_DIM_ENABLED',
@@ -105,6 +109,7 @@ PUBLIC_UI_SETTING_KEYS = (
     'DETAIL_VIEW_PROVIDER_ADULT',
     'DETAIL_VIEW_PROVIDER_AUDIOBOOK',
     'DETAIL_VIEW_PROVIDER_VIDEO',
+    'RATINGS_ENABLED',
 )
 
 # 사용자가 자신의 계정에서 개인화(override)할 수 있는 설정 키.
@@ -128,6 +133,7 @@ USER_OVERRIDABLE_SETTING_KEYS = (
     'AUDIO_MINI_PLAYER_MODE',
     'AUDIO_RIGHT_DOCK_DIM_ENABLED',
     'SHOW_SIDEBAR_CATEGORY_ALL',
+    'SHOW_SIDEBAR_STATS',
     'HIDE_COMPLETED_IN_HISTORY',
     'TAG_FILTER_SEARCH_SCOPE_ALL',
     'SHOW_TXT_NO_COVER_INFO_BANNER',
@@ -283,6 +289,10 @@ def update_system_setting():
             return request_rejection(400, 'db_pool_size_invalid', 'api.err_db_pool_size_range',
                                      invalid_field='value')
 
+    if key == 'RATINGS_ENABLED' and value not in ('0', '1'):
+        return request_rejection(400, 'ratings_enabled_invalid', 'api.settings_update.invalid_ratings_enabled',
+                                 invalid_field='value')
+
     if key == 'COVER_STORAGE_ROOT' and value and not os.path.isabs(value):
         return request_rejection(400, 'cover_storage_root_invalid', 'api.settings_update.invalid_cover_root',
                                  invalid_field='value')
@@ -423,14 +433,23 @@ def get_custom_themes():
 def get_custom_themes_css():
     """검증 통과한 커스텀 테마들을 [data-app-theme="id"] CSS 블록으로 렌더링."""
     try:
-        from services.custom_theme_service import generate_css
+        from services.custom_theme_service import css_version, generate_css
 
-        response = Response(generate_css(), mimetype='text/css')
+        css = generate_css()
+        version = css_version(css)
+        response = Response(css, mimetype='text/css')
         response.cache_control.private = True
-        response.cache_control.no_cache = True
-        response.cache_control.must_revalidate = True
+        if request.args.get('v') == version:
+            # 첫 화면은 지금 내용의 지문을 붙여 부른다(core.py custom_themes_css_url). 같은 URL은 내용이 같다.
+            response.cache_control.max_age = 31536000
+            response.cache_control.immutable = True
+        else:
+            response.cache_control.no_cache = True
+            response.cache_control.must_revalidate = True
         response.vary.add('Cookie')
-        return response
+        # 내용이 그대로면 304로 본문 없이 답한다.
+        response.set_etag(version)
+        return response.make_conditional(request)
     except Exception as error:
         return failure_response(error, 500, 'custom_themes_css_failed', 'api.settings_operations.themes_failed')
 

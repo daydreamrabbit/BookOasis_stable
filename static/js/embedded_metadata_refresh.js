@@ -135,7 +135,7 @@ export function openEmbeddedMetadataRefresh(type, bookIds, scope = 'book', onUpd
   const showText = text => show(() => body.replaceChildren(node('p', 'embedded-refresh-message', text())));
 
   const onLanguage = () => { applyStaticTexts(modal, { title, scope }); render(); };
-  window.addEventListener('bookoasis_language_changed', onLanguage);
+  window.addEventListener('kiwiki_language_changed', onLanguage);
 
   // Tab은 대화상자 안에서만 돌고, 뒤 화면은 inert가 되며, Escape와 닫기는 열었던 카드로 포커스를 돌려준다.
   const release = activateFocusTrap(modal, {
@@ -149,7 +149,7 @@ export function openEmbeddedMetadataRefresh(type, bookIds, scope = 'book', onUpd
     if (busy || closed) return;
     closed = true;
     requestController?.abort();
-    window.removeEventListener('bookoasis_language_changed', onLanguage);
+    window.removeEventListener('kiwiki_language_changed', onLanguage);
     release();
     modal.remove();
     // 적용 뒤 목록이 다시 그려져 카드가 바뀌었으면 같은 책의 새 카드로 간다.

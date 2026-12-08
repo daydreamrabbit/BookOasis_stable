@@ -87,7 +87,7 @@ export function createAudioPlaybackEngine() {
 
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track ? track.title : meta.series_name,
-      artist: meta.author || 'BookOasis',
+      artist: meta.author || 'Kiwiki',
       album: meta.series_name || 'Audiobook',
       artwork: meta.cover_image ? [{ src: meta.cover_image }] : []
     });

@@ -1,9 +1,9 @@
 @echo off
-title BookOasis Media Server
+title Kiwiki Media Server
 setlocal enabledelayedexpansion
 
 echo ====================================================
-echo  BookOasis Media Server - Windows Startup Utility
+echo  Kiwiki Media Server - Windows Startup Utility
 echo ====================================================
 echo.
 
@@ -16,7 +16,7 @@ chcp 65001 >nul
 set "PYTHONUTF8=1"
 
 :: 단일 프로세스 실행(Windows)에서 큐 처리 워커를 함께 기동
-set "BOOKOASIS_ENABLE_EMBEDDED_WORKER=true"
+set "KIWIKI_ENABLE_EMBEDDED_WORKER=true"
 
 :: 1. 필수 물리 디렉토리 생성
 echo [*] 필수 디렉토리 확인 및 생성 중...
@@ -50,7 +50,7 @@ if exist requirements.txt (
 
 :: 3. 미디어 서버 구동 (waitress를 사용하여 5930 포트로 실행)
 echo.
-echo [+] BookOasis 미디어 서버 구동 성공!
+echo [+] Kiwiki 미디어 서버 구동 성공!
 echo     웹 브라우저를 열고 http://localhost:5930 에 접속해 주세요.
 echo     (이 창을 닫으면 서버가 안전하게 종료됩니다.)
 echo.

@@ -7,12 +7,12 @@ import re
 import mimetypes
 import urllib.parse
 from pathlib import Path
-from flask import Blueprint, request, Response, jsonify, send_file, session, g
+from flask import Blueprint, request, Response, jsonify, send_file, session
 from werkzeug.exceptions import RequestedRangeNotSatisfiable
 from services.reading_progress_service import ReadingProgressService
 from services.stream_service import StreamService
-from api.reader_requests import (BOOK_KINDS, MEDIA_KINDS, ReaderInput, edition_ids, id_list, integer, progress_values,
-                                 selected_book, selected_scope, unavailable, web_reader)
+from api.reader_requests import (BOOK_KINDS, MEDIA_KINDS, ReaderInput, edition_ids, id_list, integer, progress_book,
+                                 progress_values, selected_book, selected_scope, unavailable, web_reader)
 from api.auth import login_required, check_adult_permission, check_book_rating_permission, admin_required
 from utils.http_errors import failure_response, request_rejection
 from utils.safe_file_response import stream_file_safely
@@ -21,42 +21,6 @@ import database
 import hashlib
 
 stream_bp = Blueprint('media_stream', __name__)
-
-
-@stream_bp.before_app_request
-def _guard_progress_mutations():
-    """Serialize progress writes with category moves and deletion cleanup."""
-    if request.method != 'POST' or 'user_id' not in session:
-        return
-    blueprint = (request.blueprint or '').rsplit('.', 1)[-1]
-    handler = (request.endpoint or '').rsplit('.', 1)[-1]
-    media_handlers = {
-        'save_viewer_progress', 'mark_book_as_read',
-        'mark_book_as_unread', 'mark_series_as_completed',
-    }
-    audiovisual = {
-        ('audiobook_api', 'audiobook_progress_api'),
-        ('video_api', 'video_progress_api'),
-    }
-    if not ((blueprint == 'media_stream' and handler in media_handlers)
-            or (blueprint, handler) in audiovisual):
-        return
-
-    from utils.category_operation_lock import operation_guard
-    guard = operation_guard()
-    try:
-        guard.__enter__()
-    except TimeoutError:
-        return jsonify(success=False, error='카테고리 정리 작업 중입니다. 잠시 후 다시 시도해 주세요.'), 503
-    g.category_progress_guard = guard
-
-
-@stream_bp.teardown_app_request
-def _release_progress_mutation_guard(error):
-    guard = g.pop('category_progress_guard', None)
-    if guard is not None:
-        guard.__exit__(type(error) if error else None, error,
-                       error.__traceback__ if error else None)
 
 
 BASE_DIR  = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -512,7 +476,7 @@ def _read_uploaded_cover(ref, resolve_owner=None, *, thumbnail=False, scanned=No
 
     account = current_opds_account()
     if not account:
-        return unauthorized_response('BookOasis')
+        return unauthorized_response('Kiwiki')
     try:
         owner = resolve_owner(ref) if resolve_owner else None
         if owner:
@@ -707,10 +671,12 @@ def list_custom_fonts():
 @login_required
 @web_reader(beacon=True)
 def save_viewer_progress(kind, user_id, data):
-    book_id, _ = selected_book(kind, user_id, data.get('book_id'))
+    kind, book_id = progress_book(kind, user_id, data.get('book_id'))
     page, total, epub, urgent = progress_values(data)
     persisted = StreamService.record_progress(kind, book_id, page, total, user_id=user_id,
                                                epub_session=epub, flush_immediately=urgent)
+    if persisted is None:
+        raise ReaderInput('api.err_book_not_found', 404)
     if urgent and not persisted:
         return unavailable(RuntimeError('progress flush'))
     return jsonify(success=True)
@@ -731,6 +697,13 @@ def get_viewer_progress_state(kind, user_id, data):
 @login_required
 @web_reader(MEDIA_KINDS)
 def mark_book_as_unread(kind, user_id, data):
+    if kind in BOOK_KINDS and data.get('scope', 'book') == 'book':
+        # One book is found like a progress save: through a category move and while its
+        # library is being moved. The reply names the id the reader sent.
+        target = progress_book(kind, user_id, data.get('book_id'))
+        ReadingProgressService.mark_unread(*target, user_id=user_id)
+        return jsonify(success=True, affected_count=1, affected_book_ids=[integer(data.get('book_id'))],
+                       scope='book')
     book_id, row = selected_book(kind, user_id, data.get('book_id'))
     scope = selected_scope(kind, book_id, row, data)
     # A media title identifies a single audiobook/video. Its tracks/episodes
@@ -749,6 +722,11 @@ def mark_book_as_unread(kind, user_id, data):
 @login_required
 @web_reader(BOOK_KINDS + ('audiobook',))
 def mark_book_as_read(kind, user_id, data):
+    if kind in BOOK_KINDS and data.get('scope', 'book') == 'book':
+        count = ReadingProgressService.mark_read(*progress_book(kind, user_id, data.get('book_id')), user_id=user_id)
+        if not count:  # a category delete removed the book after the request found it
+            raise ReaderInput('api.err_book_not_found', 404)
+        return jsonify(success=True, affected_count=count, scope='book')
     book_id, row = selected_book(kind, user_id, data.get('book_id'))
     scope = selected_scope(kind, book_id, row, data)
     if scope == 'series' and kind in BOOK_KINDS:

@@ -1,13 +1,13 @@
 """Read-only, account-scoped profile lists and charts. No file access or scans."""
 from collections import Counter, defaultdict
 import hashlib
-import json
 import re
 
 import database
 from repositories.rated_series_page import _dir, _rating_expressions
 from repositories.series_metadata_utils import select_series_cover_row, _ordered_volume_rows
 from services.content_rating_service import ContentRatingService
+from services.rating_service import SERIES_IDENTITIES, series_hash
 from services.advanced_search_service import tokens, excluded_terms
 from utils.cover_helper import get_cover_image_with_t
 from utils.isbn import normalize_isbn
@@ -19,13 +19,14 @@ def _scope(row):
 
 
 def _rating(row, export):
-    if export['identity'] == 'adult_series':
-        raw = json.dumps([int(row['library_id']), str(row.get('series_name') or '')], ensure_ascii=False)
+    if export['identity'] in SERIES_IDENTITIES:
+        key = series_hash(row['library_id'], row.get('series_name'))
     else:
         title, author = (str(row.get(key) or '').strip() for key in ('series_name', 'author'))
         isbn = normalize_isbn(str(row.get('isbn') or '').strip())
         raw = 'isbn:' + isbn if isbn else ('ta:' + title + '|' + author if author else 't:' + title)
-    value = export['ratings'].get(hashlib.sha256(raw.encode()).hexdigest())
+        key = hashlib.sha256(raw.encode()).hexdigest()
+    value = export['ratings'].get(key)
     return float(value) if value is not None else None
 
 
@@ -38,7 +39,7 @@ def profile_library(user_id, include_adult=False, content_rating_max=18, include
         # Plugin exports may open their own connection; never hold a pool slot here.
         try:
             from services.plugin_rating_sort import ratings
-            export = ratings(db_type) if include_ratings else {'identity': 'book_key', 'ratings': {}}
+            export = ratings(db_type, user_id) if include_ratings else {'identity': 'book_key', 'ratings': {}}
         except Exception:
             export = {'identity': 'book_key', 'ratings': {}}
             rating_error = True

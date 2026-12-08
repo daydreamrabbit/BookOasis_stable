@@ -2,7 +2,7 @@
 """
 tools/export_category.py
 ------------------------------------------------
-BookOasis 카테고리(라이브러리) 메타데이터 및 커버 이미지 내보내기 (Export) CLI 도구
+Kiwiki 카테고리(라이브러리) 메타데이터 및 커버 이미지 내보내기 (Export) CLI 도구
 (단일 및 다중 물리 디렉토리 경로 & 다중 카테고리 일괄 내보내기 Batch Export 지원)
 """
 
@@ -530,7 +530,7 @@ def export_categories(db_type, raw_library_ids, output_path=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="BookOasis Category Export CLI Tool (Multi-path & Batch Export Supported)")
+    parser = argparse.ArgumentParser(description="Kiwiki Category Export CLI Tool (Multi-path & Batch Export Supported)")
     parser.add_argument("-d", "--db", choices=['general', 'adult', 'audiobook', 'video'], default='general', help="Target Database (general, adult, audiobook, video)")
     parser.add_argument("-l", "--library-id", nargs='+', required=True, help="Library ID(s) to export. Multiple IDs or comma-separated supported (e.g. -l 15 18 21)")
     parser.add_argument("-o", "--output", type=str, default=None, help="Output .oasis.zip file or destination directory path")

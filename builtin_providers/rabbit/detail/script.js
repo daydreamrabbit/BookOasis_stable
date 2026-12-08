@@ -1,9 +1,17 @@
-// Rabbit Plugins 상세 화면을 렌더링하고 BookOasis의 읽기·편집 API에 연결합니다.
+// Rabbit Plugins 상세 화면을 렌더링하고 Kiwiki의 읽기·편집 API에 연결합니다.
 (async function () {
   'use strict';
 
   const root = container.querySelector('.ds');
   if (!root) return;
+
+  // 이 상세가 문서에 있는 동안만 사는 신호. window·document처럼 상세보다 오래 사는 곳에 다는 리스너는 이 신호로 단다.
+  // 코어는 상세를 다시 그릴 때 #book-detail-view의 내용을 통째로 바꾸고(static/js/detail/index.js) 서재를 지우면 비운다.
+  // root와 함께 빠지는 부모가 아니라 그 화면을 지켜보다가 root가 빠지면 신호를 끊는다.
+  const mount = new AbortController();
+  const detachWatch = new MutationObserver(() => { if (!root.isConnected) mount.abort(); });
+  detachWatch.observe(root.closest('#book-detail-view') || document.body, { childList: true, subtree: true });
+  mount.signal.addEventListener('abort', () => detachWatch.disconnect(), { once: true });
 
   // Mouse drag supplements the browser's native touch/trackpad scrolling.
   // Delegate on the stable root so asynchronous shelf renders keep working.
@@ -180,19 +188,49 @@
     const withoutDescription = raw.split(/\s*작품\s*소개\s*[:：]/u, 1)[0].trim();
     return withoutDescription.replace(/^(?:(?:\[[^\]]+\]|\{[^}]+\})\s*)+/u, '').trim() || raw;
   };
+  // 메타데이터 제목만으로는 TXT 묶음 파일이 어느 회차까지인지 알 수 없으므로 카드 이름에 파일 이름 끝의
+  // 회차 범위(예: '1-351 (완결)')를 붙인다. 제목이 이미 그 범위로 끝나면 붙이지 않는다(빈 문자열).
+  const txtCardRange = (book) => {
+    if (![book?.title_alias, book?.metadata_title].some((value) => String(value || '').trim())) return '';
+    if (String(book?.file_format || '').trim().toLowerCase() !== 'txt') return '';
+    const range = fileChapterRange(book?.file_path);
+    const plain = (value) => String(value).replace(/\s+/g, ' ').trim();
+    // 제목이 같은 회차를 다른 꼴로 이미 보이면('작품 1-351화'에 '1-351 (완결)') 다시 붙이지 않는다.
+    const shown = fileChapterRange(title(book));
+    if (shown && range && shown.start === range.start && shown.end === range.end) return '';
+    return range && !plain(title(book)).endsWith(plain(range.text)) ? range.text : '';
+  };
+  // 작품 제목 비교용 키: 앞의 [출판사] 태그, 뒤의 [작가] 표시, 공백과 문장부호를 무시한다.
+  const titleKey = (value) => String(value || '').normalize('NFKC')
+    .replace(/^(?:(?:\[[^\]]+\]|\{[^}]+\})\s*)+/u, '').replace(/(?:\s*\[[^\[\]]*\])+\s*$/u, '')
+    .toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  // 시리즈 카드의 제목이 작품 제목(별칭·폴더 이름·원제, 또는 모든 파일이 같이 쓰는 메타데이터 제목)과
+  // 같은지. 같으면 카드는 그 제목을 되풀이하지 않고 회차 범위만 보인다.
+  function isWorkTitle(text) {
+    const key = titleKey(text);
+    if (!key) return false;
+    const shared = [...new Set(books.map((book) => titleKey(book?.metadata_title)))];
+    return [meta?.series_alias, meta?.series_name, meta?.localized_series, context?.seriesName,
+      shared.length === 1 ? shared[0] : ''].some((value) => value && titleKey(value) === key);
+  }
+  // 시리즈 카드 제목. TXT 묶음의 회차 범위가 없으면 이름 그대로, 제목이 작품 제목과 같으면 범위만
+  // (작품 제목은 화면 위에 이미 있다), 다르면 제목과 범위를 한 줄씩 둔다. hint는 마우스를 올렸을 때의 전체 이름.
+  function seriesCardTitle(book, label) {
+    const range = txtCardRange(book);
+    // 범위나 권만 남은 이름표에는 전체 제목을 마우스 올림 설명으로 단다.
+    if (!range) return label !== title(book) ? { text: label, hint: title(book) } : { text: label };
+    return isWorkTitle(title(book)) ? { text: range, hint: label } : { main: title(book), range, hint: label };
+  }
   const fileDisplayLabel = (book, index = 0, options = {}) => {
     // 권별 Title을 그대로 표시합니다. 권·화 그룹 이름과 정렬 번호는
     // 별도로 파일명에서 구하므로 부제에 숫자가 없어도 순서를 유지합니다.
     if (options.unit !== 'volume' && [book?.title_alias, book?.metadata_title]
       .some((value) => String(value || '').trim())) {
-      const format = String(book?.file_format || '').toLocaleLowerCase();
-      const fileName = String(book?.file_path || '').replace(/\\/g, '/').split('/').pop() || '';
-      const range = fileName.replace(/\.(?:txt|epub|epub3)$/iu, '').match(/\b\d{1,7}\s*[-~～–—−]\s*\d{1,7}(?:\s*(?:화|회))?(?:\s*(?:\([^)]*\)|\[[^\]]*\]|【[^】]*】))*\s*$/u);
-      if (format === 'txt' && range?.[0]) return title(book) + ' ' + range[0].trim();
-      return title(book);
+      const range = txtCardRange(book);
+      return range ? title(book) + ' ' + range : title(book);
     }
     const candidates = [book?.file_path, book?.title_alias, book?.title]
-      .map((value) => String(value || '').replace(/\\/g, '/').split('/').pop() || '')
+      .map(fileNameOf)
       .filter(Boolean);
     const sourceSuffix = /\s*\((?:리디|교보|예스(?:24)?|네이버|카카오|마나부|스캔|웹툰|레진|익헨|마블|일러스트|펌|확인)\)\s*(?:#\d+)?$/iu;
     const technicalSuffix = /\s*\[(?:\d{3,5}\s*[x×](?:\s*\d{2,5})?|\d{3,5}\s*[pP])\]\s*/gu;
@@ -203,6 +241,13 @@
       if (options.unit === 'volume') {
         const volumeMatch = base.match(volumeOnlyPattern);
         if (volumeMatch?.[1]) return volumeMatch[1].replace(/\s+/g, ' ').trim();
+      }
+      // 소설 서재에서 회차 범위로 끝나는 이름('작품 1-351 (완결)')은 앞부분이 작품 제목이면 'N권'처럼
+      // 범위만 쓴다. 작품 제목은 화면 위에 있으므로 카드마다 되풀이하지 않는다. 다른 제목(외전 등),
+      // 오디오북·동영상 트랙과 만화 파일 이름은 그대로 둔다.
+      const range = media || !isNovelKind() || volumeOnlyPattern.test(base) ? null : fileChapterRange(base);
+      if (range && isWorkTitle(base.slice(0, base.lastIndexOf(range.text)).replace(/[\s_\-–—~·:]+$/u, ''))) {
+        return range.text;
       }
       const match = base.match(volumePattern);
       if (match?.[1]) return match[1].replace(/\s+/g, ' ').trim();
@@ -321,28 +366,46 @@
     });
   }
 
-  function uniqueChapterNumbers() {
-    return [...new Set(books.map(chapterNumber).filter((value) => value > 0))].sort((a, b) => a - b);
+  function uniqueChapterNumbers(list = books) {
+    return [...new Set(list.map(chapterNumber).filter((value) => value > 0))].sort((a, b) => a - b);
   }
 
-  function webNovelEpisodeCount() {
+  // 파일 이름 끝의 회차 범위(예: '1-351화', '1-351 (완결)'). 보유 회차 계산과 TXT 카드 이름이 같은 규칙을 쓴다.
+  // 숫자에 붙은 줄표 바로 뒤의 숫자 쌍은 날짜·ISBN의 끝('2023-12-07', '…-567-8')이라 범위로 읽지 않고,
+  // 0회에서 시작하거나 거꾸로 된 범위도 버린다. 띄어 쓴 줄표 뒤('작품 2 - 1-100')는 서버의 회차 확인처럼 범위다.
+  // 경로의 파일 이름. 구글 드라이브 경로는 끝에 '?gid=<id>'가 붙으므로 그 앞까지만 본다.
+  function fileNameOf(value) {
+    return String(value || '').split('?gid=', 1)[0].replace(/\\/g, '/').split('/').pop() || '';
+  }
+
+  function fileChapterRange(name) {
+    const base = fileNameOf(name).replace(/\.(?:txt|epub3?|pdf|html?|mobi|azw3?)$/iu, '').trim();
+    const match = base.match(/(?<!\d)(?<!\d[-~～–—−])((\d{1,7})\s*[-~～–—−]\s*(\d{1,7})(?:\s*(?:화|회))?(?:\s*(?:\([^)]*\)|\[[^\]]*\]|【[^】]*】))*)\s*$/u);
+    if (!match) return null;
+    const start = Number(match[2]);
+    const end = Number(match[3]);
+    return start > 0 && end >= start && end <= 1000000 ? { text: match[1].trim(), start, end } : null;
+  }
+
+  const bookFileNames = (book) => [book?.file_path, book?.file_name, book?.filename, book?.title_alias, book?.title]
+    .map(fileNameOf)
+    .filter(Boolean);
+
+  // 'N화' 파일의 회차 번호. 메타데이터 번호가 없으면 파일 이름에서 읽는다.
+  const episodeNumber = (book) => chapterNumber(book) || Number(bookFileNames(book)
+    .map((name) => name.match(/(?<!\d)(\d+)\s*화(?!\d)/u)?.[1]).find(Boolean) || 0);
+
+  // 보유 회차: 파일 이름의 회차 범위를 합치고, 범위 밖의 'N화' 번호를 더한다. rangeOnly 파일(권 파일)은
+  // 이름에 범위가 있을 때만 그 범위를 보탠다.
+  function webNovelEpisodeCount(list = books, rangeOnly = []) {
     const ranges = [];
-    for (const book of books) {
-      const names = [book?.file_path, book?.file_name, book?.filename, book?.title_alias, book?.title]
-        .map((value) => String(value || '').replace(/\\/g, '/').split('/').pop() || '')
-        .filter(Boolean);
-      for (const name of names) {
-        const base = name.replace(/\.(?:txt|epub|pdf|html?|mobi|azw3?)$/iu, '').trim();
-        const match = base.match(/(?:^|[^\d])(\d{1,7})\s*[-~～–—−]\s*(\d{1,7})(?:\s*(?:화|회))?(?:\s*(?:\([^)]*\)|\[[^\]]*\]|【[^】]*】))*\s*$/u);
-        if (!match) continue;
-        const start = Number(match[1]);
-        const end = Number(match[2]);
-        if (start > 0 && end >= start && end <= 1000000) ranges.push([start, end]);
-        break;
-      }
+    for (const book of [...list, ...rangeOnly]) {
+      const range = bookFileNames(book).map(fileChapterRange).find(Boolean);
+      if (range) ranges.push([range.start, range.end]);
     }
 
-    const chapters = uniqueChapterNumbers();
+    const chapters = [...new Set(list.filter((book) => !bookFileNames(book).some(fileChapterRange))
+      .map(episodeNumber).filter((value) => value > 0))].sort((a, b) => a - b);
     if (!ranges.length) return chapters.length || null;
     ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     let count = 0;
@@ -360,6 +423,59 @@
     }
     count += end - start + 1;
     return count + chapters.filter((chapter) => !covered(chapter)).length;
+  }
+
+  function isNovelKind() {
+    const kind = String(contentKind || '').trim().toLocaleLowerCase().replace(/[\s_-]+/g, '');
+    return isWebNovelKind() || ['novel', '소설', '라노벨', '라이트노벨'].includes(kind);
+  }
+
+  // 권 파일: 이름에 'N권'이나 'Vol.N'('Vol.1-3' 같은 권 묶음 포함)이 있다.
+  const volumeNamed = (book) => bookFileNames(book).some((name) =>
+    /(?<!\d)\d+(?:\.\d+)?\s*권/u.test(name) || /(?<![a-z])vol(?:ume)?\.?\s*\d/iu.test(name));
+  const isTextFile = (book) => String(book?.file_format || '').trim().toLowerCase() === 'txt';
+
+  // 회차 묶음 파일: 이름에 회차 범위('1-351', '101-200화')나 'N화'가 있고 'N권'은 없는 파일(형식 무관).
+  function episodeBundle(book) {
+    return !volumeNamed(book)
+      && bookFileNames(book).some((name) => fileChapterRange(name) || /(?<!\d)\d+\s*화(?!\d)/u.test(name));
+  }
+
+  // 권 파일만 가진 소설(단행본 보유). 회차 묶음이 없고, 권 파일('N권' 이름이거나 TXT가 아닌 파일)이
+  // 'N권' 이름을 하나 이상 갖거나 둘 이상이며, 나머지 파일(외전 TXT 등)에는 회차 번호가 없다. 이런 작품은
+  // 웹소설 서재에서도 보유 권수로 세고, 제공처의 연재본 총회차를 회차 수로 보이지 않는다.
+  function volumeHeldNovel() {
+    if (media || !isNovelKind() || !books.length || books.some(episodeBundle)) return false;
+    const volumeFiles = books.filter((book) => !isTextFile(book) || volumeNamed(book));
+    return (volumeFiles.some(volumeNamed) || volumeFiles.length >= 2)
+      && books.every((book) => volumeFiles.includes(book) || !(chapterNumber(book) > 0));
+  }
+
+  // 상세정보의 보유 수 행. 보유 수는 가진 파일 수(00권과 번호를 읽지 못한 파일 포함)이고, 고유 권 번호는
+  // 연재 범위와 누락 판단에 따로 쓴다. 소설·웹소설 서재에 회차 묶음 파일과 권 파일(TXT가 아닌 파일이나
+  // 'N권' TXT)이 함께 있으면 섞어 세지 않고 보유 회차(묶음 파일의 회차 범위, 범위가 없으면 묶음 파일 수)와
+  // 보유 권수(권 파일 수)를 따로 보인다. 범위도 권도 없는 TXT(외전 등)는 이때 어느 쪽에도 세지 않는다.
+  function holdingsFacts() {
+    // 웹소설 서재라도 권 파일만 가진 단행본은 소설처럼 보유 권수로 센다.
+    const webNovelLibrary = isWebNovelKind();
+    const webNovel = webNovelLibrary && !volumeHeldNovel();
+    const hidden = !media && !webNovel && isStandalone();
+    const bundles = !media && isNovelKind() ? books.filter(episodeBundle) : [];
+    const volumeFiles = bundles.length
+      ? books.filter((book) => !bundles.includes(book) && (!isTextFile(book) || volumeNamed(book))) : [];
+    if (bundles.length && volumeFiles.length) {
+      return hidden ? [] : [
+        ['보유 회차', String(webNovelEpisodeCount(bundles, volumeFiles) ?? bundles.length)],
+        ['보유 권수', String(volumeFiles.length)],
+      ];
+    }
+    if (hidden || (!webNovelLibrary && chapterOnlyMode())) return [];
+    const count = Number(meta.comicinfo_count) || 0;
+    const episodes = webNovel ? webNovelEpisodeCount() : null;
+    const holdings = episodes != null ? episodes
+      : groupedVolumeMode() ? volumeGroups().length : media ? (count > 0 ? count : books.length) : books.length;
+    const label = webNovel ? '보유 회차' : type === 'audiobook' ? '트랙 수' : type === 'video' ? '에피소드 수' : '보유 권수';
+    return [[label, String(holdings)]];
   }
 
   function chapterCoverage() {
@@ -698,7 +814,7 @@
     const compact = text.replace(/[\s_-]+/g, '');
     const numeric = Number(text);
     if (Number.isFinite(numeric)) {
-      // BookOasis uses 19 and 20 for the distinct ComicInfo/Kavita levels
+      // Kiwiki uses 19 and 20 for the distinct ComicInfo/Kavita levels
       // "성인망가" (R18+) and "포르노". Preserve those levels when the raw
       // books_lv string is not present in a plugin context.
       if (numeric >= 20) return { level: 20, rank: 4, label: '포르노', specific: true };
@@ -1160,7 +1276,11 @@
   }
 
   function allowNavigation() {
-    if (saving) return false;
+    if (saving) {
+      // 저장이 끝나기 전에 떠나면 결과를 알 수 없다. 말없이 막지 않고 이유를 알린다.
+      notify(tr('detail.leave_while_saving', '저장하는 중입니다. 저장이 끝난 뒤 다시 시도해 주세요.'));
+      return false;
+    }
     if (dirty && !window.confirm('저장하지 않은 변경사항을 두고 이동할까요?')) return false;
     dirty = false;
     return true;
@@ -1234,6 +1354,9 @@
   async function loadRating() {
     const target = $('[data-stars]');
     if (!target) return;
+    const rateable = type === 'general' || type === 'adult';
+    // 첫 화면을 그리기 전에(첫 await 전) 정한다. 별점이 없는 종류만 낮은 정적 줄을 쓴다(style.css).
+    target.closest('.ds-rating-info')?.toggleAttribute('data-rating-fixed', !rateable);
     const initialRating = num(meta.score) / 20;
     let control;
     let api;
@@ -1246,6 +1369,9 @@
       console.warn('[Rabbit detail] 별점 모듈을 불러오지 못했습니다:', error);
       return;
     }
+    // 관리자가 별점을 껐으면(state.ratingsEnabled) 조회하지 않는다. 서버도 404로 거절하므로 같은 정적인 별이 된다.
+    // 꺼진 줄 안 지 1분이 지났으면 refreshRatingsEnabled가 공개 설정을 다시 읽어 확인한다(코어 상세와 같은 함수).
+    const ratingsOn = rateable && await api.refreshRatingsEnabled();
     if (!root.isConnected) return;
 
     // core/api.js accepts the camelCase context keys.  Passing the old
@@ -1258,11 +1384,10 @@
       author: meta.author || '',
       isbn: meta.isbn || '',
     };
-    const rateable = type === 'general' || type === 'adult';
     control.mountRatingControl(target, {
       prefix: 'ds-rating',
       initial: initialRating,
-      load: rateable ? () => api.fetchRatingWidget(type, ratingContext) : null,
+      load: ratingsOn ? () => api.fetchRatingWidget(type, ratingContext) : null,
       submit: (rating) => api.submitRating(type, ratingContext, rating),
       // 아래 알림 영역(role=status)이 화면 낭독기에도 읽히므로 조작 자체는 따로 알리지 않는다.
       announce: false,
@@ -1479,7 +1604,15 @@
       const listen = listenButton(book, 'ds-book-listen', tr('detail.listen_title', '{title} 음성으로 듣기', { title: title(book) }));
       if (listen) coverWrap.append(listen);
     }
-    const titleNode = node('span', 'ds-book-title', label);
+    const cardTitle = linked ? { text: label } : seriesCardTitle(book, label);
+    const titleNode = node('span', 'ds-book-title', cardTitle.text ?? label);
+    if (cardTitle.range) {
+      // 긴 제목이 두 줄 제한에 잘려도 카드끼리 구별하는 회차 범위는 보이도록 제목과 범위를 한 줄씩 둔다.
+      titleNode.classList.add('ds-book-title-ranged');
+      titleNode.replaceChildren(node('span', 'ds-book-title-main', cardTitle.main), document.createTextNode(' '),
+        node('span', 'ds-book-title-range', cardTitle.range));
+    }
+    if (cardTitle.hint) titleNode.title = cardTitle.hint;
     let subtitle = null;
     let progressDisplay = null;
     if (linked) {
@@ -1685,38 +1818,21 @@
     const ageRating = getContentRating();
     const onlyChapters = chapterOnlyMode();
     const hasVolumesAndChapters = groupedVolumeMode();
-    const groups = volumeGroups();
     const chapterNumbers = uniqueChapterNumbers();
     const coverage = chapterCoverage();
     const availableChapterCount = coverage.present || books.length;
     const chapterTarget = chapterTargetCount();
     const availableVolumeCount = Number(meta.publication_available_volume_count) || 0;
-    // Holdings count is the number of owned files (including 00권 and files
-    // without a parsed volume number). Keep unique numbered volumes separate
-    // for publication coverage and missing-volume status.
-    const webNovelHoldingsCount = isWebNovelKind() ? webNovelEpisodeCount() : null;
-    const holdingsCount = isWebNovelKind() && webNovelHoldingsCount != null
-      ? webNovelHoldingsCount
-      : hasVolumesAndChapters ? groups.length : media ? (count > 0 ? count : books.length) : books.length;
-    const hasTextAndEpub = formats.includes('TXT') && formats.includes('EPUB');
     const pureVolumes = !media && !onlyChapters && !hasVolumesAndChapters;
     const explicitStatus = String(meta.publication_status_label || '').trim();
     const hasExplicitStatus = explicitStatus && explicitStatus !== '알 수 없음';
-    const countLabel = isWebNovelKind()
-      ? '보유 회차'
-      : onlyChapters
-      ? '총화수'
-      : type === 'audiobook' ? '트랙 수' : type === 'video' ? '에피소드 수' : '보유 권수';
     const rows = [];
     if (books.length < 2) rows.push(['파일포맷', formats.join(' / ') || '—']);
-    if ((isWebNovelKind() || !onlyChapters) && (media || !isStandalone() || isWebNovelKind())) {
-      rows.push([countLabel, String(holdingsCount)]);
-    }
-    if (hasTextAndEpub && !media && !onlyChapters) {
-      rows.push(['보유 회차', String(books.length)]);
-      if (countLabel !== '보유 권수') rows.push(['보유 권수', String(holdingsCount)]);
-    }
-    const chapters = Number(meta.manual_chapter_count || (['완결', '연재중단'].includes(explicitStatus) ? meta.publication_coverage?.total : 0) || 0);
+    rows.push(...holdingsFacts());
+    // 제공처 총회차는 연재본의 회차 수라 권 파일만 가진 단행본에는 보이지 않는다(직접 입력한 회차 수는 보인다).
+    const providerChapters = ['완결', '연재중단'].includes(explicitStatus) && !volumeHeldNovel()
+      ? meta.publication_coverage?.total : 0;
+    const chapters = Number(meta.manual_chapter_count || providerChapters || 0);
     if (Number.isInteger(chapters) && chapters > 0) {
       rows.push(['회차 수', String(chapters)]);
     }
@@ -2079,7 +2195,10 @@
       ? tr('detail.series_hint_tracks', '{count}트랙 · 표지를 누르면 재생을 시작합니다.', { count: books.length })
       : type === 'video'
         ? tr('detail.series_hint_episodes', '{count}에피소드 · 표지를 누르면 재생을 시작합니다.', { count: books.length })
-        : tr('detail.series_hint_volumes', '{count}권 · 표지를 누르면 읽기를 시작합니다.', { count: books.length });
+        : !media && isNovelKind() && books.some(episodeBundle)
+          // 회차 묶음이 있으면 파일 수는 권 수가 아니다(보유 회차·보유 권수 행과 맞춘다).
+          ? tr('detail.series_hint_files', '파일 {count}개 · 표지를 누르면 읽기를 시작합니다.', { count: books.length })
+          : tr('detail.series_hint_volumes', '{count}권 · 표지를 누르면 읽기를 시작합니다.', { count: books.length });
     const seriesBooks = media ? books : books
       .map((book, index) => ({ book, index }))
       .sort((a, b) => compareSeriesVolumeBooks(a.book, b.book) || a.index - b.index)
@@ -2136,9 +2255,10 @@
       dialog.style.setProperty('--ds-dialog-top', (viewport?.offsetTop || 0) + 'px');
     };
     fitDialog();
-    viewport?.addEventListener('resize', fitDialog);
-    viewport?.addEventListener('scroll', fitDialog);
-    window.addEventListener('resize', fitDialog);
+    // 대화상자가 열린 채 상세가 바뀌면 close가 오지 않으므로 상세의 신호로도 뗀다.
+    viewport?.addEventListener('resize', fitDialog, { signal: mount.signal });
+    viewport?.addEventListener('scroll', fitDialog, { signal: mount.signal });
+    window.addEventListener('resize', fitDialog, { signal: mount.signal });
     dialog.addEventListener('close', () => {
       viewport?.removeEventListener('resize', fitDialog);
       viewport?.removeEventListener('scroll', fitDialog);
@@ -3828,7 +3948,8 @@
 
   async function renderRelationGraph(works, graphData = {}) {
     const section = $('[data-relation-graph-section]');
-    if (!section) return;
+    // 상세가 빠진 뒤 늦게 온 응답으로 그리면 문서 전체를 지켜보는 감시가 다시 생긴다.
+    if (!section || mount.signal.aborted) return;
     relationGraphInput={works,graphData};
     relationGraph?.destroy();
     const stage = $('[data-relation-graph-stage]'), status = $('[data-relation-graph-status]');
@@ -3892,7 +4013,7 @@
     const linkLabelByEdge = new Map(links.map((link,index)=>[link,linkLabels[index]]));
     const controller = { destroy() {
       if (dead) return; dead = true; resize?.disconnect(); visibility?.disconnect();
-      themeObserver.disconnect(); detachObserver.disconnect();
+      themeObserver.disconnect();
       hidePreview();
       toneProbe.remove();
       document.removeEventListener('visibilitychange', updateAnimation);
@@ -3954,8 +4075,7 @@
     const themeObserver = new MutationObserver(readTheme);
     themeObserver.observe(document.documentElement, { attributes: true });
     themeObserver.observe(document.body, { attributes: true });
-    const detachObserver = new MutationObserver(() => { if (!root.isConnected) controller.destroy(); });
-    detachObserver.observe(container.parentElement || document.body, { childList: true });
+    // 상세가 문서에서 빠지면 상세의 정리(mount 신호)가 이 그래프도 없앤다.
     function fit() {
       if (!root.isConnected) { controller.destroy(); return; }
       const nextWidth = stage.clientWidth;
@@ -4121,7 +4241,7 @@
       stage.dataset.running = String(running);
       if (running) graph.resumeAnimation(); else graph.pauseAnimation();
     }
-    document.addEventListener('visibilitychange', updateAnimation);
+    document.addEventListener('visibilitychange', updateAnimation, { signal: mount.signal });
     for (const n of nodes) {
       if (n.group) {
         const cluster = node('div', 'ds-relation-cluster');
@@ -4815,19 +4935,20 @@
   }
 
   // 카드를 눌러 상세를 열면 누른 카드가 가려져 키보드 초점이 BODY로 떨어지고, 다음 Tab은 페이지 맨
-  // 처음부터 시작했다. 상세가 보이면 첫 단추(돌아가기)로 옮긴다. 다음 Tab이 읽기 단추다(좁은 화면은
-  // '정보' 다음). 사용자가 그사이 다른 곳(검색창 등)에 초점을 두었으면 건드리지 않는다.
-  function focusBackWhenLost(attempt = 0) {
-    const back = $('[data-role="detail-back-to-list"]');
-    if (!root.isConnected || !back) return;
-    if (!back.getClientRects().length) {
+  // 처음부터 시작했다. 상세가 보이면 작품 제목(h1, tabindex="-1")으로 옮긴다. 화면 낭독기는 연 작품의 이름을
+  // 읽고, 다음 Tab은 도서 메뉴·읽기 단추다(좁은 화면은 '정보' 다음). 제목은 Tab 순서에 들지 않는다.
+  // 사용자가 그사이 다른 곳(검색창 등)에 초점을 두었으면 건드리지 않는다.
+  function focusTitleWhenLost(attempt = 0) {
+    const title = $('[data-title]');
+    if (!root.isConnected || !title) return;
+    if (!title.getClientRects().length) {
       // 코어가 상세 화면을 아직 보이지 않았다. 다음 그리기 때 다시 본다.
-      if (attempt < 20) requestAnimationFrame(() => focusBackWhenLost(attempt + 1));
+      if (attempt < 20) requestAnimationFrame(() => focusTitleWhenLost(attempt + 1));
       return;
     }
     const active = document.activeElement;
     if (active && active !== document.body && active !== document.documentElement && active.getClientRects().length) return;
-    back.focus({ preventScroll: true });
+    title.focus({ preventScroll: true });
   }
 
   async function save(event) {
@@ -5303,6 +5424,13 @@
     }
   }
 
+  // 신호는 비동기로만 끊기므로 첫 await 전에 단 이 정리는 늘 먼저 걸려 있다. 미리 받은 자료로 관계도를 그린 경우도 멈춘다.
+  mount.signal.addEventListener('abort', () => {
+    relationGraph?.destroy();
+    stopMetadataRefresh();
+    clearTimeout(noticeTimer);
+  }, { once: true });
+
   try {
     applyStaticText();
     // The detail context is authoritative even if navigation has changed the global library.
@@ -5402,23 +5530,32 @@
     $('[data-edit-form]').addEventListener('change', () => { dirty = true; });
     $('[data-edit-form]').addEventListener('submit', save);
 
+    // 상세를 떠나는 앱 이동: 사이드바 서재·로고·검색·서재 종류·묶음 보기, 검색 미리보기 결과, 목록 카드, 상세를 다시
+    // 불러오는 '다시 시도', 다른 화면으로 가는 링크(내려받기와 새 탭 링크는 빼고). 상태 안내의 '뒤로'는 가려 둔
+    // 이 상세로 돌아가므로 묻지 않는다.
+    const LEAVING_CONTROLS = [
+      '[data-role="sidebar-category-dynamic"]', '[data-role="sidebar-category-static"]',
+      '[data-role="mobile-brand-home"]', '[data-role="library-search-action"]',
+      '[data-role="library-type-toggle"]', '[data-role="grouping-mode-toggle"]',
+      '[data-search-preview-result]', '[data-search-preview-more]', '[data-state-action="retry"]',
+      '.book-card', 'a[href]:not([download]):not([target="_blank"])',
+    ].join(', ');
+    // 상세 화면(#book-detail-view)이 보이는가. 코어가 같은 작품을 다시 불러오다 실패하면 이 상세를 지우지 않고
+    // 상태 안내로 가려 두므로, root 자체가 아니라 상세 화면으로 판단한다.
+    const detailShown = () => {
+      const view = root.closest('#book-detail-view');
+      return !!view && getComputedStyle(view).display !== 'none';
+    };
     const stopNavigation = (event) => {
-      if (!root.isConnected) return;
-      const element = event.target.closest?.('a, button, [data-id], .menu-item, .book-card');
-      if (!element || !(dirty || saving) || root.contains(element)) return;
+      // 저장하지 않은 편집이 없거나, 상세가 숨겨진 뒤(다른 화면으로 간 뒤)에는 그 화면의 클릭을 막지 않는다.
+      if (!root.isConnected || !(dirty || saving) || !detailShown()) return;
+      // 상세를 떠나는 앱 이동만 묻는다. 사이드바 접기·정렬·필터·오디오 같은 단추는 상세를 그대로 두므로 막지 않는다.
+      const element = event.target.closest?.(LEAVING_CONTROLS);
+      if (!element || root.contains(element)) return;
       if (!allowNavigation()) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
-    };
-    // 이 화면의 '돌아가기' 단추도 화면을 떠난다. 앱은 이 단추를 document 캡처 단계에서 바로 처리하므로
-    // 저장하지 않은 편집이 있는지는 그보다 먼저(window 캡처 단계에서) 묻는다.
-    const stopBackNavigation = (event) => {
-      if (!root.isConnected || !(dirty || saving)) return;
-      const back = event.target.closest?.('[data-role="detail-back-to-list"]');
-      if (!back || !root.contains(back) || allowNavigation()) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
     };
     const closeMenuOnOutsideClick = (event) => {
       const target = event.target;
@@ -5432,6 +5569,12 @@
         event.preventDefault();
         event.returnValue = '';
       }
+    };
+    // 브라우저 뒤로·앞으로 가기로 상세를 떠나기 전에 코어가 묻는다(static/js/detail/history_navigation.js).
+    // 저장 중이거나 사용자가 머무르기를 고르면 떠나지 않는다.
+    const confirmDetailLeave = (event) => {
+      if (!root.isConnected || !(dirty || saving)) return;
+      if (!allowNavigation()) event.preventDefault();
     };
     // The core detail delegator handles this role at document level and can
     // stop propagation before an individual anchor listener runs. Handle the
@@ -5470,51 +5613,37 @@
           || !books.some(book => String(book.id) === String(event.detail?.bookId))) return;
       await loadDetailData();
     };
-    document.addEventListener('viewer-progress-flushed', handleViewerProgress);
-    document.addEventListener('book-reading-reset', handleReadingChange);
-    document.addEventListener('book-reading-updated', handleReadingChange);
-    document.addEventListener('click', handleDownloadClick, true);
-    document.addEventListener('click', stopNavigation, true);
-    window.addEventListener('click', stopBackNavigation, true);
-    document.addEventListener('click', closeMenuOnOutsideClick);
-    document.addEventListener('keydown', closeMenuOnEscape);
-    document.addEventListener('keydown', closeMobileInfoOnEscape);
-    window.addEventListener('beforeunload', beforeUnload);
-    window.addEventListener('bookoasis_language_changed', handleLanguageChange);
+    // 전역 리스너는 mount 신호로 단다. 코어가 이 상세를 바꿔 끼우거나 지우면 모두 떨어진다(맨 위 detachWatch).
+    const { signal } = mount;
+    document.addEventListener('viewer-progress-flushed', handleViewerProgress, { signal });
+    document.addEventListener('book-reading-reset', handleReadingChange, { signal });
+    document.addEventListener('book-reading-updated', handleReadingChange, { signal });
+    document.addEventListener('click', handleDownloadClick, { capture: true, signal });
+    // 앱의 사이드바·로고 같은 이동 단추는 document 캡처 단계에서 화면을 바꾼다. 그보다 먼저 묻도록 window 캡처에
+    // 단다. 사용자가 머무르기를 고르면 그 클릭은 앱에 닿지 않는다.
+    window.addEventListener('click', stopNavigation, { capture: true, signal });
+    document.addEventListener('click', closeMenuOnOutsideClick, { signal });
+    document.addEventListener('keydown', closeMenuOnEscape, { signal });
+    document.addEventListener('keydown', closeMobileInfoOnEscape, { signal });
+    window.addEventListener('beforeunload', beforeUnload, { signal });
+    window.addEventListener('kiwiki:detail-leave', confirmDetailLeave, { signal });
+    window.addEventListener('kiwiki_language_changed', handleLanguageChange, { signal });
     const repositionInfoPanel = () => { positionMobileInfoPanel(); fitMobileCover(); };
-    window.addEventListener('resize', repositionInfoPanel, { passive: true });
-    relationGraphMobile.addEventListener('change',refreshRelationGraphDisplay);
+    window.addEventListener('resize', repositionInfoPanel, { passive: true, signal });
+    relationGraphMobile.addEventListener('change', refreshRelationGraphDisplay, { signal });
     const summaryObserver = new ResizeObserver(fitSummary);
     summaryObserver.observe($('.ds-description'));
     // 표지 위 줄(경로·제목·원제)의 높이가 바뀌거나 상세가 처음 보일 때 표지 높이를 다시 맞춘다.
     // 그리기 전에 불리므로 표지가 큰 채로 보였다가 줄어드는 일이 없다. 표지 자체는 지켜보지 않는다.
     const coverObserver = new ResizeObserver(() => fitMobileCover());
-    ['.ds-library-path', '.ds-heading h1', '.ds-original-title', '.ds-back'].forEach((selector) => {
+    ['.ds-library-path', '.ds-heading h1', '.ds-original-title'].forEach((selector) => {
       const element = $(selector);
       if (element) coverObserver.observe(element);
     });
-    const observer = new MutationObserver(() => {
-      if (root.isConnected) return;
-      document.removeEventListener('viewer-progress-flushed', handleViewerProgress);
-      document.removeEventListener('book-reading-reset', handleReadingChange);
-      document.removeEventListener('book-reading-updated', handleReadingChange);
-      document.removeEventListener('click', handleDownloadClick, true);
-      document.removeEventListener('click', stopNavigation, true);
-      window.removeEventListener('click', stopBackNavigation, true);
-      document.removeEventListener('click', closeMenuOnOutsideClick);
-      document.removeEventListener('keydown', closeMenuOnEscape);
-      document.removeEventListener('keydown', closeMobileInfoOnEscape);
-      window.removeEventListener('beforeunload', beforeUnload);
-      window.removeEventListener('bookoasis_language_changed', handleLanguageChange);
-      window.removeEventListener('resize', repositionInfoPanel);
-      relationGraphMobile.removeEventListener('change',refreshRelationGraphDisplay);
-      observer.disconnect();
+    signal.addEventListener('abort', () => {
       summaryObserver.disconnect();
       coverObserver.disconnect();
-      stopMetadataRefresh();
-      clearTimeout(noticeTimer);
-    });
-    observer.observe(container.parentNode || document.body, { childList: true, subtree: true });
+    }, { once: true });
 
     bindBookMenu($('.ds-cover'), books[0], true);
     // Recommendations must use the same verified work as the detail response.
@@ -5523,12 +5652,12 @@
     if (!root.isConnected) return;
     if (root.dataset.ready !== 'true') renderHeader();
     root.dataset.ready = 'true';
-    focusBackWhenLost();
+    focusTitleWhenLost();
     if (detailLoaded) loadDiscovery();
     startMetadataRefresh();
   } catch (error) {
     root.dataset.ready = 'true';
-    focusBackWhenLost();
+    focusTitleWhenLost();
     notify(tr('detail.detail_load_failed', '상세 화면을 불러오지 못했습니다. {error}', { error: error.message }), true, error.reference);
   }
 })();

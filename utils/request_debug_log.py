@@ -115,7 +115,7 @@ def _get_logger():
     with _logger_lock:
         if _logger is None:
             os.makedirs(os.path.dirname(_LOG_FILE), exist_ok=True)
-            logger = logging.getLogger('bookoasis.request_debug')
+            logger = logging.getLogger('kiwiki.request_debug')
             logger.setLevel(logging.INFO)
             logger.propagate = False
             handler = RotatingFileHandler(_LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=3, encoding='utf-8')

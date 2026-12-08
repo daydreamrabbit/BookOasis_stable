@@ -304,7 +304,6 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
     --library-session-sidebar-tint: transparent;
     --library-session-divider: rgba(0, 0, 0, 0.35);
     --library-session-header-sheen: transparent;
-    --app-bg-main: #e5e5e5;
     --app-card-shadow: none;
 }
 
@@ -731,7 +730,9 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
 }
 
 [data-app-theme="epaper"] {
-    --app-bg-main: #f4f4f4;
+    /* 바탕은 이 블록에 둔다. 뿌리 요소만 고르는 규칙에 두면 설정 > 내 설정의 테마 견본(data-app-theme을 단 요소)이
+       실제 화면과 다른 바탕(#f4f4f4)으로 칠해졌다. */
+    --app-bg-main: #e5e5e5;
     --app-bg-sidebar: #ffffff;
     --app-bg-card: #ffffff;
     --app-bg-card-hover: #e8e8e8;
@@ -899,11 +900,27 @@ html {
     overflow: hidden;
 }
 
+/* 본문 글꼴. 예전에는 지정이 없어 브라우저 기본 글꼴을 썼다. 한국어 화면(lang="ko")은 Chrome의 한국어 기본 글꼴
+   (Windows 맑은 고딕)이라 고딕이었지만, 영어 화면(lang="en")에서는 사이드바·제목·카드·창 라벨이 모두 Times New Roman
+   세리프였다. 맑은 고딕을 Windows 글꼴 중 맨 앞에 둬 한국어 화면은 그대로 두고, 영어 화면도 같은 고딕으로 맞춘다.
+   macOS·iOS는 시스템 글꼴(한글은 Apple SD Gothic Neo), Android·Linux는 Noto Sans KR 계열이 이어 받는다.
+   단추·입력칸·선택 상자는 바로 아래 규칙으로 글꼴 종류만 이어 받는다. 그림자 DOM 플러그인은 inherit로 이어 받는다. */
 body {
     background-color: var(--app-bg-main);
     color: var(--app-text-primary);
+    font-family: -apple-system, BlinkMacSystemFont, 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
     overflow: hidden;
     overscroll-behavior: none;
+}
+
+/* 단추·입력칸·선택 상자·글 상자는 브라우저 기본 글꼴(Windows Chrome은 Arial)이라 한 칸 안에서 영문은 Arial, 한글은 맑은 고딕으로
+   섞였다. 글꼴 종류만 본문을 이어 받고 글자 크기·행간은 브라우저 기본을 두어 칸 크기는 거의 그대로다.
+   고정폭 글꼴 등 화면별 지정은 더 구체적인 규칙이라 그대로 이긴다. */
+button,
+input,
+select,
+textarea {
+    font-family: inherit;
 }
 
 .main-wrapper {
@@ -3808,33 +3825,6 @@ body {
     to { opacity: 1; transform: translateY(0); }
 }
 
-/* 뒤로가기 버튼 */
-.btn-back-to-list {
-    background: rgba(var(--app-panel-rgb), 0.6);
-    border: 1px solid rgba(var(--app-panel-border-rgb), 0.1);
-    color: var(--app-accent);
-    padding: 0.5rem 1.2rem;
-    border-radius: 8px;
-    cursor: pointer;
-    font-size: 0.9rem;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-    margin-bottom: 1.5rem;
-    transition: all 0.2s ease;
-    backdrop-filter: blur(8px);
-}
-
-.btn-back-to-list:hover {
-    background: color-mix(in srgb, var(--app-accent) 15%, transparent);
-    border-color: var(--app-accent);
-    color: var(--app-text-primary);
-    /* Keep the button inside the detail viewport.  Moving it left on hover
-       clips its border when the detail view is flush against a narrow pane. */
-    transform: none;
-}
-
 /* 상세 뷰 2단 레이아웃: 고정폭을 본문이 아니라 사이드바 쪽에 준다 - 사이드바를
    "정확히 2열" 폭으로 고정하고, 본문은 flex:1로 남는 공간을 전부 채운다. 예전엔
    본문에 max-width를 고정해서 사이드바가 없거나 좁을 때 오른쪽에 큰 빈 공간이
@@ -3974,6 +3964,7 @@ body {
     flex-wrap: wrap;
 }
 
+/* 장르·태그 묶음의 위아래 여백(header_view.js 인라인)을 없애 머리말 칸의 gap 하나로 간격을 맞춘다. */
 .detail-meta-tags {
     margin-block: 0 !important;
 }
@@ -4343,7 +4334,8 @@ body {
 }
 
 /* 메타데이터 잠금 해제 액션은 상세 메타 영역에 포인터를 올리거나
-   키보드로 포커스했을 때만 드러낸다. */
+   키보드로 포커스했을 때만 드러낸다. 상세를 열 때 제목으로 옮기는
+   포커스(마우스로 연 경우)로는 드러나지 않게 :focus-visible만 본다. */
 .detail-header-meta .btn-unlock-metadata {
     opacity: 0;
     pointer-events: none;
@@ -4351,7 +4343,13 @@ body {
 }
 
 .detail-header-meta:hover .btn-unlock-metadata,
-.detail-header-meta:focus-within .btn-unlock-metadata {
+.detail-header-meta .btn-unlock-metadata:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+/* :has()를 모르는 브라우저에서도 위 규칙이 살아 있도록 따로 둔다. */
+.detail-header-meta:has(:focus-visible) .btn-unlock-metadata {
     opacity: 1;
     pointer-events: auto;
 }

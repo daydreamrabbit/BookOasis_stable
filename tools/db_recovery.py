@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-db_recovery.py - BookOasis DB 임시 복구 스크립트
+db_recovery.py - Kiwiki DB 임시 복구 스크립트
 =================================================
 사용 목적:
   "database disk image is malformed" 에러 발생 시
   WAL 파일 정리 및 DB 무결성 복구를 시도합니다.
 
 사용 방법:
-  1. 먼저 BookOasis 서버(컨테이너)를 완전히 정지하세요.
+  1. 먼저 Kiwiki 서버(컨테이너)를 완전히 정지하세요.
      $ docker stop bookoasis
 
   2. 이 스크립트를 media_server 루트 디렉토리에서 실행하세요.
@@ -346,7 +346,7 @@ def rebuild_fts_index(db_path, label):
 # 메인 실행
 # ─────────────────────────────────────────────
 def main():
-    parser = argparse.ArgumentParser(description="BookOasis DB 복구 스크립트")
+    parser = argparse.ArgumentParser(description="Kiwiki DB 복구 스크립트")
     parser.add_argument('--db', type=str, help="복구할 특정 DB 파일 경로 (예: test/chinh_media_general.db)")
     parser.add_argument('--yes', action='store_true', help="확인 프롬프트를 건너뛰고 바로 진행")
     args = parser.parse_args()
@@ -360,7 +360,7 @@ def main():
         target_db_files = DB_FILES
 
     sep('=')
-    print("  BookOasis DB 복구 스크립트")
+    print("  Kiwiki DB 복구 스크립트")
     print(f"  실행 시각: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     if args.db:
         print(f"  대상 DB  : {args.db}")
@@ -370,7 +370,7 @@ def main():
     print()
 
     print("⚠️  주의사항")
-    print("  이 스크립트 실행 전 BookOasis 서버(컨테이너)가")
+    print("  이 스크립트 실행 전 Kiwiki 서버(컨테이너)가")
     print("  완전히 정지되어 있는지 반드시 확인하세요.")
     print("  실행 중인 서버와 동시에 사용 시 DB가 추가 손상될 수 있습니다.")
     print()

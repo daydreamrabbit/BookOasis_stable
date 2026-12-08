@@ -46,10 +46,10 @@ function isAdmin() {
 
 // 볼 수 있는 서재 수. 사이드바(category/index.js)가 서재 목록을 받을 때마다 종류(일반·성인·오디오북·영상)별로 알린다.
 // 두 파일이 서로 불러오지 않도록 창 이벤트로 받는다. 아직 못 받았거나 일부만 받아 모르는 종류는 값이 없다.
-export const LIBRARIES_LOADED_EVENT = 'bookoasis_libraries_loaded';
+export const LIBRARIES_LOADED_EVENT = 'kiwiki_libraries_loaded';
 // 서재가 하나도 없는지가 바뀌었을 때 낸다. 이미 그려 둔 빈 안내를 다시 고르라는 뜻이다
 // (작품 목록 book_list.js, 영상 강좌 목록 video_library.js, 홈의 신규 추가 도서 줄 dashboard.js).
-export const NO_LIBRARIES_CHANGED_EVENT = 'bookoasis_no_libraries_changed';
+export const NO_LIBRARIES_CHANGED_EVENT = 'kiwiki_no_libraries_changed';
 const visibleLibraryCounts = new Map();
 
 function libraryTypeKey(type) {

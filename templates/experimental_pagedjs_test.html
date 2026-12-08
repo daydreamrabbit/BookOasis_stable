@@ -67,6 +67,7 @@
   }
   #status .metric { color: #4ade80; font-weight: 700; }
   #status .err { color: #f87171; font-weight: 700; }
+  #status .ref { color: #e6e8eb; font-family: ui-monospace, monospace; }
 
   /* ── 하단 넘김 컨트롤: 실제 리더처럼 화면 위에 떠 있는 얇은 오버레이 바.
      book 레이아웃 공간을 차지하지 않도록 fixed로 띄운다. */
@@ -185,7 +186,7 @@
       <button id="btn-window-start" type="button">슬라이딩 윈도우 모드 시작</button>
       <span id="window-indicator" style="font-size:0.78rem; color:#9aa4b2;">윈도우 모드 꺼짐</span>
     </div>
-    <div id="status">파일을 고르고 "로드 + 페이지네이션 실행"을 눌러주세요.</div>
+    <div id="status" role="status" aria-live="polite">파일을 고르고 "로드 + 페이지네이션 실행"을 눌러주세요.</div>
   </div>
 </div>
 
@@ -541,11 +542,11 @@
   });
 
   elBtnGotoLoc.addEventListener('click', function () {
-    if (!savedLocator) { setStatus('<span class="err">먼저 위치를 저장하세요</span>'); return; }
+    if (!savedLocator) { setStatus(errText('먼저 위치를 저장하세요')); return; }
     var ok = goToLocator(savedLocator);
     setStatus(ok
       ? '저장된 위치(' + savedLocator + ')로 이동 완료'
-      : '<span class="err">저장된 위치(' + savedLocator + ')를 현재 페이지들 안에서 못 찾음</span>');
+      : errText('저장된 위치(' + savedLocator + ')를 현재 페이지들 안에서 못 찾음'));
   });
 
   function canvasHasContent(canvas) {
@@ -562,8 +563,59 @@
     }
   }
 
-  function setStatus(html) {
-    elStatus.innerHTML = html;
+  // 상태 줄은 글자로만 쓴다. 인자 하나하나가 글자이거나 {text, cls}('metric'·'err'·'ref') 조각이다.
+  // 파일 이름·EPUB 제목·서버 오류는 밖에서 온 글이라 HTML로 해석되면 안 된다.
+  function setStatus() {
+    var parts = Array.prototype.slice.call(arguments);
+    elStatus.replaceChildren();
+    parts.forEach(function (part) {
+      if (part == null) return;
+      if (typeof part === 'object') {
+        var span = document.createElement('span');
+        span.className = part.cls;
+        span.textContent = String(part.text);
+        elStatus.appendChild(span);
+      } else {
+        elStatus.appendChild(document.createTextNode(String(part)));
+      }
+    });
+  }
+
+  function metric(text) { return { text: text, cls: 'metric' }; }
+  function errText(text) { return { text: text, cls: 'err' }; }
+
+  function escapeHtml(text) {
+    return String(text).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+
+  // 서버가 준 사용자 메시지(error)와 문의 번호(error_id). 문의 번호는 번호 모양일 때만 쓴다.
+  var REFERENCE_PATTERN = /^[A-Za-z0-9-]{6,64}$/;
+
+  async function readJson(res) {
+    try { return await res.json(); } catch (e) { return null; }
+  }
+
+  // 응답이 성공이 아니면 화면에 보일 수 있는 오류로 바꿔 던진다. JSON이 아닌 응답(로그인이 풀려 로그인 화면이
+  // 온 경우 등)은 문법 오류 원문 대신 읽을 수 있는 안내를 쓴다.
+  async function readResult(res) {
+    var data = await readJson(res);
+    if (res.ok && data && data.success) return data;
+    var error = new Error(data && data.error ? String(data.error)
+      : (data ? '요청을 완료하지 못했습니다. (HTTP ' + res.status + ')' : '서버 응답을 읽을 수 없습니다. (HTTP ' + res.status + ')'));
+    error.userMessage = error.message;
+    error.reference = data && REFERENCE_PATTERN.test(String(data.error_id || '')) ? String(data.error_id) : '';
+    throw error;
+  }
+
+  // 요청 실패는 서버 메시지와 문의 번호를, 그 밖의 예외는 원문 대신 콘솔 안내를 보인다(원문은 콘솔에 남긴다).
+  function showFailure(prefix, error) {
+    console.error(prefix, error);
+    var message = error && error.userMessage ? error.userMessage : '처리하지 못했습니다. 자세한 내용은 개발자 도구 콘솔을 확인하세요.';
+    var parts = [errText(prefix + ': ' + message)];
+    if (error && error.reference) parts.push('\n문의 번호: ', { text: error.reference, cls: 'ref' });
+    setStatus.apply(null, parts);
   }
 
   function fmtMs(ms) {
@@ -572,22 +624,18 @@
 
   async function loadFileList() {
     try {
-      var res = await fetch('/experimental/pagedjs-test/api/files');
-      var data = await res.json();
-      if (!data.success) {
-        setStatus('<span class="err">파일 목록 로드 실패: ' + (data.error || '') + '</span>');
-        return;
-      }
+      var data = await readResult(await fetch('/experimental/pagedjs-test/api/files'));
       // 파일 항목이 이제 {id: "서브디렉토리/파일명", label: "표시용 텍스트(크기 포함)"} 객체다 -
       // id에 슬래시가 포함된다는 점이 이후 fetch 호출들의 encodeURIComponent(filename)과
-      // 자연스럽게 맞물린다(슬래시도 그대로 인코딩됨).
-      elFileSelect.innerHTML = data.files.map(function (f) {
-        var id = f.id || f;
-        var label = f.label || f;
-        return '<option value="' + id + '">' + label + '</option>';
-      }).join('');
+      // 자연스럽게 맞물린다(슬래시도 그대로 인코딩됨). 이름은 글자 그대로 value·표시 글에 넣는다.
+      elFileSelect.replaceChildren.apply(elFileSelect, (data.files || []).map(function (f) {
+        var id = (f && f.id) || f;
+        var label = (f && f.label) || f;
+        return new Option(String(label), String(id));
+      }));
+      if (!elFileSelect.options.length) setStatus('테스트 폴더에 EPUB 파일이 없습니다.');
     } catch (e) {
-      setStatus('<span class="err">파일 목록 요청 실패: ' + e + '</span>');
+      showFailure('파일 목록을 불러오지 못했습니다', e);
     }
   }
 
@@ -619,10 +667,11 @@
   }
 
   async function buildChapterSectionHtml(filename, idx) {
-    var res = await fetch('/experimental/pagedjs-test/api/chapter?file=' + encodeURIComponent(filename) + '&idx=' + idx);
-    var data = await res.json();
-    if (!data.success) {
-      console.warn('챕터 ' + idx + ' 로드 실패:', data.error);
+    var data;
+    try {
+      data = await readResult(await fetch('/experimental/pagedjs-test/api/chapter?file=' + encodeURIComponent(filename) + '&idx=' + idx));
+    } catch (e) {
+      console.warn('챕터 ' + idx + ' 로드 실패:', e.message, e.reference || '');
       return null;
     }
     data.chapter.content = rewriteImageSrcForTest(data.chapter.content, filename);
@@ -632,13 +681,11 @@
     // 항상 이 래퍼만 찾아버리는 문제가 있었다(실측으로 확인: 재계산 후 항상 챕터 맨 앞으로
     // 복원됨). 제목(<h2>)에는 그 자체로 별도 마커를 달아 챕터 첫 페이지 이동은 유지한다.
     return '<section class="chapter" data-chapter-idx="' + idx + '"><h2 data-loc="ch' + idx + '-title">' +
-      (data.chapter.title || ('Chapter ' + (idx + 1))) + '</h2>' + taggedContent + '</section>';
+      escapeHtml(data.chapter.title || ('Chapter ' + (idx + 1))) + '</h2>' + taggedContent + '</section>';
   }
 
   async function fetchChapters(filename, count) {
-    var metaRes = await fetch('/experimental/pagedjs-test/api/meta?file=' + encodeURIComponent(filename));
-    var metaData = await metaRes.json();
-    if (!metaData.success) throw new Error('meta 실패: ' + metaData.error);
+    var metaData = await readResult(await fetch('/experimental/pagedjs-test/api/meta?file=' + encodeURIComponent(filename)));
     var totalChapters = metaData.meta.total_chapters;
     var n = Math.min(count, totalChapters);
 
@@ -670,7 +717,7 @@
 
   async function startWindowMode() {
     var filename = elFileSelect.value;
-    if (!filename) { setStatus('<span class="err">파일을 선택하세요</span>'); return; }
+    if (!filename) { setStatus(errText('파일을 선택하세요')); return; }
     var startCh = parseInt(elWindowStartChapter.value, 10) || 0;
     winSize = parseInt(elWindowSize.value, 10) || 3;
     var pageWidth = parseInt(elPageWidth.value, 10) || 420;
@@ -680,9 +727,7 @@
     elBtnWindowStart.disabled = true;
     setLoading(true, '윈도우 초기 로드 중...');
     try {
-      var metaRes = await fetch('/experimental/pagedjs-test/api/meta?file=' + encodeURIComponent(filename));
-      var metaData = await metaRes.json();
-      if (!metaData.success) throw new Error('meta 실패: ' + metaData.error);
+      var metaData = await readResult(await fetch('/experimental/pagedjs-test/api/meta?file=' + encodeURIComponent(filename)));
       winTotalChapters = metaData.meta.total_chapters;
       winFilename = filename;
       winChapterHtml = {};
@@ -707,13 +752,12 @@
       var result = await runPagination(lastLoadedHtml, pageWidth, pageHeight, fontSize, '윈도우 초기 로드');
       setStatus(
         '윈도우 모드 시작: 챕터 [' + winStart + ', ' + winEnd + '] (전체 ' + winTotalChapters + '개)\n' +
-        '페이지네이션: <span class="metric">' + fmtMs(result.elapsedMs) + '</span>, 결과 페이지 수: <span class="metric">' + result.totalPages + '</span>\n' +
+        '페이지네이션: ', metric(fmtMs(result.elapsedMs)), ', 결과 페이지 수: ', metric(result.totalPages), '\n' +
         '페이지를 넘겨서 챕터 경계를 넘어가면 자동으로 윈도우가 이동합니다 (콘솔의 [WIN] 로그 참고).'
       );
       elBtnRepaginate.disabled = false;
     } catch (e) {
-      setStatus('<span class="err">윈도우 시작 오류: ' + e + '</span>');
-      console.error(e);
+      showFailure('윈도우 모드를 시작하지 못했습니다', e);
     } finally {
       elBtnWindowStart.disabled = false;
     }
@@ -795,8 +839,8 @@
       console.log('[WIN] 화면 바꿔치기 완료, 위치 복원(' + locatorAtSwap + '): ' + (restored ? '성공' : '실패'));
       setStatus(
         '윈도우 이동: [' + winStart + ', ' + winEnd + '] (챕터 ' + curChapter + ' 경계 근접, 프리페치됨)\n' +
-        '백그라운드 재계산: <span class="metric">' + fmtMs(result.elapsedMs) + '</span>, 페이지 수: <span class="metric">' + result.totalPages + '</span>\n' +
-        '위치 복원: ' + (restored ? '<span class="metric">성공</span>' : '<span class="err">실패</span>')
+        '백그라운드 재계산: ', metric(fmtMs(result.elapsedMs)), ', 페이지 수: ', metric(result.totalPages), '\n' +
+        '위치 복원: ', restored ? metric('성공') : errText('실패')
       );
     } catch (e) {
       console.error('[WIN] 윈도우 이동 실패:', e);
@@ -992,7 +1036,7 @@
 
   elBtnRun.addEventListener('click', async function () {
     var filename = elFileSelect.value;
-    if (!filename) { setStatus('<span class="err">파일을 선택하세요</span>'); return; }
+    if (!filename) { setStatus(errText('파일을 선택하세요')); return; }
     var count = parseInt(elChapterCount.value, 10) || 1;
     var pageWidth = parseInt(elPageWidth.value, 10) || 420;
     var pageHeight = parseInt(elPageHeight.value, 10) || 620;
@@ -1014,14 +1058,13 @@
 
       setStatus(
         '"' + loaded.title + '" - 챕터 ' + loaded.loadedChapters + '/' + loaded.totalChapters + '개\n' +
-        '챕터 fetch: <span class="metric">' + fmtMs(fetchT1 - fetchT0) + '</span>\n' +
-        '페이지네이션(' + result.label + '): <span class="metric">' + fmtMs(result.elapsedMs) + '</span>\n' +
-        '결과 페이지 수: <span class="metric">' + result.totalPages + '</span>'
+        '챕터 fetch: ', metric(fmtMs(fetchT1 - fetchT0)), '\n' +
+        '페이지네이션(' + result.label + '): ', metric(fmtMs(result.elapsedMs)), '\n' +
+        '결과 페이지 수: ', metric(result.totalPages)
       );
       elBtnRepaginate.disabled = false;
     } catch (e) {
-      setStatus('<span class="err">오류: ' + e + '</span>');
-      console.error(e);
+      showFailure('불러오거나 페이지를 나누지 못했습니다', e);
     } finally {
       elBtnRun.disabled = false;
     }
@@ -1048,15 +1091,14 @@
 
       setStatus(
         '재계산 완료\n' +
-        '페이지네이션(' + result.label + '): <span class="metric">' + fmtMs(result.elapsedMs) + '</span>\n' +
-        '결과 페이지 수: <span class="metric">' + result.totalPages + '</span>\n' +
-        '위치 복원(' + (locatorBefore || '없음') + '): ' + (restored
-          ? '<span class="metric">성공</span>'
-          : '<span class="err">실패(또는 저장된 위치 없음)</span>')
+        '페이지네이션(' + result.label + '): ', metric(fmtMs(result.elapsedMs)), '\n' +
+        '결과 페이지 수: ', metric(result.totalPages), '\n' +
+        '위치 복원(' + (locatorBefore || '없음') + '): ', restored
+          ? metric('성공')
+          : errText('실패(또는 저장된 위치 없음)')
       );
     } catch (e) {
-      setStatus('<span class="err">재계산 오류: ' + e + '</span>');
-      console.error(e);
+      showFailure('다시 계산하지 못했습니다', e);
     } finally {
       elBtnRepaginate.disabled = false;
     }

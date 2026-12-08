@@ -27,7 +27,7 @@ function onCardKeydown(event) {
   card.click();
 }
 
-if (!window.__bookOasisCardKeyboardBound) {
-  window.__bookOasisCardKeyboardBound = true;
+if (!window.__kiwikiCardKeyboardBound) {
+  window.__kiwikiCardKeyboardBound = true;
   document.addEventListener('keydown', onCardKeydown);
 }

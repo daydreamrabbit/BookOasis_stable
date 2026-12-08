@@ -3,8 +3,6 @@ import { createTxtPaginationEngine } from './viewer/txt_pagination_engine.js';
 import { state } from './state.js';
 import { getEpubImageLayout, rememberEpubImageSize, resolveEpubImageSpread, getEpubImages, getEpubImageSheets, epubImageSheetSignature } from './viewer/epub_image_layout.js';
 import { viewerStorage } from './viewer/storage.js';
-import { txtDiagSnapshot } from './viewer/diag_snapshot.js';
-import { isDiagKnownOff, remoteLog } from './remote_log.js';
 
 // Route all storage access through a wrapper for safer future refactors.
 const localStorage = viewerStorage;
@@ -1622,27 +1620,7 @@ function persistTxtProgressSnapshot() {
 
 import { getViewerSettings } from './viewer_settings.js';
 
-function emitTxtDiag(event) {
-  if (isDiagKnownOff()) return;
-  const wrapper = document.getElementById('txt-scroll-wrapper');
-  const contentArea = document.getElementById('txt-content-area');
-  remoteLog('txt-layout', txtDiagSnapshot(event, {
-    win: window,
-    doc: document,
-    wrapper,
-    contentArea,
-    storage: localStorage,
-    fmt: state.currentViewerFormat,
-    chunkIdx: currentChunkIdx,
-    chunkCount: txtChunks.length,
-    open: txtSessionGeneration,
-    advanceWidth: wrapper?.clientWidth,
-    settings: getViewerSettings(),
-  }));
-}
-
 export function logActiveViewportText() {
-  emitTxtDiag('turn');
   try {
     const anchor = getTxtAnchorInfo();
     if (anchor && anchor.anchorText) {

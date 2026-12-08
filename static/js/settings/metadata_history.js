@@ -185,7 +185,7 @@ export function openMetadataHistory() {
     });
     el('prev').addEventListener('click', () => { if(page > 1) { page--; refresh(); } });
     el('next').addEventListener('click', () => { page++; refresh(); });
-    window.addEventListener('bookoasis_language_changed', () => {
+    window.addEventListener('kiwiki_language_changed', () => {
       const status = el('filters').elements.status;
       const selected = status.value;
       statuses();

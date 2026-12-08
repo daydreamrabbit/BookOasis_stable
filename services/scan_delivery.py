@@ -10,6 +10,7 @@ import threading
 import uuid
 
 import database
+from utils.env_compat import env
 
 LOG = logging.getLogger(__name__)
 KINDS = ('general', 'adult')
@@ -17,8 +18,8 @@ CHUNK = 40
 LEASE = 120
 IDLE_WAIT = 3
 SHUTDOWN_WAIT = 0.5
-_current = ContextVar('bookoasis_scan_delivery', default=None)
-_source = ContextVar('bookoasis_scan_origin', default=None)
+_current = ContextVar('kiwiki_scan_delivery', default=None)
+_source = ContextVar('kiwiki_scan_origin', default=None)
 
 
 def source(task_id, task_key, generation):
@@ -31,7 +32,7 @@ def reset_source(token):
 
 def child_environment():
     origin = _source.get()
-    return {'env': {**os.environ, 'BOOKOASIS_SCAN_ORIGIN': json.dumps(origin)}} if origin else {}
+    return {'env': {**os.environ, 'KIWIKI_SCAN_ORIGIN': json.dumps(origin)}} if origin else {}
 
 
 def _generation(task, kwargs):
@@ -261,21 +262,34 @@ def record_document(cur, kind, book_id):
     row = cur.fetchone()
     if row and row['library_id']:
         run = Producer(kind, 'selected', False)
-        run.origin = json.loads(os.environ.get('BOOKOASIS_SCAN_ORIGIN', 'null'))
+        run.origin = json.loads(env('SCAN_ORIGIN', 'null'))
         run.add(cur, row['library_id'], [book_id], complete=True)
+
+
+def _open_library(cur):
+    """Condition that leaves out runs (table {runs}) of a library that a category delete or move
+    owns. The move re-points them to its receiver and the delete removes them
+    (repositories/category_lifecycle.py)."""
+    from repositories.category_lifecycle import columns
+    if 'pending_delete' not in columns(cur, 'libraries'):
+        return ''
+    return (' AND NOT EXISTS (SELECT 1 FROM libraries held WHERE held.id={runs}.library_id'
+            ' AND COALESCE(held.pending_delete,0)<>0)')
 
 
 def _claim(kind):
     clock = _clock()
     with database.connection(kind) as conn:
         cur = conn.cursor()
+        open_library = _open_library(cur)
+        held = open_library.format(runs='r')
         # Expired producers held committed IDs but did not announce completion.
         # Restrict recovery to their persisted IDs, never the entire library.
         cur.execute(f"""SELECT r.run_id,r.state,r.source_json FROM scan_delivery_runs r
                         WHERE r.state IN ('building','ready','sending') AND r.wake_at<={clock}
                           AND NOT EXISTS (SELECT 1 FROM scan_delivery_runs previous
                                           WHERE previous.library_id=r.library_id AND previous.seq<r.seq
-                                            AND previous.state IN ('building','ready','sending'))
+                                            AND previous.state IN ('building','ready','sending')){held}
                         ORDER BY r.seq LIMIT 1""")
         candidate = cur.fetchone()
     if not candidate:
@@ -289,9 +303,11 @@ def _claim(kind):
                 cancelled = cancelled_source(origin, conn.cursor())
     key, token = candidate['run_id'], uuid.uuid4().hex
     with _write(kind) as cur:
+        # Checked again by the claim itself: a mark may have committed since the read above.
         cur.execute(f"""UPDATE scan_delivery_runs SET state='sending',token=?,wake_at={clock}+?,
                         interrupted=CASE WHEN ?=1 THEN 1 ELSE interrupted END,
-                        attempt=attempt+1 WHERE run_id=? AND state=? AND wake_at<={clock}""",
+                        attempt=attempt+1 WHERE run_id=? AND state=? AND wake_at<={clock}"""
+                    + open_library.format(runs='scan_delivery_runs'),
                     (token, LEASE, int(candidate['state']=='building'), key, candidate['state']))
         if cur.rowcount != 1:
             return None

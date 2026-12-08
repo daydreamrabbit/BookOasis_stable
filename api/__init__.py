@@ -31,6 +31,7 @@ from api.routes.plugin_webview_routes import plugin_webview_bp
 from api.routes.experimental_routes import experimental_bp
 from api.routes.tts_routes import tts_bp
 from api.routes.problem_routes import problem_bp
+from api.routes.stats_routes import stats_bp
 
 # 통합 Blueprint (URL prefix 없음 – 각 모듈이 전체 경로를 직접 정의)
 api_bp = Blueprint('media_api', __name__)
@@ -66,3 +67,5 @@ api_bp.register_blueprint(experimental_bp)
 # Browser-side TTS and reader/listen position synchronization.
 api_bp.register_blueprint(tts_bp)
 api_bp.register_blueprint(problem_bp)
+# Sidebar 'Statistics' view (services/stats_service.py).
+api_bp.register_blueprint(stats_bp)

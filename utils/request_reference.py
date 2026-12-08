@@ -1,11 +1,11 @@
-"""Assign and return an opaque reference for each request reaching BookOasis."""
+"""Assign and return an opaque reference for each request reaching Kiwiki."""
 
 from uuid import uuid4
 
 from flask import current_app, has_request_context, request
 
 
-_REFERENCE_KEY = 'bookoasis.request_reference'
+_REFERENCE_KEY = 'kiwiki.request_reference'
 
 
 def request_reference():

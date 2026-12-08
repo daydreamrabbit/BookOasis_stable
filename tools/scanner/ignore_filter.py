@@ -2,6 +2,9 @@
 import os
 import fnmatch
 
+# 폴더별 예외 파일. 제품 이름을 바꾸기 전의 파일 이름도 그대로 읽는다(둘 다 있으면 둘 다 적용).
+IGNORE_FILE_NAMES = ('.kiwikiignore', '.bookoasisignore')  # kiwiki-rename: keep
+
 DEFAULT_IGNORE_PATTERNS = [
     "@eaDir/",
     "#recycle/",
@@ -66,7 +69,9 @@ class IgnoreFilter:
             return
 
         if patterns:
-            self.dir_patterns[base_dir] = patterns
+            # A folder can hold both ignore file names; keep the rules of both.
+            existing = self.dir_patterns.get(base_dir, [])
+            self.dir_patterns[base_dir] = existing + [item for item in patterns if item not in existing]
 
     def should_ignore_dir(self, dir_name, parent_path=None):
         if not dir_name:
@@ -94,7 +99,7 @@ class IgnoreFilter:
             return False
 
         f_name_lower = file_name.lower()
-        if f_name_lower == '.bookoasisignore':
+        if f_name_lower in IGNORE_FILE_NAMES:
             return True
 
         for clean_pat, is_dir_only, _ in self.global_patterns:

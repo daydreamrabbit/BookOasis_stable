@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-# BookOasis Engine (boe-core-a17f3c9) - 라이브러리 스캐너 핵심 로직
-# Copyright (c) BookOasis contributors. Licensed under the GNU AGPLv3 (see LICENSE).
+# Kiwiki 라이브러리 스캐너 핵심 로직
+# Copyright (c) Kiwiki contributors. Licensed under the GNU AGPLv3 (see LICENSE).
 # 이 파일을 포함한 수정본을 네트워크 서비스로 운용하는 경우, AGPLv3 13조에 따라
 # 이용자에게 대응 소스코드(Corresponding Source)를 제공해야 하며, 5조에 따라
 # 위 저작권/라이선스 고지를 임의로 제거할 수 없습니다.
@@ -34,10 +34,11 @@ from embedded_metadata_version import (
     needs_comicinfo_rating_refresh,
 )
 from utils.library_scan_progress import LibraryScanProgress, count_scan_units
+from utils.folder_sidecar import page_image_files
 from tools.scanner.folder_image import clear_folder_listing_cache
 from tools.scanner.sync_detector import detect_and_handle_book_movement, handle_deleted_books
 from tools.scanner.cover import cleanup_unreferenced_generated_banners
-from repositories.category_lifecycle import assert_library_writable
+from repositories.category_lifecycle import LibraryNotWritable, library_open, require_library_writable
 
 MAX_SCANNER_THREADS = 4
 DB_DIR = os.path.join(MEDIA_SERVER_DIR, 'db')
@@ -141,6 +142,22 @@ _METADATA_FIELD_MAX_LEN = {
 def _clamp_text(value, max_len):
     s = value if isinstance(value, str) else ('' if value is None else str(value))
     return s[:max_len] if len(s) > max_len else s
+
+
+def _require_open_library(cursor, library_id):
+    """Stop a scan before it starts in a library that a category delete or move owns."""
+    if not library_open(cursor, library_id):
+        print(f"[Scanner] Library {library_id} is being deleted or moved. The scan does not start.")
+        raise LibraryNotWritable()
+
+
+def _ensure_library_writable(conn, cursor, library_id):
+    """Stop before committing into a library that a category delete or move owns."""
+    try:
+        require_library_writable(cursor, library_id)
+    except LibraryNotWritable:
+        conn.rollback()
+        raise
 
 
 def _commit_with_retry(conn, context_label, max_attempts=12):
@@ -248,10 +265,10 @@ def _dispatch_scan_completed_to_plugin_hooks(db_type, event_payload):
                 callback = hook_payload.get('_rabbit_progress_callback')
                 if callable(callback) and not result.get('skipped'):
                     event = 'completed' if result.get('success') else 'failed'
+                    details = dict(result.get('stats') or {})
+                    if event == 'failed':
+                        details['reason'] = str(result.get('error') or '')
                     try:
-                        details = dict(result.get('stats') or {})
-                        if event == 'failed':
-                            details['reason'] = result.get('error') or result.get('message') or '실패 사유를 제공자가 반환하지 않았습니다.'
                         callback(event, **details)
                     except Exception as progress_err:
                         print(f"[Scanner-PluginHook] metadata progress publish failed: {progress_err}")
@@ -302,6 +319,42 @@ def _lookup_detected_book_ids(cursor, library_id, detected_books):
     return book_ids
 
 
+# Any scheme: provider URLs can carry keys in any query name.
+_FAILURE_URL = re.compile(r'\b[A-Za-z][A-Za-z0-9+.\-]*://\S+')
+# A path runs from its first separator to the next quote, parenthesis or line end,
+# because an unquoted path can contain spaces ('/volume1/My Books/Title/01.cbz').
+_FAILURE_PATH = re.compile(r'(?<![\w/.\\])(?:/(?=[\w.~-])|[A-Za-z]:[\\/]|\\\\)[^\'"()\r\n]*')
+# Query strings without a scheme, e.g. requests' "with url: search?q=..&client_key=..".
+_FAILURE_QUERY = re.compile(r'(?<=[\w\]/.%-])\?[^\s\'"()=]*=[^\s\'"()]*')
+# Key names failure_reason does not know (client_key, ttbkey ...). A value that is
+# already a '[...]' placeholder is left alone.
+_FAILURE_SECRET = re.compile(
+    r'(?i)\b([\w.-]*?(?:key|token|secret|password|passwd|pwd|credential|signature)s?\s*[=:]\s*)'
+    r'(?!\[)[^\s,;&\'")\]}]+')
+# failure_reason would hide only the word 'Bearer' of 'Authorization: Bearer <token>'.
+_FAILURE_BEARER = re.compile(r'(?i)\b(bearer\s+)(?!\[)[^\s,;\'")\]}]+')
+
+
+def _public_metadata_failure_reason(value):
+    """Short cause for the Scan Activity popover. Only admins receive it
+    (get_system_status), but it is stored in Redis, so keep it redacted."""
+    text = str(value or '').split('Traceback (most recent call last):', 1)[0]
+    if not text.strip():
+        # failure_reason would answer with a Korean "no stored cause" sentence.
+        return ''
+    # '[URL]' reads the same in both languages; '[경로]' is the token failure_reason already uses.
+    text = _FAILURE_URL.sub('[URL]', text)
+    # Keep the space before a following '(Caused by ...)'.
+    text = _FAILURE_PATH.sub(lambda match: '[경로]' + match[0][len(match[0].rstrip()):], text)
+    text = _FAILURE_QUERY.sub('', text)
+    text = _FAILURE_BEARER.sub(r'\1[숨김]', text)
+    from services.task_failure_reports import failure_reason
+    # Same redaction as scan failure reasons: no traceback, secrets or storage paths.
+    # The extra key names run afterwards so failure_reason does not hide '[숨김' again.
+    text = _FAILURE_SECRET.sub(r'\1[숨김]', failure_reason(text, hide_paths=True))
+    return ' '.join(text.split())[:240]
+
+
 def _make_metadata_scan_progress_callback(db_type, event_payload):
     """Publish scan-hook metadata progress for the Scan Activity popover."""
     library_id = event_payload.get('library_id')
@@ -335,6 +388,8 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
         if suppressed:
             return
         status = 'running'
+        reason = ''
+        failure_code = ''
         if event == 'completed':
             status = 'completed'
             message = (
@@ -345,11 +400,12 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
             )
         elif event == 'failed':
             status = 'failed'
-            reason = str(details.get('reason') or '').strip()
-            reason = re.sub(r'https?://\S+', '[외부 주소]', reason)
-            reason = re.sub(r'(?i)\b(token|password|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+', r'\1=[가림]', reason)
-            reason = ' '.join(reason.split())[:240]
-            message = '자동 메타데이터 수집 실패' + (f' · {reason}' if reason else '')
+            message = '자동 메타데이터 수집 실패'
+            if details.get('retry_pending'):
+                # Scan Activity translates this code; the delivery is retried later.
+                failure_code = 'retry_pending'
+            else:
+                reason = _public_metadata_failure_reason(details.get('reason'))
         elif event == 'progress':
             message = (
                 '자동 메타데이터 검색 '
@@ -374,6 +430,11 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
         }
         if status != 'running':
             activity['finished_at'] = activity['updated_at']
+        if reason:
+            # Scan Activity shows this under the translated "Cause:" label, like scan failures.
+            activity['failure_reason'] = reason
+        if failure_code:
+            activity['failure_code'] = failure_code
         try:
             from services.metadata_scan_activity import save_metadata_scan_activity
             save_metadata_scan_activity(activity)
@@ -427,9 +488,9 @@ def _scan_library_internal(
     allow_missing=True,
     gdrive_listing=None,
     moves_reconciled=False,
-    emit_plugin_hook=True,
     result_summary=None,
 ):
+    _require_open_library(conn.cursor(), library_id)
     # Every scanner entry (including direct path scans) must preserve identity
     # before loading its per-library book cache or inserting destination rows.
     from services.folder_watch_moves import reconcile_before_scan
@@ -455,9 +516,13 @@ def _scan_library_internal(
     # 폴더 표지 조회 캐시(folder_image.py)를 비워서 이번 스캔이 최신 폴더 내용을 보게 한다.
     clear_folder_listing_cache()
 
+    # Not empty once a flush finds the library taken by a category delete or move: the
+    # folder workers stop too, so the scan does not read the rest of the library for nothing.
+    library_closed = []
+
     def cancellation_requested():
         """Return whether this scan should stop, tolerating old callers."""
-        if stop_requested:
+        if stop_requested or library_closed:
             return True
         if cancel_event is not None:
             try:
@@ -619,7 +684,7 @@ def _scan_library_internal(
 
     print(f"[Scanner] Scanning physical folder tree...")
     walked_folder_count = 0
-    from tools.scanner.ignore_filter import IgnoreFilter
+    from tools.scanner.ignore_filter import IGNORE_FILE_NAMES, IgnoreFilter
     cursor.execute("SELECT `value` FROM settings WHERE `key` = 'SCAN_IGNORE_PATTERNS'")
     ignore_row = cursor.fetchone()
     ignore_patterns_str = ignore_row['value'] if ignore_row else None
@@ -679,10 +744,11 @@ def _scan_library_internal(
             root = canonical_path(root)
             progress.folder_visited()
 
-            # Local .bookoasisignore 파일 체크
-            local_ig = os.path.join(root, '.bookoasisignore')
-            if os.path.exists(local_ig):
-                ignore_filter.load_ignore_file(local_ig, base_dir=root)
+            # Local .kiwikiignore 파일 체크
+            for ignore_name in IGNORE_FILE_NAMES:
+                local_ig = os.path.join(root, ignore_name)
+                if os.path.exists(local_ig):
+                    ignore_filter.load_ignore_file(local_ig, base_dir=root)
 
             # 디렉토리 조기 차단 (In-place dirs 제거로 하위 탐색 물리 차단) 및 스킵 로그 출력
             ignored_dirs = [d for d in dirs if ignore_filter.should_ignore_dir(d, parent_path=root)]
@@ -693,13 +759,14 @@ def _scan_library_internal(
             # 파일 수준 필터링 및 스킵 로그 출력
             ignored_files = [f for f in files if ignore_filter.should_ignore_file(f, parent_path=root)]
             for f in ignored_files:
-                if f.lower() != '.bookoasisignore':
+                if f.lower() not in IGNORE_FILE_NAMES:
                     print(f"[Scanner-Ignore] 🚫 스캔 예외 파일 무시: {os.path.join(root, f)}")
             files = [f for f in files if f not in ignored_files]
 
             media_files = [f for f in files if f.lower().endswith(SUPPORTED_FORMATS)]
-            image_files = [f for f in files if f.lower().endswith(SUPPORTED_IMAGE_FORMATS)]
-            has_imgdir_candidate = bool(image_files) and not media_files
+            # 부속 이미지(cover.jpg, banner.png 등)만 있는 폴더는 이미지 폴더 책이 아니다. 예전에 그렇게
+            # 색인된 행은 여기서 찾은 경로에 들지 않으므로 평소의 삭제 확인(gate_deletions)을 거쳐 정리된다.
+            has_imgdir_candidate = bool(page_image_files(files, SUPPORTED_IMAGE_FORMATS)) and not media_files
             if not media_files and not has_imgdir_candidate:
                 continue
             for f in media_files:
@@ -721,6 +788,7 @@ def _scan_library_internal(
             updates = [row for row in rediscovered if row[0] not in occupied]
             cursor.executemany('UPDATE books SET file_path=? WHERE id=? AND library_id=? AND file_path=?',
                                updates)
+            require_library_writable(cursor, library_id)
             if not _commit_with_retry(conn, 'rediscovered-windows-paths'):
                 raise RuntimeError('Scanner could not save rediscovered Windows paths')
         except Exception:
@@ -737,6 +805,7 @@ def _scan_library_internal(
     else:
         # ── [Book movement detection and history preservation layer - pre-process before thread execution] ──
         deleted_paths = detect_and_handle_book_movement(cursor, db_books, found_file_paths, db_meta_full, db_offsets_cached)
+        _ensure_library_writable(conn, cursor, library_id)
         _commit_with_retry(conn, 'pre-move-detection')
 
     # 폴더별 도서 파일 수로 전체 처리량을 확정해 진행률의 분모로 쓴다.
@@ -788,7 +857,6 @@ def _scan_library_internal(
     file_lock = threading.Lock()
 
     def process_batch(cur, ins_list, upd_list):
-        assert_library_writable(cur, library_id)
         existing = _existing_book_ids(cur, library_id, [d['full_path'] for d in upd_list], lock=True)
         recovered = [d for d in upd_list if canonical_path(d['full_path']) not in existing]
         # Cover/offset-only work has no complete metadata payload; report a
@@ -1012,9 +1080,6 @@ def _scan_library_internal(
                 # End MariaDB REPEATABLE READ's old snapshot before deciding
                 # whether an UPDATE target still exists.
                 conn.commit()
-                # Serialize scanner writes with durable category operations,
-                # including flushes that only record folder checkpoints.
-                assert_library_writable(cursor, library_id)
                 # 1. DB Bulk Update
                 if pending_inserts or pending_updates:
                     process_batch(cursor, pending_inserts, pending_updates)
@@ -1030,13 +1095,16 @@ def _scan_library_internal(
                     if pf.get('dir_mtime') is not None:
                         cursor.execute("INSERT OR REPLACE INTO folder_mtimes (folder_path, dir_mtime, meta_mtime) VALUES (?, ?, ?)", (pf['root'], pf['dir_mtime'], pf['meta_mtime']))
 
-                # 3. Commit ALL at once (Atomic Transaction)
+                # 3. Commit ALL at once (Atomic Transaction), unless a category delete or
+                # move took the library meanwhile.
+                require_library_writable(cursor, library_id)
                 if not _commit_with_retry(conn, 'flush-pending'):
                     raise RuntimeError('Scanner batch commit failed')
                 items = pending_inserts + pending_updates
                 retry_items = unpersisted(items)
                 if retry_items:
                     process_batch(cursor, [], retry_items)
+                    require_library_writable(cursor, library_id)
                     if not _commit_with_retry(conn, 'flush-pending-recover'):
                         raise RuntimeError('Scanner recovery commit failed')
                     missing = unpersisted(retry_items)
@@ -1076,6 +1144,14 @@ def _scan_library_internal(
                         pass
 
                 return True
+            except LibraryNotWritable:
+                # Nothing of this batch is written; the whole scan stops.
+                library_closed.append(True)
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
             except Exception as e:
                 try:
                     conn.rollback()
@@ -1520,6 +1596,7 @@ def _scan_library_internal(
 
     # DB 변경을 확정한 뒤 현재 어떤 도서에서도 참조하지 않는 생성 배너만
     # 제거한다. 다른 권이나 성인/일반 DB가 같은 파일을 참조하면 보존한다.
+    _ensure_library_writable(conn, cursor, library_id)
     if not _commit_with_retry(conn, 'scan-deletion-sync'):
         raise RuntimeError('Scanner deletion commit failed')
     if banner_cache_cleanup_candidates:
@@ -1586,6 +1663,7 @@ def _scan_library_internal(
 
     if path_scope:
         completed = finish_delivery()
+        _ensure_library_writable(conn, cursor, library_id)
         conn.commit()
         print(f"[Scanner-DB] scan-end-cleanup skipped (partial path_scope scan) db={db_type} library_id={library_id}")
     else:
@@ -1608,6 +1686,7 @@ def _scan_library_internal(
                 WHERE id = ?
             """, (end_str, end_iso, library_id))
             completed = finish_delivery()
+            _ensure_library_writable(conn, cursor, library_id)
             if not _commit_with_retry(conn, 'scan-end-cleanup'):
                 raise RuntimeError('Scanner completion commit failed')
         finally:
@@ -1724,12 +1803,12 @@ def _scan_library_internal(
             db_books[path] for path in found_file_paths if path in db_books)
     if run is not None:
         completion_payload['_rabbit_durable_delivery'] = True
-    if emit_plugin_hook:
-        _queue_scan_completed_plugin_hook(db_type, completion_payload)
+    _queue_scan_completed_plugin_hook(db_type, completion_payload)
 
 
 def _scan_library_covers_only_internal(conn, db_path, library_id, physical_path, target_paths, db_type):
     cursor = conn.cursor()
+    _require_open_library(cursor, library_id)
     use_folder_cover = False
     try:
         cursor.execute("SELECT COALESCE(use_folder_cover, 0) AS use_folder_cover FROM libraries WHERE id = ?", (library_id,))
@@ -1782,7 +1861,6 @@ def _scan_library_covers_only_internal(conn, db_path, library_id, physical_path,
                 all_results.extend(res)
                 
     print(f"[Scanner-Covers] Extraction completed. Bulk updating DB covers and timestamps...")
-    assert_library_writable(cursor, library_id)
     processed_count = 0
     for book_id, cover_image in all_results:
         if cover_image:
@@ -1794,5 +1872,6 @@ def _scan_library_covers_only_internal(conn, db_path, library_id, physical_path,
             """, (cover_image, book_id))
             processed_count += 1
             
+    _ensure_library_writable(conn, cursor, library_id)
     _commit_with_retry(conn, 'cover-only-scan')
     print(f"[Scanner-Covers] Cover-only scan finally completed! (total {processed_count} covers updated)")

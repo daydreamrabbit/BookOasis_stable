@@ -93,6 +93,7 @@
 .advanced-actions{position:sticky;bottom:-22px;margin:16px -22px -22px;padding:14px 22px;background:var(--advanced-surface);border-top:1px solid var(--app-border,#414141);z-index:1}
 .advanced-actions button{border-radius:9px;min-height:42px;padding:9px 20px;font-size:14px;font-weight:600}
 .advanced-actions .advanced-reset{background:transparent;color:var(--app-text-muted,#aaa)}
+.advanced-actions .advanced-retry{margin-right:auto}
 .advanced-actions .advanced-submit{float:none;min-width:120px;border-color:transparent}
 @media(max-width:640px){
  /* 아이콘만 남은 상세검색(오른쪽 40~76px)까지만 비우고, 안내 문구는 13px로 줄여 390px에서도 접두어가 보이게 한다. */

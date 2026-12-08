@@ -55,8 +55,8 @@ const playbackEngine = createAudioPlaybackEngine();
 
 // ── 음악 모드 (오디오북 세션 '음악' 속성 카테고리: meta.is_music) ──────────────
 // 진행 저장/이어듣기/배속/완료 배지 없이 곡 단위로 재생하고, 셔플·반복을 기기별로 기억한다.
-const MUSIC_SHUFFLE_KEY = 'bookoasis.music.shuffle';
-const MUSIC_REPEAT_KEY = 'bookoasis.music.repeat';
+const MUSIC_SHUFFLE_KEY = 'kiwiki.music.shuffle';
+const MUSIC_REPEAT_KEY = 'kiwiki.music.repeat';
 const MUSIC_REPEAT_MODES = ['off', 'all', 'one'];
 const MUSIC_PREV_RESTART_SEC = 3;
 
@@ -495,7 +495,7 @@ export function openAudioPlayerModal(audioData, targetTrackId = null, startTime 
   const defaultTitle = feedbackText('audio_player.default_title', '오디오북');
   const chapterNumber = (number) => feedbackText('audio_player.chapter_number', 'CHAPTER {number}', { number });
   if (headerTitleEl) headerTitleEl.textContent = meta.series_name || defaultTitle;
-  if (headerAuthorEl) headerAuthorEl.textContent = meta.author || 'BookOasis';
+  if (headerAuthorEl) headerAuthorEl.textContent = meta.author || 'Kiwiki';
   if (titleEl) titleEl.textContent = meta.series_name || defaultTitle;
   if (authorEl) authorEl.textContent = `${meta.author || feedbackText('audio_player.unknown_author', '저자 미상')}${meta.publisher ? ' · ' + meta.publisher : ''}`;
   if (chapterBadgeEl) chapterBadgeEl.textContent = currentTrack ? (currentTrack.title || chapterNumber(currentTrack.track_number)) : chapterNumber(1);
@@ -626,11 +626,15 @@ function initAudioEvents() {
       seekbar.value = Math.min(100, Math.max(0, (cur / effDur) * 100));
     }
 
+    if (!isMusicMode()) progressSync.notePlaybackPosition();
     scheduleProgressSnapshot();
     maybeAutoSaveProgress();
     lyricsPanel.sync(cur);
     updateMiniPlayerUi();
   };
+
+  // 탐색(seekbar, 건너뛰기, 챕터, 잠금화면)으로 옮긴 거리는 들은 시간에 넣지 않는다.
+  audioInstance.onseeking = () => progressSync.forgetPlaybackPosition();
 
   audioInstance.onpause = () => {
     stopDiagnosticHeartbeat();
@@ -927,7 +931,7 @@ function relabelAudioPlayer() {
 }
 if (typeof window !== 'undefined') {
   document.addEventListener('i18nReady', relabelAudioPlayer);
-  window.addEventListener('bookoasis_language_changed', relabelAudioPlayer);
+  window.addEventListener('kiwiki_language_changed', relabelAudioPlayer);
 }
 
 // 음악 모드는 진행(이어듣기/완료)을 저장하지 않는다
@@ -1076,4 +1080,4 @@ function syncDiagnosticHeartbeat() {
   }, 5000);
 }
 
-window.addEventListener('bookoasis:media-diagnostics-change', syncDiagnosticHeartbeat);
+window.addEventListener('kiwiki:media-diagnostics-change', syncDiagnosticHeartbeat);

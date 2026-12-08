@@ -61,6 +61,6 @@ export function displayStoredLabel(label) {
 // 사전이 준비됐을 때와 언어를 바꿨을 때 다시 그린다.
 export function onViewerLanguageChange(callback) {
   if (typeof window === 'undefined' || typeof callback !== 'function') return;
-  window.addEventListener('bookoasis_language_changed', callback);
+  window.addEventListener('kiwiki_language_changed', callback);
   document.addEventListener('i18nReady', callback);
 }

@@ -5,7 +5,7 @@ import logging
 import time
 import uuid
 
-logger = logging.getLogger("bookoasis")
+logger = logging.getLogger("kiwiki")
 
 REDIS_URL = os.getenv("REDIS_URL")
 _client = None

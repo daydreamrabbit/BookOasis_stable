@@ -3,11 +3,12 @@ import sqlite3
 
 from database import DatabasePoolTimeout, is_sqlite_busy_error
 from repositories.library_access import LibraryAccessUnavailable
+from utils.category_operation_lock import CategoryOperationBusy
 from utils.http_errors import failure_response
 
 
 def database_busy(error):
-    if isinstance(error, DatabasePoolTimeout):
+    if isinstance(error, (DatabasePoolTimeout, CategoryOperationBusy)):
         return True
     if not isinstance(error, sqlite3.OperationalError):
         try:

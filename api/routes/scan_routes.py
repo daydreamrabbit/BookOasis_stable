@@ -35,8 +35,11 @@ def _scan_duplicate():
 
 
 def _scan_failed(error, code, *, message_key='api.scan_request.failed', **data):
+    from repositories.category_lifecycle import LibraryNotWritable
     from services.scanner_queue import ScannerQueueWriteError
 
+    if isinstance(error, LibraryNotWritable):
+        return _operation_rejected(error.code, error.key, 409, **data)
     if isinstance(error, ScannerQueueWriteError) or database.is_sqlite_busy_error(error):
         return failure_response(error, 503, 'scan_queue_unavailable', 'api.scan_request.queue_unavailable', **data)
     return failure_response(error, 500, code, message_key, **data)
@@ -638,11 +641,18 @@ def get_scan_history_api():
     try:
         from repositories.scanner_queue_repository import ScannerQueueRepository
         history = ScannerQueueRepository.get_scan_history(limit=20)
+        from repositories.category_lifecycle import parse_failure_line
+        from services.category_service import CATEGORY_TASK_TYPES, category_failure_message
         from services.task_failure_reports import failure_reason
         for item in history:
             failed = item.get('status') in ('failed', 'cancelled')
             stored_reason = item.get('error_message')
-            if failed:
+            if failed and item.get('task_type') in CATEGORY_TASK_TYPES:
+                # A delete or move keeps "<code> [<reference>]". Show the reason in the page language
+                # and the reference, as the queue page does (system_routes._failed_category_operations).
+                code, item['error_id'] = parse_failure_line(stored_reason)
+                item['failure_reason'] = item['error_message'] = category_failure_message(code)
+            elif failed:
                 reason = (failure_reason(stored_reason, hide_paths=True) if stored_reason
                           else _t('api.scan_history.no_reason'))
                 item['failure_reason'] = reason

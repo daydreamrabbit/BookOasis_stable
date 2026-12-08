@@ -82,26 +82,26 @@
 .home-shortcut small { display: block; margin-top: 4px; font-size: 12px; line-height: 1.45; color: var(--app-text-secondary); word-break: keep-all; overflow-wrap: anywhere; }
 .home-shortcut > i { color: var(--app-text-muted); font-size: 10px; }
 .home-shortcut-icon { display: grid; place-items: center; width: 38px; height: 38px; flex: 0 0 38px; border: 1px solid color-mix(in srgb,var(--app-accent) 25%,transparent); border-radius: 10px; background: color-mix(in srgb,var(--app-accent) 12%,transparent); color: var(--app-accent); font-size: 17px; }
-.bookoasis-home #library-dashboard-view { gap: 18px !important; padding: 4px 0 18px; min-width: 0; }
-.bookoasis-home #home-widget-stack { gap: 22px; }
-.bookoasis-home .dashboard-section { background: transparent; border: 0; padding: 0; box-shadow: none; }
-.bookoasis-home .dashboard-section .section-header { margin-bottom: 8px !important; }
-.bookoasis-home .dashboard-section .section-title { font-size: 15px !important; font-weight: 600 !important; letter-spacing: -.02em; }
-.bookoasis-home .dashboard-row-container { gap: 16px; padding: 8px 0; min-width: 0; scrollbar-width:none; }
-.bookoasis-home .dashboard-row-container::-webkit-scrollbar { display:none; }
-.bookoasis-home .dashboard-row-container .book-card { box-sizing: border-box; background: var(--app-bg-card); border: 1px solid var(--app-border); border-radius: 9px; box-shadow: 0 3px 8px #0000000a; }
-.bookoasis-home .dashboard-row-container .book-card-info { padding: 10px 12px; }
-.bookoasis-home .dashboard-row-container .book-card-title { font-size: 12px; line-height: 1.5; }
-.bookoasis-home .dashboard-row-container .book-card-genres { margin-top:auto; padding-top:8px; flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden; height:24px; box-sizing:content-box; flex-shrink:0; scrollbar-width:none; }
-.bookoasis-home .book-card-genres::-webkit-scrollbar { display:none; }
-.bookoasis-home .book-card-genres.is-mouse-dragging { cursor:grabbing; }
-.bookoasis-home .dashboard-row-container .book-card-genre { flex-shrink:0; max-width:70%; align-self:flex-start; }
-.bookoasis-home .dashboard-row-container .book-card-cover { border-radius: 5px; overflow: hidden; }
-.bookoasis-home .dashboard-insights-container { margin-bottom: 0 !important; }
-.bookoasis-home .insights-grid { grid-template-columns:repeat(4,minmax(0,1fr))!important; }
-.bookoasis-home .insight-card { box-sizing: border-box; min-height: 144px; background: var(--app-bg-card) !important; border: 1px solid var(--app-border) !important; border-radius: 11px !important; padding: 16px !important; box-shadow: none !important; }
-.bookoasis-home .dashboard-row-container > .loading-spinner { min-height: 0; flex: 1; padding: 16px !important; border: 1px dashed var(--app-border); border-radius: 9px; font-size: 12px; }
-.bookoasis-home .goal-card svg + div > div:first-child { color: var(--app-text-primary) !important; }
+.kiwiki-home #library-dashboard-view { gap: 18px !important; padding: 4px 0 18px; min-width: 0; }
+.kiwiki-home #home-widget-stack { gap: 22px; }
+.kiwiki-home .dashboard-section { background: transparent; border: 0; padding: 0; box-shadow: none; }
+.kiwiki-home .dashboard-section .section-header { margin-bottom: 8px !important; }
+.kiwiki-home .dashboard-section .section-title { font-size: 15px !important; font-weight: 600 !important; letter-spacing: -.02em; }
+.kiwiki-home .dashboard-row-container { gap: 16px; padding: 8px 0; min-width: 0; scrollbar-width:none; }
+.kiwiki-home .dashboard-row-container::-webkit-scrollbar { display:none; }
+.kiwiki-home .dashboard-row-container .book-card { box-sizing: border-box; background: var(--app-bg-card); border: 1px solid var(--app-border); border-radius: 9px; box-shadow: 0 3px 8px #0000000a; }
+.kiwiki-home .dashboard-row-container .book-card-info { padding: 10px 12px; }
+.kiwiki-home .dashboard-row-container .book-card-title { font-size: 12px; line-height: 1.5; }
+.kiwiki-home .dashboard-row-container .book-card-genres { margin-top:auto; padding-top:8px; flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden; height:24px; box-sizing:content-box; flex-shrink:0; scrollbar-width:none; }
+.kiwiki-home .book-card-genres::-webkit-scrollbar { display:none; }
+.kiwiki-home .book-card-genres.is-mouse-dragging { cursor:grabbing; }
+.kiwiki-home .dashboard-row-container .book-card-genre { flex-shrink:0; max-width:70%; align-self:flex-start; }
+.kiwiki-home .dashboard-row-container .book-card-cover { border-radius: 5px; overflow: hidden; }
+.kiwiki-home .dashboard-insights-container { margin-bottom: 0 !important; }
+.kiwiki-home .insights-grid { grid-template-columns:repeat(4,minmax(0,1fr))!important; }
+.kiwiki-home .insight-card { box-sizing: border-box; min-height: 144px; background: var(--app-bg-card) !important; border: 1px solid var(--app-border) !important; border-radius: 11px !important; padding: 16px !important; box-shadow: none !important; }
+.kiwiki-home .dashboard-row-container > .loading-spinner { min-height: 0; flex: 1; padding: 16px !important; border: 1px dashed var(--app-border); border-radius: 9px; font-size: 12px; }
+.kiwiki-home .goal-card svg + div > div:first-child { color: var(--app-text-primary) !important; }
 .insight-caption { font-size: 12px; color: var(--app-text-secondary); }
 /* Meter tracks (annual goal ring, reading progress, genre bars): a faint band from the theme text color
    plus a thin centre line at 3:1 or more against the card in every theme. The fill covers the line, so the
@@ -163,11 +163,11 @@
   .insights-goal-edit { min-width: 44px; min-height: 44px; margin: -12px -10px -12px 0; }
   .home-welcome button.home-welcome-edit { width: 44px; height: 44px; top: 6px; right: 6px; }
 }
-.bookoasis-home .dashboard-row-container .book-card-genre { font-size: 12px; line-height: 1.25; padding: 2px 6px; }
-.bookoasis-home .dashboard-row-container .book-card-sub-progress { color: var(--app-text-secondary); }
-.bookoasis-home .dashboard-row-container .book-card-recent-badge { font-size: 12px; }
-.bookoasis-home .dashboard-row-container .book-card-recent-badge.is-new { background: #c81e1e; }
-.bookoasis-home .plugin-card { border-radius: 11px; box-shadow: none; }
+.kiwiki-home .dashboard-row-container .book-card-genre { font-size: 12px; line-height: 1.25; padding: 2px 6px; }
+.kiwiki-home .dashboard-row-container .book-card-sub-progress { color: var(--app-text-secondary); }
+.kiwiki-home .dashboard-row-container .book-card-recent-badge { font-size: 12px; }
+.kiwiki-home .dashboard-row-container .book-card-recent-badge.is-new { background: #c81e1e; }
+.kiwiki-home .plugin-card { border-radius: 11px; box-shadow: none; }
 .home-shortcut:focus-visible,.home-welcome:focus-visible,.home-welcome button:focus-visible { outline: 3px solid var(--app-focus-ring, var(--app-accent)); outline-offset: 3px; }
 /* 배너의 편집·넘김 단추는 사진 위에 있어, 한 가지 색 테두리는 사진의 밝은 곳이나 어두운 곳에서 묻힌다(e-paper 검정 테두리는 거의 안 보였다).
    단추 테두리를 흰색 2px로 바꾸고 그 바로 바깥에 단추 바탕색의 어두운 outline을 둘러, 흰 테두리의 안팎이 늘 어둡게 한다(흰색과 띠 17:1).
@@ -179,7 +179,7 @@
 }
 /* Tablets: four 167px insight cards left 47px for the book title at 768px; use two columns. */
 @media (max-width: 1000px) {
-  .bookoasis-home .insights-grid { grid-template-columns: repeat(2,minmax(0,1fr)) !important; }
+  .kiwiki-home .insights-grid { grid-template-columns: repeat(2,minmax(0,1fr)) !important; }
 }
 /* 701px 이상의 가로 배치: 배너 그라데이션은 왼쪽 45%를 75% 이상으로 어둡게 하고, 글 묶음은 배너의 약 43% 안에서 끝나게 묶는다.
    전에는 701~767px만 어둡게 했고, 768px 이상은 글 묶음이 카드 앞까지(1440px에서 배너의 65%) 퍼져 사용자가 쓴 긴 제목·설명이
@@ -208,8 +208,8 @@
   .home-shortcuts { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .home-shortcut { min-height: 78px; }
   .home-shortcut-icon { width: 32px; height: 32px; flex-basis: 32px; font-size: 15px; }
-  .bookoasis-home .insights-grid { grid-template-columns: repeat(2,minmax(0,1fr)) !important; }
-  .bookoasis-home .insight-card { min-height: 132px; padding: 12px !important; }
+  .kiwiki-home .insights-grid { grid-template-columns: repeat(2,minmax(0,1fr)) !important; }
+  .kiwiki-home .insight-card { min-height: 132px; padding: 12px !important; }
 }
 /* Phones: the icon sits above the text so captions get the card width (no 4-5 line wraps).
    The chevron is decorative (aria-hidden) and is dropped here. */
@@ -221,8 +221,8 @@
   .home-welcome-today { grid-template-columns: minmax(0,1fr); justify-items: center; text-align: center; }
   .home-today-message { justify-self: stretch; }
   /* Two 120px insight cards cut titles to one letter; stack them instead. */
-  .bookoasis-home .insights-grid { grid-template-columns: minmax(0,1fr) !important; }
-  .bookoasis-home .insight-card { min-height: 0; }
+  .kiwiki-home .insights-grid { grid-template-columns: minmax(0,1fr) !important; }
+  .kiwiki-home .insight-card { min-height: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .home-shortcut { transition: none; }

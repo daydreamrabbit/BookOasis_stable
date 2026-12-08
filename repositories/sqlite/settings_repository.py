@@ -7,6 +7,7 @@ adult/audiobook/video DB의 settings 테이블은 general과 항상 동일하거
 읽고 쓰면 충분하다. 그래서 연결은 항상 general DB로 고정한다.
 """
 import database
+from repositories.series_ratings import GENERAL_PREFIX, key_upper
 
 class SettingsRepository:
     @staticmethod
@@ -55,10 +56,15 @@ class SettingsRepository:
 
     @staticmethod
     def get_all_settings():
-        """general 데이터베이스의 모든 설정 딕셔너리 반환"""
+        """general 데이터베이스의 모든 설정 딕셔너리 반환.
+
+        독자 별점(`series_rating:` 행, repositories/series_ratings.py)은 설정이 아니므로 뺀다.
+        화면을 열 때마다 읽는 공개 설정이 별점 수만큼 느려지지 않게 한다.
+        """
         with database.connection('general') as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT `key`, `value` FROM settings")
+            cursor.execute("SELECT `key`, `value` FROM settings WHERE `key` < ? OR `key` >= ?",
+                           (GENERAL_PREFIX, key_upper(GENERAL_PREFIX)))
             rows = cursor.fetchall()
         return {row['key']: row['value'] for row in rows}
 

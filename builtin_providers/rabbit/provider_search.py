@@ -367,16 +367,27 @@ class SearchAdapter:
     @staticmethod
     def _kakaopage_total_chapters(item):
         """Exclude episode zero when Kakao exposes a separate prologue."""
+        # episode_count stands in only when on_sale_count is absent: a work
+        # with nothing on sale (0) does not count its unreleased episodes.
+        count = item.get("on_sale_count")
+        if count is None:
+            count = item.get("episode_count")
         try:
-            total = int(item.get("on_sale_count") or item.get("episode_count") or 0)
+            total = int(count or 0)
         except (TypeError, ValueError):
             return 0
         if total <= 0:
             return 0
-        markers = [str(item.get(key) or "").strip() for key in (
-            "first_episode_no", "min_episode_no", "minEpisodeNo", "firstEpisodeNo")]
+        # JSON gives episode numbers as numbers, and a numeric 0 is falsy;
+        # read the value itself so episode zero is not taken as missing.
+        markers = [str(item[key]).strip() for key in (
+            "first_episode_no", "min_episode_no", "minEpisodeNo", "firstEpisodeNo")
+            if item.get(key) is not None]
+        # Only the first episode's own title names a prologue. The series
+        # title, its subtitle and the synopsis (description) describe the
+        # work: "프롤로그에서 시작된 비극" in a synopsis is no episode zero.
         text = " ".join(str(item.get(key) or "") for key in (
-            "title", "sub_title", "episode_title", "first_episode_title", "description"))
+            "episode_title", "first_episode_title"))
         return max(0, total - 1) if any(value in {"0", "0.0"} for value in markers) or "프롤로그" in text else total
 
     @staticmethod

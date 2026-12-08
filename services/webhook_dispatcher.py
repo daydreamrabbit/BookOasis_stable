@@ -73,12 +73,12 @@ def _parse_targets_from_env():
 
 
 def _build_channel_payload(channel, event, payload):
-    title = f"[BookOasis] {event}"
+    title = f"[Kiwiki] {event}"
     compact = json.dumps(payload or {}, ensure_ascii=False)
 
     if channel == 'discord':
         return {
-            'username': 'BookOasis',
+            'username': 'Kiwiki',
             'content': f"{title}\n{compact[:1700]}"
         }
 
@@ -98,7 +98,7 @@ def _build_channel_payload(channel, event, payload):
         return body
 
     return {
-        'source': 'bookoasis',
+        'source': 'bookoasis',  # kiwiki-rename: keep (receivers may filter on this value)
         'event': event,
         'timestamp': utc_now_iso(),
         'payload': payload or {},
@@ -251,13 +251,16 @@ def dispatch_standard_book_event(payload, endpoints=None):
         ok = False
         last_err = None
         for attempt in range(1, retries + 2):
-            headers = {
-                'Content-Type': 'application/json',
-                'X-BookOasis-Event': str((payload or {}).get('event') or ''),
-            }
+            event_name = str((payload or {}).get('event') or '')
             signature = _sign_payload(secret, body_text)
-            if signature:
-                headers['X-BookOasis-Signature'] = signature
+            headers = {'Content-Type': 'application/json'}
+            # kiwiki-rename: keep-begin
+            # Receivers set up before the product was renamed read X-BookOasis-*; both are sent.
+            for prefix in ('X-Kiwiki', 'X-BookOasis'):
+                headers[prefix + '-Event'] = event_name
+                if signature:
+                    headers[prefix + '-Signature'] = signature
+            # kiwiki-rename: keep-end
 
             req = urllib.request.Request(
                 endpoint,

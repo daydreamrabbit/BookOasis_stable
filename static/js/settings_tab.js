@@ -1,8 +1,8 @@
-import { cancelThemePreview } from './settings/theme_settings.js';
 import { state } from './state.js';
 import { loadSettingsLibraries } from './settings/libraries.js';
 // settings_tab.js - 환경설정 제어 통합 엔트리포인트 및 프록시 모듈
 import { applySettingsToUI, loadInitialSystemSettings, loadGeneralSettings, submitGeneralSettings, loadMySettings, submitMySettings } from './settings/general.js';
+import { cancelThemePreview } from './settings/theme_settings.js';
 import { lazyModule } from './utils/lazy_module.js';
 import { ensureMarked } from './utils/script_loader.js';
 import { errorReference, stripErrorReference } from './app_state.js';
@@ -154,7 +154,7 @@ async function refreshScheduleTabData() {
   finally { if (scheduleRefreshPending === pending) scheduleRefreshPending = null; }
 }
 
-window.addEventListener('bookoasis:view-changing', event => {
+window.addEventListener('kiwiki:view-changing', event => {
   if (event.detail?.viewName !== 'settings') {
     stopScheduleRefresh();
     stopMetadataHistory();
@@ -201,7 +201,7 @@ function shortInstalledCommit(data) {
   return /^[0-9a-f]{40}$/.test(commit) ? commit.slice(0, 7) : '';
 }
 
-// 배포처는 서버가 알려 준다. GitHub 리포 주소 형식일 때만 링크에 반영한다.
+// 러너 관리 서버의 배포처는 서버가 알려 주는 조직 리포다. GitHub 리포 주소 형식일 때만 링크에 반영한다.
 function setAboutRepositoryLink(url) {
   const link = document.querySelector('#settings-tab-about [data-i18n="settings.about_col_github"]')
     ?.parentElement?.querySelector('a');
@@ -253,7 +253,7 @@ function showUpdatePanelRunnerManaged(latestEl, statusEl, data) {
 // 탭 버튼 노출 여부가 이 목록 하나를 공유한다 - 둘이 따로 놀면 "버튼은 보이는데 눌러보면
 // 차단"되거나 반대로 "버튼은 없는데 URL 직접 조작하면 열림" 같은 불일치가 생긴다.
 export const ADMIN_ONLY_SETTINGS_TABS = ['libraries', 'schedule', 'metadata-history', ...METADATA_SETTINGS_TABS, 'general', 'plugins', 'reports', 'trash', 'users', 'permissions', 'mcp-pending', 'external-domains'];
-const SETTINGS_TAB_STORAGE_KEY = 'bookoasis:settings:activeTab';
+const SETTINGS_TAB_STORAGE_KEY = 'kiwiki:settings:activeTab';
 // 묶음별로 마지막에 연 탭. 새로고침하면 비워지고, 그때는 SETTINGS_TAB_STORAGE_KEY의 탭 하나만 복원한다.
 const lastSettingsTabByGroup = new Map();
 
@@ -340,10 +340,11 @@ export function switchSettingsTab(tabId) {
   initSettingsTabDelegation();
   if (tabId === 'viewer') tabId = 'my';
   if (!isAccessibleSettingsTab(tabId)) tabId = defaultSettingsTab();
-  if (tabId !== 'my') cancelThemePreview('tab');
   const root = document.getElementById('library-settings-view');
   const link = document.getElementById(`settings-tab-btn-${tabId}`);
   if (!root || !link) return;
+  // 내 설정에서 미리 보던 화면 테마는 적용하지 않았으면 다른 탭으로 갈 때 저장하지 않고 되돌린다.
+  if (tabId !== 'my') cancelThemePreview('tab');
 
   const groupId = link.dataset.group;
   lastSettingsTabByGroup.set(groupId, tabId);
@@ -439,11 +440,6 @@ async function loadAboutInfo() {
 
       const runnerManaged = isRunnerManagedUpdate(data);
       if (runnerManaged) showAboutRunnerManaged(latestEl, versionInfoEl, data);
-      if (data.update?.reason === 'github_updates_disabled') {
-        setAboutKeyText(latestEl, 'settings.update_latest_managed', '앱에서 확인하지 않음');
-        setAboutKeyText(versionInfoEl, 'settings.update_disabled', 'GitHub 업데이트가 꺼져 있습니다.');
-        return;
-      }
 
       if (latestEl && !runnerManaged) {
         if (data.github_version && data.github_version.dashboard) {
@@ -555,13 +551,6 @@ async function refreshGithubUpdateInfo() {
       showUpdatePanelRunnerManaged(latestEl, statusEl, data);
       return;
     }
-    if (data.update?.reason === 'github_updates_disabled') {
-      githubUpdateInfo = null;
-      setAboutKeyText(latestEl, 'settings.update_latest_managed', '앱에서 확인하지 않음');
-      setAboutKeyText(statusEl, 'settings.update_disabled', 'GitHub 업데이트가 꺼져 있습니다.');
-      statusEl.style.color = 'var(--app-text-secondary)';
-      return;
-    }
     if (data.github_version?.dashboard) setAboutValueText(latestEl, `v${data.github_version.dashboard}`);
     else setAboutKeyText(latestEl, 'settings.update_latest_failed', '확인 실패');
     githubUpdateInfo = data.update?.can_update && data.github_version?.commit
@@ -597,7 +586,7 @@ async function startGithubUpdate() {
   }
   const confirmText = userSettingsText(
     'settings.update_confirm',
-    `GitHub v${githubUpdateInfo.version}을 이 서버에 적용합니다. 적용 중 BookOasis가 재시작됩니다. 진행할까요?`,
+    `GitHub v${githubUpdateInfo.version}을 이 서버에 적용합니다. 적용 중 Kiwiki가 재시작됩니다. 진행할까요?`,
     {version: githubUpdateInfo.version}
   );
   if (!confirm(confirmText)) return;
@@ -658,7 +647,7 @@ function pollGithubUpdateStatus(requestId) {
     waiting: ['settings.update_state_waiting', '진행 중인 스캔이 끝나기를 기다리는 중...'],
     downloading: ['settings.update_state_downloading', 'GitHub 소스를 내려받는 중...'],
     building: ['settings.update_state_building', '새 서버 이미지를 만드는 중...'],
-    restarting: ['settings.update_state_restarting', 'BookOasis를 재시작하는 중...'],
+    restarting: ['settings.update_state_restarting', 'Kiwiki를 재시작하는 중...'],
     verifying: ['settings.update_state_verifying', '재시작 후 서버 상태를 확인 중...']
   };
   const poll = async () => {

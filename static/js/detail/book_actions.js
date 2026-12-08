@@ -46,7 +46,7 @@ export async function markSeriesUnread(event, seriesName, libraryId) {
     document.dispatchEvent(new CustomEvent('book-reading-reset', { detail: {
       type, id, scope: audiobook ? 'book' : 'series', seriesName, libraryId
     } }));
-    window.dispatchEvent(new CustomEvent('bookoasis:reading-reset', { detail: { type } }));
+    window.dispatchEvent(new CustomEvent('kiwiki:reading-reset', { detail: { type } }));
     window.showToast?.(audiobook
       ? feedbackText('detail.reset_listening_done', '청취 기록을 초기화했습니다.')
       : feedbackText('detail.mark_unread_done', '{count}권을 미독 처리했습니다.', { count: result.affected_count || 0 }), 'success');
@@ -202,7 +202,7 @@ export async function rescanBook(event, bookId, seriesName, libraryId) {
     const data = await res.json();
 
     if (data.success) {
-      window.dispatchEvent(new CustomEvent('bookoasis:scan-queued', {
+      window.dispatchEvent(new CustomEvent('kiwiki:scan-queued', {
         detail: { type: String(state.currentLibraryType || 'general') }
       }));
       if (typeof window.showToast === 'function') {

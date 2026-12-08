@@ -4,7 +4,7 @@
 <link rel="stylesheet" href="{{ static_asset_url('css/tab_media_library_viewer.css', sig='boe-reader-session-v47') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/mobile.css', sig='boe-tts-listen-v1') }}" media="screen and (max-width: 1200px)">
 <link rel="stylesheet" href="{{ static_asset_url('css/sidebar_home_sub.css') }}">
-<link rel="stylesheet" href="/api/media/settings/custom-themes.css">
+<link rel="stylesheet" href="{{ custom_themes_css_url() }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/dashboard_welcome.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/app_state.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/reading_activity.css') }}">
@@ -56,6 +56,10 @@
                             class="fa-solid fa-bookmark"></i> <span data-i18n="category.collection">컬렉션</span></li>
                         <li class="menu-item" id="category-smart-rec" data-role="sidebar-category-static" data-category-id="smart_rec"><i aria-hidden="true"
                             class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="sidebar.smart_recommend">스마트 추천</span></li>
+                        {% if stats_menu_visible is not defined or stats_menu_visible %}
+                        <li class="menu-item" id="category-stats" data-role="sidebar-category-static" data-category-id="stats"><i aria-hidden="true"
+                            class="fa-solid fa-chart-column"></i> <span data-i18n="sidebar.statistics">통계</span></li>
+                        {% endif %}
                         <li class="menu-item" id="category-plugins" data-role="sidebar-category-static" data-category-id="plugins"><i aria-hidden="true"
                             class="fa-solid fa-puzzle-piece"></i> <span data-i18n="sidebar.plugins">플러그인</span></li>
                         <li class="menu-item" id="category-all" data-role="sidebar-category-static" data-category-id="all"><i aria-hidden="true"
@@ -110,6 +114,9 @@
 
         <!-- ===== 계정별 프로필·독서 통계 뷰 ===== -->
         {% include "components/views/user_profile.html" %}
+
+        <!-- ===== 통계 뷰 (사이드바 '통계') ===== -->
+        {% include "components/views/library_stats.html" %}
 
         <!-- ===== 카테고리 레벨 플러그인 전용 풀페이지 뷰 ===== -->
         <div id="library-plugin-custom-view" class="library-view-container" style="display: none;"></div>
@@ -169,20 +176,6 @@
     {% include "components/modals/library_kinds_modal.html" %}
     {% include "components/modals/gdrive_copy_modal.html" %}
     {% include "components/modals/metadata_search_modal.html" %}
-
-    <!-- 카테고리 이관(이동) 중 전체 화면 잠금 로딩 모달 -->
-    <div id="migration-dimmer-modal" class="library-modal" style="display: none; z-index: 10005; background: rgba(9, 13, 22, 0.7); backdrop-filter: blur(8px); align-items: center; justify-content: center; flex-direction: column;">
-        <div style="background: rgba(var(--app-panel-rgb), 0.9); border: 1px solid rgba(var(--app-panel-border-rgb), 0.08); padding: 2.5rem 3rem; border-radius: 12px; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5); text-align: center; color: var(--app-text-primary); max-width: 450px; width: 90%;">
-            <div style="font-size: 2.5rem; color: #f59e0b; margin-bottom: 1.5rem;">
-                <i aria-hidden="true" class="fa-solid fa-circle-notch fa-spin"></i>
-            </div>
-            <h3 style="margin: 0 0 0.8rem 0; font-size: 1.25rem; font-weight: 700;">카테고리 데이터 이동 중</h3>
-            <p style="margin: 0; color: var(--app-text-muted); font-size: 0.9rem; line-height: 1.5; word-break: keep-all;">
-                보관함 간 데이터를 안전하게 이동하고 있습니다.<br>
-                데이터 용량에 따라 수초에서 수십초가 걸릴 수 있으니, 완료될 때까지 브라우저 창을 닫지 마십시오.
-            </p>
-        </div>
-    </div>
 
     <!-- 휴지통 비우기 / 영구 삭제 작업 중 전체 화면 잠금 오버레이 -->
     <div id="trash-loading-overlay" style="display: none; position: fixed; inset: 0; z-index: 10010; background: rgba(9, 13, 22, 0.75); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); align-items: center; justify-content: center; flex-direction: column;">

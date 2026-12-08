@@ -124,7 +124,7 @@ def export_series_table():
     except Exception as error:
         return _unexpected_error(error)
 
-    filename = f"bookoasis_series_{db_type}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+    filename = f"kiwiki_series_{db_type}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
     return Response(
         stream_with_context(chunk.encode('utf-8') for chunk in chunks),
         mimetype='text/csv; charset=utf-8',

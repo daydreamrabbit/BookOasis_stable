@@ -35,7 +35,7 @@ def _trusted_networks(raw):
         except ValueError:
             invalid = True
     if invalid:
-        logging.getLogger('bookoasis').warning('An invalid trusted proxy entry was ignored.')
+        logging.getLogger('kiwiki').warning('An invalid trusted proxy entry was ignored.')
     return tuple(networks)
 
 

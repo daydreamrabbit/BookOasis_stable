@@ -2,7 +2,7 @@
 """
 migrator_sqlite_to_mariadb.py - SQLite to MariaDB 1-Click 자동 데이터 이전 도구
 
-BookOasis 미디어 서버의 4개 SQLite 데이터베이스(media_general.db, media_adult.db, media_audiobook.db, media_video.db)의
+Kiwiki 미디어 서버의 4개 SQLite 데이터베이스(media_general.db, media_adult.db, media_audiobook.db, media_video.db)의
 모든 테이블 및 레코드를 MariaDB 엔터프라이즈 데이터베이스로 고속 대량 이전합니다.
 """
 
@@ -394,7 +394,7 @@ def migrate_single_db(db_type, batch_size=1000, expect_exact_count=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="BookOasis SQLite to MariaDB Migrator Tool")
+    parser = argparse.ArgumentParser(description="Kiwiki SQLite to MariaDB Migrator Tool")
     parser.add_argument('--reset', '--fresh', action='store_true', help="기존 MariaDB 데이터베이스를 완전히 삭제(초기화) 후 처음부터 깨끗이 이관합니다.")
     parser.add_argument('--yes', action='store_true', help="--reset 삭제 확인을 비대화형으로 승인합니다.")
     parser.add_argument('--batch-size', type=int, default=1000, help="한 번에 전송할 행 수 (기본값: 1000)")
@@ -404,7 +404,7 @@ def main():
         parser.error('--batch-size는 1 이상이어야 합니다.')
 
     print("==================================================")
-    print("  BookOasis SQLite ➔ MariaDB 1-Click 자동 마이그레이터")
+    print("  Kiwiki SQLite ➔ MariaDB 1-Click 자동 마이그레이터")
     if args.reset:
         print("  ⚠️ [--reset 모드] 기존 MariaDB DB를 완전히 삭제 후 처음부터 이관합니다.")
     print("==================================================")

@@ -39,7 +39,7 @@ opds_bp = Blueprint('media_opds', __name__)
 # ─── 인증 헬퍼 ───────────────────────────────────────────────
 
 def _unauthorized():
-    return unauthorized_response('BookOasis OPDS Catalog')
+    return unauthorized_response('Kiwiki OPDS Catalog')
 
 
 # ─── Signed URL (다운로드 토큰) ────────────────────────────────
@@ -173,7 +173,7 @@ def opds_root():
         {'id': 'urn:favorite', 'title': '즐겨찾기',
          'type': 'navigation', 'href': '/opds/favorite/books'},
     ])
-    xml = _opds_xml('general', "BookOasis OPDS Catalog", entries)
+    xml = _opds_xml('general', "Kiwiki OPDS Catalog", entries)
     return _atom_response(xml)
 
 
@@ -200,7 +200,7 @@ def opds_adult_root():
         {'id': 'urn:adult:favorite', 'title': '즐겨찾기',
          'type': 'navigation', 'href': '/opds-adult/favorite/books'},
     ])
-    xml = _opds_xml('adult', "BookOasis Adult OPDS Catalog", entries, is_adult=True)
+    xml = _opds_xml('adult', "Kiwiki Adult OPDS Catalog", entries, is_adult=True)
     return _atom_response(xml)
 
 
@@ -399,7 +399,7 @@ def opds_search():
     query = request.args.get('q') or request.args.get('query') or request.args.get('searchTerm') or request.args.get('searchTerms') or request.args.get('keywords') or ''
 
     if not query:
-        return opensearch_description(request, 'BookOasis')
+        return opensearch_description(request, 'Kiwiki')
 
     # 실제 검색 요청: 인증 필요
     auth_user = _get_authenticated_user(is_adult=False)
@@ -427,7 +427,7 @@ def opds_adult_search():
     query = request.args.get('q') or request.args.get('query') or request.args.get('searchTerm') or request.args.get('searchTerms') or request.args.get('keywords') or ''
 
     if not query:
-        return opensearch_description(request, 'BookOasis Adult')
+        return opensearch_description(request, 'Kiwiki Adult')
 
     # 실제 검색 요청: 인증 필요 (성인 admin 권한)
     auth_user = _get_authenticated_user(is_adult=True)

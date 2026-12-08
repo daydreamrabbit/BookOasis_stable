@@ -70,14 +70,17 @@ def _insert(cursor, table, values, placeholder):
 
 
 def copy_collection_memberships(src_cursor, dst_cursor, id_map, placeholder,
-                                columns_of=None):
+                                columns_of=None, locking=True):
     """복사 결과 dict: collection_id_map, source_item_ids, created_collections,
-    copied_items, existing_items, warnings, source_series_items.
+    copied_items, existing_items, warnings, source_series_items, created.
     source_item_ids는 확실한 book item만 포함한다. source_series_items는 복사에
     성공한 시리즈 item의 {id, collection_id, series_name} 목록이다. chunk 이후
     정리하거나 finalize까지 보관해야 한다 (소스 books 삭제 후 재발견 불가능).
+    created는 이번 호출이 대상에 넣은 행이다: {'collections': [id를 포함한 값],
+    'series_items': [값]}. 되돌린 사전 점검이 다음 페이지에 다시 넣는다.
 
     placeholder는 '?' 또는 '%s'. 양쪽 DB는 같은 dialect를 사용해야 한다.
+    locking=False는 대상 행을 FOR UPDATE로 잠그지 않는다(늘 되돌리는 사전 점검용).
     기존 대상의 설명/색상/표지/시간은 유지하고 차이는 warnings로 보고한다.
     확장 item 컬럼은 의미를 모르면 손실 없이 이관할 수 없으므로 거부한다.
     """
@@ -87,7 +90,7 @@ def copy_collection_memberships(src_cursor, dst_cursor, id_map, placeholder,
            for pair in id_map.items() for value in pair):
         raise ValueError('도서 ID 매핑은 양의 정수여야 합니다.')
     result = dict(collection_id_map={}, source_item_ids=[], source_series_items=[], created_collections=0,
-                  copied_items=0, existing_items=0, warnings=[])
+                  copied_items=0, existing_items=0, warnings=[], created={'collections': [], 'series_items': []})
     if not id_map:
         return result
 
@@ -137,7 +140,7 @@ def copy_collection_memberships(src_cursor, dst_cursor, id_map, placeholder,
         raise CollectionTransferConflict([{'reason': 'target_series_column_missing'}])
 
     plans, conflicts = {}, []
-    lock = ' FOR UPDATE' if placeholder == '%s' else ''
+    lock = ' FOR UPDATE' if placeholder == '%s' and locking else ''
     # Resolve every policy conflict before the first destination write.
     for item in memberships:
         source_id = item['collection_id']
@@ -191,6 +194,7 @@ def copy_collection_memberships(src_cursor, dst_cursor, id_map, placeholder,
             values = {column: source[column] for column in sorted(src_col & dst_col - {'id'})}
             target = dict(values, id=_insert(dst_cursor, 'collections', values, placeholder))
             result['created_collections'] += 1
+            result['created']['collections'].append(dict(target))
         differing = sorted(column for column in _COLLECTION_METADATA & src_col & dst_col
                            if source[column] != target.get(column))
         omitted = sorted(_COLLECTION_METADATA & src_col - dst_col)
@@ -223,6 +227,8 @@ def copy_collection_memberships(src_cursor, dst_cursor, id_map, placeholder,
             values.update({column: item[column] for column in sorted(_ITEM_METADATA & src_item & dst_item)})
             _insert(dst_cursor, 'collection_items', values, placeholder)
             result['copied_items'] += 1
+            if is_series:
+                result['created']['series_items'].append(dict(values))
             omitted = sorted(_ITEM_METADATA & src_item - dst_item)
             if omitted:
                 result['warnings'].append({'item_id': item['id'],

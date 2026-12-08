@@ -13,7 +13,8 @@ DEFAULTS = dict(enabled=False, mode='auto', interval=300, settle=60, reflect_del
 @contextmanager
 def connection():
     import database
-    path = os.getenv('BOOKOASIS_WATCH_DB', os.path.join(database.DB_DIR, 'folder_watch.db'))
+    from utils.env_compat import env
+    path = env('WATCH_DB') or os.path.join(database.DB_DIR, 'folder_watch.db')
     conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
     try:
@@ -43,6 +44,21 @@ def save_state(key, state):
     summary['pending'] = sum(bool(r.get('active')) for r in state.get('roots', {}).values())
     with connection() as conn:
         conn.execute('UPDATE watches SET state=?, summary=? WHERE key=?', (json.dumps(state), json.dumps(summary), key))
+
+
+def move(old_key, new_key):
+    """Carry a watch, settings and baselines, to the key of the library a category move created."""
+    with connection() as conn:
+        # A row already at the new key cannot belong to the moved library: the moved one wins.
+        conn.execute('DELETE FROM watches WHERE key=? AND EXISTS (SELECT 1 FROM watches WHERE key=?)',
+                     (new_key, old_key))
+        conn.execute('UPDATE watches SET key=? WHERE key=?', (new_key, old_key))
+
+
+def forget(key):
+    """Remove the watch of a library that a category delete removes."""
+    with connection() as conn:
+        conn.execute('DELETE FROM watches WHERE key=?', (key,))
 
 
 def public_status(key):

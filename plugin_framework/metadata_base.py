@@ -54,15 +54,14 @@ class BaseMetadataProvider(ABC):
     # Example:
     # detail_view = {"title": "AniList 스타일 상세", "sessions": "all"}
     detail_view = None
-    # 도서 상세 페이지 헤더의 정적 점수 별(.detail-score, 검색 메타데이터에서 온 읽기 전용
-    # 외부 평점)을 클릭 가능한 커뮤니티 별점으로 대체하려면 선언 (선택). detail_sidebar_widget과
-    # 달리 여러 플러그인이 동시에 활성화될 수 없는 "단일 슬롯 교체" 계약이다 — 활성화된
-    # provider가 여럿이면 order가 가장 작은 것 하나만 쓰인다. sessions에 'general'만 두면
-    # (성인/오디오북/영상 강좌에 노출하면 안 되는 기능이라) _resolve_plugin_sessions()가
-    # 자동으로 그 외 세션에서 배제해준다. get_rating_widget_data(db_type, context)와
-    # submit_rating(db_type, context, rating)을 구현해야 한다.
+    # 상세 페이지 헤더의 정적 점수 별(.detail-score)을 클릭 가능한 별점으로 대체하려면 선언 (선택).
+    # 일반·성인 서재의 별점은 앱에 들어 있으므로(services/rating_service.py) 이 계약은
+    # 오디오북·영상 강좌에만 쓰인다 — sessions에 'general'/'adult'를 적어도 그 서재에서는
+    # 호출되지 않는다. detail_sidebar_widget과 달리 "단일 슬롯 교체" 계약이라 활성화된
+    # provider가 여럿이면 order가 가장 작은 것 하나만 쓰인다. get_rating_widget_data(db_type, context)와
+    # submit_rating(db_type, context, rating)을 구현해야 한다(취소는 cancel_rating(db_type, context)).
     # Example:
-    # rating_widget = {"title": "커뮤니티 별점", "order": 10, "sessions": "general"}
+    # rating_widget = {"title": "오디오북 별점", "order": 10, "sessions": ["audiobook"]}
     rating_widget = None
     # Optional self-update contract declared by each plugin.
     # Example:
@@ -133,7 +132,7 @@ class BaseMetadataProvider(ABC):
         return dispatch_webhook_event(event_name, body, channels=channels)
 
     def lookup_music_album(self, db_type, context):
-        """음악 앨범 정보 조회 계약 (선택 구현, BookOasis 2.8.4+).
+        """음악 앨범 정보 조회 계약 (선택 구현, Kiwiki 2.8.4+).
 
         오디오북 세션의 '음악' 속성 카테고리에서 album.yaml이 없는 앨범을 코어가 스캔 뒤 백그라운드로
         천천히(앨범 사이 5초) 물어본다. 앨범마다 한 번만 묻고, 결과(못 찾음 포함)를 기억해 다시 묻지 않는다.
@@ -194,7 +193,7 @@ class BaseMetadataProvider(ABC):
         """도서 상세 페이지 헤더 별점 위젯 데이터 계약 (rating_widget을 쓰는 플러그인에서 override).
 
         Args:
-            db_type (str): 'general' (성인/오디오북/영상 강좌는 이 계약 자체가 노출되지 않는다)
+            db_type (str): 'audiobook' 또는 'video' (일반·성인 서재는 앱의 별점을 쓴다)
             context (dict): series_name, library_id, book_id, author, isbn
 
         Returns:
@@ -206,9 +205,9 @@ class BaseMetadataProvider(ABC):
         """도서 상세 페이지 헤더 별점 제출 계약 (rating_widget을 쓰는 플러그인에서 override).
 
         Args:
-            db_type (str): 'general'
+            db_type (str): 'audiobook' 또는 'video'
             context (dict): get_rating_widget_data와 동일
-            rating (int): 1~5
+            rating (float): 0.5~5 (0.5 단위)
 
         Returns:
             dict: {'success': True, 'average': float, 'count': int, 'my_rating': int} 또는

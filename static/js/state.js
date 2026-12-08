@@ -51,7 +51,11 @@ export const state = {
   showContentRatingBadge: false,    // 상세페이지 콘텐츠 등급 배지 표시 (기본값: 해제)
   showMetadataConnectionStatus: false, // 목록 카드 메타데이터 연결 여부 표시 (기본값: 해제)
   smartRecommendEnabled: true,      // 스마트 추천 기능 사용 여부 (기본값: 사용)
+  statsEnabled: true,               // 통계 화면 사용 여부: 관리자 일반 설정 STATS_ENABLED (기본값: 사용)
+  showSidebarStats: true,           // 사이드바 '통계' 메뉴 표시: 계정별 SHOW_SIDEBAR_STATS (기본값: 표시)
   bookRecommendEnabled: true,       // 도서 상세 사이드바 위젯(플러그인의 detail_sidebar_widget) 사용 여부 (기본값: 사용)
+  ratingsEnabled: true,             // 앱의 별점 기능(관리자 설정 RATINGS_ENABLED) 사용 여부 (기본값: 사용)
+  publicSettingsReadAt: 0,          // 공개 설정(/api/media/settings/public)을 서버에서 마지막으로 읽은 시각(ms). api.refreshRatingsEnabled가 쓴다
   homeDashboardPluginMode: false,   // 홈 화면을 코어+플러그인 위젯 혼합 배치 모드로 전환 (기본값: 클래식 고정 레이아웃)
 
   detailSeriesName: '',

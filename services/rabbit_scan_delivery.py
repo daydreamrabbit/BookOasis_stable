@@ -30,10 +30,20 @@ def deliver(db_type, payload):
             # before publishing its cache revision.
             stats['book_cache_refresh_required'] = True
         _publish_plugin_metadata_changes(db_type, {**result, 'stats': stats})
-    except Exception:
+    except Exception as error:
         if report:
-            report('failed')
+            report('failed', reason=f'{type(error).__name__}: {error}')
         raise
     if report and not result.get('skipped'):
-        report('completed' if acknowledged else 'failed', **stats)
+        if acknowledged:
+            report('completed', **stats)
+        elif result.get('success') is True:
+            # The pass finished, but a series hit a provider failure or a busy
+            # lock and the delivery is retried. The result message says
+            # "completed", so it must not be shown as the cause.
+            report('failed', **{**stats, 'retry_pending': True})
+        else:
+            # Only the plugin's error text; its message is a generic Korean
+            # sentence. The engine redacts this before Scan Activity shows it.
+            report('failed', **{**stats, 'reason': str(result.get('error') or '')})
     return acknowledged

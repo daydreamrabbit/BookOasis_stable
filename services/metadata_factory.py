@@ -9,7 +9,7 @@ import traceback
 from functools import lru_cache
 from datetime import datetime
 from flask import json
-from builtin_providers import RABBIT_PROVIDER_ID
+from builtin_providers import RABBIT_PROVIDER_ID, superseded_feature
 from utils.provider_paths import provider_path, validate_provider_id
 from utils.plugin_session_helper import resolve_plugin_sessions
 from plugin_framework.metadata_base import BaseMetadataProvider
@@ -328,6 +328,11 @@ class MetadataFactory:
     @classmethod
     def _import_provider_module_and_class(cls, provider_name):
         validate_provider_id(provider_name)
+        # An upgraded plugin volume may still hold a sample the app now provides itself. Its code
+        # must not run through a direct id either (it would count beyond the reader's access).
+        if superseded_feature(provider_name):
+            module_name = f'plugins.metadata.{provider_name}'
+            raise ModuleNotFoundError(f'{provider_name} is built into the app', name=module_name)
         if provider_name.casefold() == RABBIT_PROVIDER_ID:
             from builtin_providers import rabbit
             return rabbit, rabbit.RabbitPluginsMetadataProvider
@@ -386,6 +391,8 @@ class MetadataFactory:
         """
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         validate_provider_id(provider_name)
+        if superseded_feature(provider_name):
+            return None
         if provider_name.casefold() == RABBIT_PROVIDER_ID:
             plugin_dir = os.path.join(base_dir, 'builtin_providers', 'rabbit')
         else:
@@ -491,6 +498,9 @@ class MetadataFactory:
         for entry in entries:
             # An existing plugin volume can contain the pre-bundled Rabbit installation.
             if entry.casefold() in (RABBIT_PROVIDER_ID, RABBIT_PROVIDER_ID + '.py'):
+                continue
+            # Ratings and statistics are built in; an old sample copy must not add a second one.
+            if superseded_feature(entry):
                 continue
             if entry.startswith('__'):
                 continue
@@ -727,7 +737,14 @@ class MetadataFactory:
 
     @classmethod
     def get_active_rating_provider(cls, db_type, *, role=None):
-        """Choose the first enabled rating widget at the lowest order for this reader."""
+        """Choose the first enabled rating widget at the lowest order for this reader.
+
+        General and adult libraries always use the built-in ratings
+        (services/rating_service.py); a plugin rating_widget never answers for them.
+        """
+        from services.rating_service import RATED_TYPES
+        if db_type in RATED_TYPES:
+            return None
         providers = cls.get_available_providers(include_view_ui=False, include_settings_ui=False)
         candidates = []
         for provider in providers:

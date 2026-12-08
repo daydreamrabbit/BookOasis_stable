@@ -373,7 +373,9 @@ class ScannerQueueRepository:
         cursor = conn.cursor()
         try:
             cursor.execute(
-                "UPDATE scanner_tasks SET status = 'cancelled', finished_at = %s WHERE status = 'pending' AND task_type NOT IN ('library_delete','library_transfer')",
+                # A category delete or move cannot be cleared away: its library already waits for it.
+                "UPDATE scanner_tasks SET status = 'cancelled', finished_at = %s "
+                "WHERE status = 'pending' AND task_type NOT IN ('library_delete', 'library_transfer')",
                 (now_str,)
             )
             count = cursor.rowcount
@@ -657,10 +659,11 @@ class ScannerQueueRepository:
                     row['task_type'], row['task_key'], status, row['kwargs'],
                     row['enqueue_at'], row['started_at'], finished_str, error_message
                 )
-                resumable_category_failure = (
-                    status == 'failed' and row['task_type'] in ('library_delete', 'library_transfer')
-                )
-                if archived and not resumable_category_failure:
+                # A failed category delete or move stays in the queue for the admin to retry
+                # (CategoryService.retry_category_operation).
+                keep_failed_category_step = (
+                    status == 'failed' and row['task_type'] in ('library_delete', 'library_transfer'))
+                if archived and not keep_failed_category_step:
                     ScannerQueueRepository._delete_terminal_task(cursor, task_id, status, finished_str, row['kwargs'])
 
             conn.commit()

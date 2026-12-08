@@ -1,4 +1,4 @@
-"""Create and verify online BookOasis SQLite backups for a maintenance job."""
+"""Create and verify online Kiwiki SQLite backups for a maintenance job."""
 
 import argparse
 from contextlib import closing
@@ -78,7 +78,7 @@ def create_backup(source, destination_root, *, auxiliary_only=False, timeout=300
     optional_names = [name for name in AUXILIARY_NAMES if (source / name).exists()]
     names = optional_names if auxiliary_only else [*MEDIA_NAMES, *optional_names]
     if not names:
-        raise ValueError('No BookOasis auxiliary SQLite databases found')
+        raise ValueError('No Kiwiki auxiliary SQLite databases found')
     for name in names:
         candidate = source / name
         if not candidate.is_file() or candidate.stat().st_size == 0:
@@ -95,7 +95,7 @@ def create_backup(source, destination_root, *, auxiliary_only=False, timeout=300
         'absent_auxiliary_files': [name for name in AUXILIARY_NAMES if name not in optional_names],
         'files': {},
     }
-    with tempfile.TemporaryDirectory(dir=destination_root, prefix='.bookoasis-backup-') as staging:
+    with tempfile.TemporaryDirectory(dir=destination_root, prefix='.kiwiki-backup-') as staging:
         bundle = Path(staging) / 'bundle'
         bundle.mkdir(mode=0o700)
         for name in names:
@@ -148,7 +148,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     create = commands.add_parser('create', help='publish a new timestamped backup after validation')
-    create.add_argument('source', type=Path, help='BookOasis database directory')
+    create.add_argument('source', type=Path, help='Kiwiki database directory')
     create.add_argument('destination_root', type=Path, help='existing backup volume directory')
     create.add_argument('--auxiliary-only', action='store_true', help='SQLite side databases for a MariaDB install')
     create.add_argument('--timeout', type=float, default=300, help='maximum seconds spent copying SQLite data')
@@ -163,7 +163,7 @@ def main(argv=None):
         else:
             location, manifest = args.directory, verify_backup(args.directory)
     except (OSError, ValueError, sqlite3.Error) as error:
-        print(f'BookOasis backup error: {error}', file=sys.stderr)
+        print(f'Kiwiki backup error: {error}', file=sys.stderr)
         return 1
 
     foreign_key_issues = sum(file['foreign_key_issues'] for file in manifest['files'].values())

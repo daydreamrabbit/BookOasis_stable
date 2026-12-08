@@ -2,6 +2,8 @@
 import { state } from './state.js';
 import { loadLibraries } from './category.js';
 
+const LEGACY_SESSION_EVENT = 'bookoasis:session-change'; // kiwiki-rename: keep (documented plugin event)
+
 let libraryTypeCollapseInitialized = false;
 let libraryTypeCollapseMediaQuery = null;
 
@@ -184,8 +186,12 @@ export function applyLibraryTypeButtonState(type) {
   document.documentElement.setAttribute('data-library-type', safeType);
 
   // 초기 로드 1회 + 세션 전환마다 항상 거치는 유일한 지점이라, 플러그인이 세션 변경을
-  // 실시간으로 구독할 수 있도록 여기서 이벤트를 발행한다 (window.BookOasisPlugin.getSession() 참고)
-  window.dispatchEvent(new CustomEvent('bookoasis:session-change', { detail: { libraryType: safeType } }));
+  // 실시간으로 구독할 수 있도록 여기서 이벤트를 발행한다 (window.KiwikiPlugin.getSession() 참고)
+  window.dispatchEvent(new CustomEvent('kiwiki:session-change', { detail: { libraryType: safeType } }));
+  // Plugins written for the former product name subscribe to the former event name (docs/kiwiki_rename_compat.md).
+  if (LEGACY_SESSION_EVENT !== 'kiwiki:session-change') {
+    window.dispatchEvent(new CustomEvent(LEGACY_SESSION_EVENT, { detail: { libraryType: safeType } }));
+  }
 
   document.querySelectorAll('#library-type-toggle-group .btn-toggle').forEach(btn => btn.classList.remove('active'));
   if (safeType === 'general') {

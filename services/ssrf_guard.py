@@ -141,7 +141,7 @@ def fetch_with_redirect_revalidation(url, whitelist_patterns, method='GET',
     current_url = url
     current_method = method
     current_data = data
-    headers = {'User-Agent': 'BookOasis-Webview/1.0'}
+    headers = {'User-Agent': 'Kiwiki-Webview/1.0'}
     if extra_headers:
         headers.update(extra_headers)
 
@@ -179,7 +179,7 @@ def fetch_public_url_with_redirect_revalidation(url, method='GET', max_redirects
         raise SSRFBlockedError('requests_unavailable')
 
     current_url = url
-    headers = {'User-Agent': 'BookOasis-Webview/1.0'}
+    headers = {'User-Agent': 'Kiwiki-Webview/1.0'}
     if extra_headers:
         headers.update(extra_headers)
 

@@ -10,6 +10,7 @@ from flask import Blueprint, request, jsonify, session, render_template, make_re
 from api.auth import login_required, check_adult_permission, check_book_rating_permission
 from api.helpers.validation import parse_media_id
 from api.query_errors import database_busy
+from repositories.book_transfer_map import BookGone
 from services import tts_asset_service as assets
 from services.tts_progress_service import TTSProgressInputError, TTSProgressService
 from utils.http_errors import failure_response, protect_reference, request_rejection
@@ -74,6 +75,9 @@ def save_tts_position():
     except TTSProgressInputError as error:
         return request_rejection(400, 'tts_position_invalid', f'api.tts_position.{error.field}',
                                  invalid_field=error.field)
+    except BookGone:
+        # A category delete removed the book or is removing it.
+        return request_rejection(404, 'tts_book_not_found', 'api.err_book_not_found')
     except Exception as error:
         return _position_failure(error, 'save')
     return protect_reference(jsonify(success=True, updated_ms=updated_ms), request_reference())

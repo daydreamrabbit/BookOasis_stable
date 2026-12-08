@@ -202,7 +202,8 @@ def resolve_viewable_path(db_type, book_id, file_path, library):
             # 일반/레이지 스캐너가 이 캐시 폴더를 별개의 로컬 소스로 잘못 재스캔해
             # 책을 중복 등록하지 않게 한다 (로컬 마운트로 자연스레 반영될 때까지는
             # 스캐너가 아직 못 볼 수 있지만, 매 복사 시도마다 확인하므로 결국 반영된다).
-            rclone_ensure_ignore_marker(f"{remote}:{drive_view_cache_root}/.bookoasisignore")
+            # The marker keeps the former file name: every release, old or new, reads it.
+            rclone_ensure_ignore_marker(f"{remote}:{drive_view_cache_root}/.bookoasisignore")  # kiwiki-rename: keep
 
             rclone_copy_file_by_id(remote, source_file_id, f"{remote}:{drive_dest_dir}/{filename}")
 

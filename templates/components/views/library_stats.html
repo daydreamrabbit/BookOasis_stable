@@ -1,0 +1,15 @@
+{# 통계 화면(사이드바 '통계'). 숫자와 형식 막대는 static/js/stats_view.js가 /api/stats/summary로 채운다. #}
+<section id="library-stats-view" class="stats-view" data-stylesheet-url="{{ static_asset_url('css/stats_view.css') }}" style="display: none;" aria-labelledby="stats-view-title">
+    <header class="stats-view__header">
+        <div class="stats-view__heading">
+            <h2 id="stats-view-title" class="stats-view__title"><i class="fa-solid fa-chart-column" aria-hidden="true"></i> <span data-i18n="stats.title">통계</span></h2>
+            <p class="stats-view__subtitle" data-i18n="stats.subtitle">볼 수 있는 서재와 내 기록만 셉니다.</p>
+            <p class="stats-view__period" data-role="stats-period"></p>
+        </div>
+        <div class="stats-view__types" role="group" aria-labelledby="stats-view-types-label" data-role="stats-types" hidden>
+            <span id="stats-view-types-label" class="stats-view__types-label" data-i18n="stats.type_group">서재 종류</span>
+            <div class="stats-view__type-buttons" data-role="stats-type-buttons"></div>
+        </div>
+    </header>
+    <div class="stats-view__body" data-role="stats-body"></div>
+</section>

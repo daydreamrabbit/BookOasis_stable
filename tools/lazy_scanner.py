@@ -18,6 +18,7 @@ if MEDIA_SERVER_DIR not in sys.path:
 # 직접 출력할 때 깨지거나 UnicodeEncodeError가 나는 문제 방지).
 from utils.safe_image import open_image
 from utils.encoding_helper import force_utf8_stdio
+from utils.env_compat import env
 force_utf8_stdio()
 
 import builtins
@@ -26,6 +27,7 @@ import database
 from tools.scanner.cover import get_series_cover_fallback, COVER_THUMB_MAX_W, COVER_THUMB_MAX_H, save_as_thumbnail_webp
 from utils.lazy_scan_progress import advance_lazy_scan_progress_state
 from utils.db_retry import run_write_with_retry
+from repositories.category_lifecycle import LibraryNotWritable, library_open, require_book_library_writable
 
 # 우아한 종료 시그널 감지 플래그
 stop_requested = False
@@ -34,6 +36,31 @@ _progress_update_warning_logged = False
 
 class _LazyDbWriteError(Exception):
     """Distinguish database failures from actual cover extraction failures."""
+
+
+def _write_book(conn, cursor, book, work, label, failure):
+    """책 한 권의 쓰기를 잠금 재시도와 함께 커밋한다. 책의 서재를 삭제·이동하는 중이면 커밋하지 않고
+    LibraryNotWritable을 그대로 올린다. 다른 오류는 _LazyDbWriteError가 된다."""
+    def guarded(write_conn):
+        result = work(write_conn)
+        if book['library_id'] is not None:
+            require_book_library_writable(cursor, book['id'], book['library_id'])
+        return result
+
+    try:
+        return run_write_with_retry(conn, guarded, label)
+    except LibraryNotWritable:
+        raise
+    except Exception as write_error:
+        raise _LazyDbWriteError(f'{failure}: {write_error}') from write_error
+
+
+def _books_in_open_libraries(cursor, books):
+    """서재가 없어졌거나 삭제·이동 중인 책을 후보에서 뺀다. library_id가 빈 책은 그대로 둔다."""
+    open_libraries = {None: True}
+    for library_id in {book['library_id'] for book in books} - {None}:
+        open_libraries[library_id] = library_open(cursor, library_id)
+    return [book for book in books if open_libraries[book['library_id']]]
 
 
 def _update_lazy_scan_stage(task_id, stage):
@@ -592,6 +619,10 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                 
             if target_book_ids is not None:
                 books = cursor.fetchall()
+            # 삭제·이동 중인 서재의 책은 표지를 뽑지도 쓰지도 않는다. 도중에 표시된 서재는 쓰기가 막히면
+            # closed_libraries에 넣고 남은 책을 건너뛴다.
+            books = _books_in_open_libraries(cursor, books)
+            closed_libraries = set()
             if target_series_name is not None:
                 print(f"[Lazy-Scanner] 📚 시리즈 도서 조회 완료 (총 {len(books)}권). 커버 파일 물리 상태 포함 검사 시작...")
             elif target_library_id is not None:
@@ -702,7 +733,7 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                         print(f"[Lazy-Scanner] 폴더 공통 표지 준비 실패(권별 방식으로 계속): {folder_cover_error}")
                 
                 for book, offset_only in folder_books:
-                    if force_document_covers and task_id and os.environ.get('BOOKOASIS_SCAN_ORIGIN'):
+                    if force_document_covers and task_id and env('SCAN_ORIGIN'):
                         from repositories.scanner_queue_repository import ScannerQueueRepository
                         if ScannerQueueRepository.is_cancel_requested(task_id):
                             return
@@ -737,6 +768,8 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                     file_path = book['file_path']
                     series_name = book['series_name'] or ""
                     library_id = book['library_id']
+                    if library_id in closed_libraries:
+                        continue
                     try:
                         folder_batch_cover = folder_batch_covers.get(int(library_id))
                     except (TypeError, ValueError):
@@ -834,8 +867,9 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
 
                                 if offsets:
                                     from tools.scanner.db_writer import save_book_offsets
-                                    save_book_offsets(cursor, book_id, filename, offsets)
-                                    conn.commit()
+                                    _write_book(conn, cursor, book,
+                                                lambda _c: save_book_offsets(cursor, book_id, filename, offsets),
+                                                f'lazy-offsets:{book_id}', 'offset DB update failed')
                                     print(f"[Lazy-Scanner] 오프셋 전용 저장 완료 ({len(offsets)}p): {filename}")
                                     
                                     # ── 성공 시 세션 누적 가산 ──
@@ -852,16 +886,14 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                                 and book['cover_image'] != folder_batch_cover
                                 and not int(book['metadata_locked'] or 0)
                             ):
-                                try:
-                                    run_write_with_retry(conn, lambda _c: cursor.execute("""
+                                # 커밋 전 서재 확인이 커서를 다시 쓰므로 바뀐 행 수는 UPDATE 직후에 받는다.
+                                folder_cover_rows = _write_book(conn, cursor, book, lambda _c: cursor.execute("""
                                         UPDATE books SET cover_image = ?, cover_updated_at = CURRENT_TIMESTAMP
                                         WHERE id = ? AND COALESCE(metadata_locked, 0) = 0
                                           AND file_path = ? AND COALESCE(cover_image, '') = ?
-                                    """, (folder_batch_cover, book_id, file_path, book['cover_image'] or '')),
-                                    f'lazy-folder-cover:{book_id}')
-                                except Exception as write_error:
-                                    raise _LazyDbWriteError(f'folder cover DB update failed: {write_error}') from write_error
-                                if cursor.rowcount > 0:
+                                    """, (folder_batch_cover, book_id, file_path, book['cover_image'] or '')).rowcount,
+                                    f'lazy-folder-cover:{book_id}', 'folder cover DB update failed')
+                                if folder_cover_rows > 0:
                                     print(f"[Lazy-Scanner] 폴더 공통 표지 적용 완료: {filename}")
                             if target_book_ids is None:
                                 if _is_remote:
@@ -902,22 +934,16 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
 
                         if comicinfo_meta and not int(book['metadata_locked'] or 0):
                             from utils.book_identifiers import save_book_uci
-                            try:
-                                run_write_with_retry(
-                                    conn, lambda _c: save_book_uci(cursor, book_id, comicinfo_meta.get('uci')),
-                                    f'lazy-uci:{book_id}')
-                            except Exception as write_error:
-                                raise _LazyDbWriteError(f'identifier DB update failed: {write_error}') from write_error
+                            _write_book(conn, cursor, book,
+                                        lambda _c: save_book_uci(cursor, book_id, comicinfo_meta.get('uci')),
+                                        f'lazy-uci:{book_id}', 'identifier DB update failed')
                             from utils.isbn import normalize_isbn
                             isbn = normalize_isbn(comicinfo_meta.get('isbn'))
                             if isbn:
-                                try:
-                                    run_write_with_retry(conn, lambda _c: cursor.execute(
-                                        "UPDATE books SET isbn=? WHERE id=? AND file_path=? "
-                                        "AND COALESCE(metadata_locked,0)=0 AND COALESCE(isbn,'')=''",
-                                        (isbn, book_id, file_path)), f'lazy-isbn:{book_id}')
-                                except Exception as write_error:
-                                    raise _LazyDbWriteError(f'ISBN DB update failed: {write_error}') from write_error
+                                _write_book(conn, cursor, book, lambda _c: cursor.execute(
+                                    "UPDATE books SET isbn=? WHERE id=? AND file_path=? "
+                                    "AND COALESCE(metadata_locked,0)=0 AND COALESCE(isbn,'')=''",
+                                    (isbn, book_id, file_path)), f'lazy-isbn:{book_id}', 'ISBN DB update failed')
 
                         if force_document_metadata:
                             try:
@@ -931,9 +957,12 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                                         is_remote=is_remote_path(file_path),
                                     )
                                     merge_embedded_metadata(document_meta, embedded_meta)
-                                if _update_scanned_document_metadata(cursor, book_id, document_meta):
-                                    conn.commit()
+                                if _write_book(conn, cursor, book,
+                                               lambda _c: _update_scanned_document_metadata(cursor, book_id, document_meta),
+                                               f'lazy-document-metadata:{book_id}', 'document metadata DB update failed'):
                                     print(f"[Lazy-Scanner] {file_fmt.upper()} 내장 메타데이터 DB 반영 완료: {filename}")
+                            except LibraryNotWritable:
+                                raise
                             except Exception as metadata_error:
                                 print(f"[Lazy-Scanner] {file_fmt.upper()} 메타데이터 반영 실패(표지 스캔은 계속): {metadata_error}")
 
@@ -963,11 +992,8 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                                     record_document(cursor, db_type, book_id)
                                 return updated
 
-                            try:
-                                cover_updated = run_write_with_retry(
-                                    conn, _write_cover, f'lazy-cover:{book_id}')
-                            except Exception as write_error:
-                                raise _LazyDbWriteError(f'cover DB update failed: {write_error}') from write_error
+                            cover_updated = _write_book(conn, cursor, book, _write_cover, f'lazy-cover:{book_id}',
+                                                        'cover DB update failed')
                             if cover_updated:
                                 print(f"[Lazy-Scanner] 표지 추출 및 DB 업데이트 완료: {cover_image_path}")
                             else:
@@ -975,13 +1001,10 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
 
                             # ── 오프셋 저장 및 total_pages 갱신 ──
                             if offsets_data:
-                                try:
-                                    from tools.scanner.db_writer import save_book_offsets
-                                    run_write_with_retry(
-                                        conn, lambda _c: save_book_offsets(cursor, book_id, filename, offsets_data),
-                                        f'lazy-offsets:{book_id}')
-                                except Exception as write_error:
-                                    raise _LazyDbWriteError(f'offset DB update failed: {write_error}') from write_error
+                                from tools.scanner.db_writer import save_book_offsets
+                                _write_book(conn, cursor, book,
+                                            lambda _c: save_book_offsets(cursor, book_id, filename, offsets_data),
+                                            f'lazy-offsets:{book_id}', 'offset DB update failed')
                             if document_cover_results is not None and force_document_metadata and cover_updated:
                                 document_cover_results[book_id] = cover_image_path
                                 if document_cover_result_path is not None:
@@ -989,14 +1012,11 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
 
                         elif offsets_data:
                             # 커버 추출 실패해도 오프셋만 단독 저장 (total_pages 복구 목적)
-                            try:
-                                from tools.scanner.db_writer import save_book_offsets
-                                run_write_with_retry(
-                                    conn, lambda _c: save_book_offsets(cursor, book_id, filename, offsets_data),
-                                    f'lazy-offsets:{book_id}')
-                                print(f"[Lazy-Scanner] 커버 없이 오프셋 단독 저장 완료: {filename}")
-                            except Exception as write_error:
-                                raise _LazyDbWriteError(f'offset DB update failed: {write_error}') from write_error
+                            from tools.scanner.db_writer import save_book_offsets
+                            _write_book(conn, cursor, book,
+                                        lambda _c: save_book_offsets(cursor, book_id, filename, offsets_data),
+                                        f'lazy-offsets:{book_id}', 'offset DB update failed')
+                            print(f"[Lazy-Scanner] 커버 없이 오프셋 단독 저장 완료: {filename}")
                         else:
                             raise ValueError("표지 이미지를 추출할 수 없거나 파일 포맷이 무효합니다.")
 
@@ -1008,9 +1028,15 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                             batch_limit_reached = True
                             break
 
+                    except LibraryNotWritable:
+                        # 삭제·이동 중인 서재다. 막힌 쓰기는 롤백됐다. 실패로 남기지 않고 이 서재의 남은 책도 건너뛴다.
+                        closed_libraries.add(library_id)
+                        print(f"[Lazy-Scanner] 서재를 삭제하거나 옮기는 중이라 건너뜁니다 (library_id={library_id}): {filename}")
                     except Exception as e:
                         err_msg = str(e)
                         if isinstance(e, _LazyDbWriteError):
+                            # 표지는 추출했지만 DB 쓰기가 재시도 뒤에도 실패했다. 트랜잭션은 이미 롤백됐다.
+                            # NO_COVER로 표시하지 않아 다음 실행에서 다시 후보가 된다.
                             print(f"[Lazy-Scanner ERROR] DB 기록 실패 ({filename}): {err_msg}")
                             error_type = "DbWriteFailed"
                             report_message = f"ERR_LAZY_DB_WRITE_FAIL: {err_msg}"
@@ -1039,29 +1065,29 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
                             # 분리했으므로 이미 정상인 커버 상태는 건드리지 않는다.
                             # 강제 재추출(--force-document-covers)처럼 이미 정상 표지가 있던 도서는
                             # 이 실패 한 번으로 표지를 잃으면 안 되므로 NO_COVER로 덮어쓰지 않는다.
-                            if isinstance(e, _LazyDbWriteError):
-                                # The archive/cover succeeded; a failed DB write is not NO_COVER.
-                                pass
-                            elif _has_valid_cover_file(book['cover_image']):
+                            if _has_valid_cover_file(book['cover_image']):
                                 print(f"[Lazy-Scanner] 기존 정상 표지를 유지합니다(재추출 실패는 NO_COVER로 기록하지 않음): {filename}")
                             else:
                                 try:
-                                    run_write_with_retry(conn, lambda _c: cursor.execute("""
+                                    _write_book(conn, cursor, book, lambda _c: cursor.execute("""
                                         UPDATE books SET
                                             cover_image = 'NO_COVER',
                                             cover_updated_at = CURRENT_TIMESTAMP,
                                             has_offsets = CASE WHEN (COALESCE(total_pages, 0) = 0 OR COALESCE(has_offsets, 0) = 0) THEN -1 ELSE has_offsets END
                                         WHERE id = ?
-                                    """, (book_id,)), f'lazy-no-cover:{book_id}')
+                                    """, (book_id,)), f'lazy-no-cover:{book_id}', 'NO_COVER DB update failed')
+                                except LibraryNotWritable:
+                                    closed_libraries.add(library_id)
                                 except Exception as db_mark_err:
                                     print(f"[Lazy-Scanner WARNING] 실패 상태 마킹 중 무시된 에러: {db_mark_err}")
 
-                        lib_errors[library_id].append({
-                            'file_path': file_path,
-                            'filename': filename,
-                            'error_type': error_type,
-                            'message': report_message
-                        })
+                        if library_id not in closed_libraries:
+                            lib_errors[library_id].append({
+                                'file_path': file_path,
+                                'filename': filename,
+                                'error_type': error_type,
+                                'message': report_message
+                            })
                         
                     gc.collect()
                     if batch_limit_reached or stop_requested:
@@ -1081,7 +1107,7 @@ def run_lazy_cover_extraction(target_book_id=None, target_db_type=None,
             # 카테고리별 수집된 에러 리포트 저장 트리거
             from utils.report_helper import save_scan_report
             for lib_id, err_list in lib_errors.items():
-                if err_list:
+                if err_list and lib_id not in closed_libraries:  # 삭제·이동 중인 서재의 리포트는 남기지 않는다
                     save_scan_report(lib_id, err_list, db_type=db_type)
             
             try:

@@ -285,7 +285,7 @@ function initPermissionDelegation() {
   }, true);
 
   // 언어를 바꾸면 그려 둔 표(역할 이름, 등급 이름, 버튼 문구)를 새 언어로 다시 그린다. 체크 상태가 바뀌었을 수 있으므로 다시 조회한다.
-  window.addEventListener('bookoasis_language_changed', () => {
+  window.addEventListener('kiwiki_language_changed', () => {
     if (permissionSessionData && document.getElementById('permissions-table-body')) loadPermissionsMatrix();
   });
 

@@ -24,7 +24,7 @@ function getSelectableCard(target) {
     : null;
 }
 
-function targetFromCard(card) {
+function targetFromCard(card, scope = getScope()) {
   const id = Number.parseInt(card.dataset.bookId || '', 10);
   if (!Number.isFinite(id) || id <= 0) return null;
 
@@ -39,7 +39,7 @@ function targetFromCard(card) {
     fileFormat: String(card.dataset.fileFormat || '').toLowerCase(),
     coverAlign: card.dataset.coverAlign || 'center',
     isVolumeDetail: false,
-    selectionKey: `${getScope()}:${parsedLibraryId || ''}:${id}`,
+    selectionKey: `${scope}:${parsedLibraryId || ''}:${id}`,
   };
 }
 
@@ -195,6 +195,42 @@ export function syncBookSelectionCard(card) {
     selectedCards.set(target.selectionKey, { ...target, card });
   }
   setCardSelected(card, !!target && selectedCards.has(target.selectionKey));
+}
+
+// 백그라운드 갱신이 그리드를 제자리에서 맞춘 뒤(ui.js reconcileBooksGrid) 부른다. 선택은 그대로 두되
+// - removed: 목록에서 빠진 시리즈의 카드. 그 선택을 풀어 일괄 작업과 선택 수에 남지 않게 한다.
+// - replaced: [옛 카드, 새 카드]. 같은 시리즈인데 대표 책이 바뀌었으면 선택을 새 카드로 옮긴다.
+// - remaining: 갱신 뒤 목록의 모든 카드(화면 위쪽에서 떼어 둔 카드 포함). 이 카드들의 선택은 건드리지 않는다.
+// 범위 선택으로 아직 불러오지 않은 쪽의 작품을 고른 항목(카드가 없다)도 그대로 둔다.
+export function reconcileBookSelection({ removed = [], replaced = [], remaining = [] } = {}) {
+  if (!selectedCards.size) return;
+  const scope = getScope();
+  const keyOf = card => (card ? targetFromCard(card, scope)?.selectionKey : null);
+  const kept = new Set();
+  for (const card of remaining) {
+    const key = keyOf(card);
+    if (key) kept.add(key);
+  }
+  let changed = false;
+  const release = (key) => {
+    if (!key || kept.has(key) || !selectedCards.has(key)) return;
+    selectedCards.delete(key);
+    if (selectionAnchor?.selectionKey === key) selectionAnchor = null;
+    changed = true;
+  };
+  for (const [oldCard, newCard] of replaced) {
+    const oldKey = keyOf(oldCard);
+    const target = newCard ? targetFromCard(newCard, scope) : null;
+    if (!oldKey || !target || oldKey === target.selectionKey || !selectedCards.has(oldKey)) continue;
+    const wasAnchor = selectionAnchor?.selectionKey === oldKey;
+    release(oldKey);
+    selectedCards.set(target.selectionKey, { ...target, card: newCard });
+    setCardSelected(newCard, true);
+    if (wasAnchor) selectionAnchor = target;
+    changed = true;
+  }
+  for (const card of removed) release(keyOf(card));
+  if (changed) updateToolbar();
 }
 
 function cancelRangeRequest() {

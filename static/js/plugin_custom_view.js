@@ -48,7 +48,7 @@ function releaseBundle() {
     console.error('[PluginCustomView] Bundle cleanup error:', err);
   }
 }
-window.addEventListener('bookoasis:view-changing', event => {
+window.addEventListener('kiwiki:view-changing', event => {
   const viewName = event.detail?.viewName;
   const container = document.getElementById('library-plugin-custom-view');
   if (viewName === 'plugin_custom') {
@@ -64,7 +64,7 @@ window.addEventListener('bookoasis:view-changing', event => {
   releaseBundle();
   container?.replaceChildren();
 });
-window.addEventListener('bookoasis_language_changed', () => {
+window.addEventListener('kiwiki_language_changed', () => {
   const view = lastBuiltInView;
   if (!view || view.token !== pluginViewLoadToken || !view.container.isConnected) return;
   if (!view.container.querySelector('.custom-plugin-page-container')) return;
@@ -183,7 +183,7 @@ window.mountCategoryPluginUI = mountCategoryPluginUI;
 function renderBuiltInView({ container, pluginId, pluginInfo, data }) {
   const title = escapeHtml(pluginInfo.title || pluginInfo.name || pluginId);
   const icon = escapeHtml(pluginInfo.icon || 'fa-solid fa-puzzle-piece');
-  const provider = escapeHtml(tr('plugin_view.provided_by', { name: pluginInfo.name || 'BookOasis Plugin' }));
+  const provider = escapeHtml(tr('plugin_view.provided_by', { name: pluginInfo.name || 'Kiwiki Plugin' }));
   container.innerHTML = `
       <div class="custom-plugin-page-container" style="padding: 1.5rem 2rem; width: 100%; box-sizing: border-box; display: flex; flex-direction: column; min-height: 80vh;">
         <div class="custom-plugin-page-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 1rem;">

@@ -8,6 +8,7 @@ import html
 
 import yaml
 
+from repositories.category_lifecycle import LibraryNotWritable
 from services.audiobook_scanner import natural_sort_key
 
 VIDEO_EXTENSIONS = ('.mp4', '.mkv', '.avi', '.webm', '.mov', '.m4v', '.ts', '.wmv', '.flv')
@@ -472,6 +473,9 @@ def scan_and_save_video_folder(folder_path, library_id=None):
             f"folder_path={meta['folder_path']}"
         )
         return video_id
+    except LibraryNotWritable:
+        # A category delete took the library: stop the whole scan.
+        raise
     except Exception as err:
         print(f"[VideoScanner ERROR] Failed to save video course {folder_path}: {err}")
         return None
@@ -497,6 +501,7 @@ def scan_video_library(library_path, library_id=None, force=False, cancel_event=
     from repositories.video_repository import VideoRepository
     from services.audiobook_scanner import _audio_signature
     folder_rows = VideoRepository.get_folder_rows(library_id)
+    # 숨긴(폴더가 사라졌던) 강좌는 '등록됨'으로 보지 않는다 - 폴더가 다시 나타나면 다시 스캔해 복원한다.
     existing_folder_paths = {
         os.path.normpath(str(row['folder_path'])) for row in folder_rows
         if row.get('folder_path') and not row.get('is_deleted')
@@ -515,6 +520,7 @@ def scan_video_library(library_path, library_id=None, force=False, cancel_event=
             return False
 
     def on_walk_error(error):
+        # 읽지 못한 폴더가 있으면 그 아래 강좌가 사라진 것처럼 보이므로 이번 실행에서는 숨기지 않는다.
         walk_errors.append(error)
         print(f"[VideoScanner][WALK_ERROR] library_id={library_id} path={getattr(error, 'filename', '')}: {error}")
 
@@ -537,26 +543,42 @@ def scan_video_library(library_path, library_id=None, force=False, cancel_event=
 
         if has_video_files:
             normalized_root = os.path.normpath(root)
-            if normalized_root not in existing_folder_paths:
+            # 숨긴 강좌의 경로는 다른 강좌가 옮겨 온 곳으로 보지 않는다. 아래 일반 스캔이 숨긴 강좌를 복원한다
+            # (그 경로로 옮기면 경로 UNIQUE 제약에 걸려 실패한다).
+            if normalized_root not in existing_folder_paths and normalized_root not in moved_finder.hidden_paths:
                 moved = moved_finder.find(normalized_root)
                 if moved:
                     old_row, episode_paths = moved
-                    VideoRepository.relocate_video(
-                        old_row['id'], normalized_root, os.path.basename(normalized_root), episode_paths)
+                    try:
+                        VideoRepository.relocate_video(
+                            old_row['id'], normalized_root, os.path.basename(normalized_root), episode_paths)
+                    except Exception as move_error:
+                        # 옛 강좌는 그대로 두고(이번 실행에서 숨기지 않음) 이 폴더는 건너뛴다. 다음 스캔이 다시 옮겨 본다.
+                        moved_finder.held_ids.add(old_row['id'])
+                        errors += 1
+                        print(f"[VideoScanner][MOVE_ERROR] video_id={old_row['id']} to={normalized_root}: {move_error}")
+                        dirs.clear()
+                        continue
                     moved_finder.moved_ids.add(old_row['id'])
                     print(f"[VideoScanner][MOVED] video_id={old_row['id']} from={old_row['folder_path']} to={normalized_root}; watch history retained")
 
             has_sidecar = any(name.casefold() in COURSE_SIDECARS or
                               name.casefold().endswith(POSTER_EXTENSIONS) for name in files)
-            if (skip_existing and not has_sidecar and os.path.normpath(root) in existing_folder_paths
-                    and set(_audio_signature(root, VIDEO_EXTENSIONS)) == episode_signatures.get(os.path.normpath(root), set())):
+            if (skip_existing and not has_sidecar and normalized_root in existing_folder_paths
+                    and set(_audio_signature(root, VIDEO_EXTENSIONS)) == episode_signatures.get(normalized_root, set())):
                 skipped += 1
                 dirs.clear()
                 continue
 
             vid = scan_and_save_video_folder(root, library_id=library_id)
             if vid:
-                VideoRepository.set_deleted(vid, False)
+                if normalized_root in moved_finder.hidden_paths:
+                    try:
+                        if VideoRepository.set_deleted(vid, False):
+                            print(f"[VideoScanner][RESTORED] video_id={vid} folder_path={normalized_root}")
+                    except Exception as restore_error:
+                        errors += 1
+                        print(f"[VideoScanner][RESTORE_ERROR] video_id={vid} folder_path={normalized_root}: {restore_error}")
                 count += 1
                 dirs.clear()
             else:
@@ -577,6 +599,7 @@ def scan_video_library(library_path, library_id=None, force=False, cancel_event=
         f"processed={count} "
         f"skipped={skipped} "
         f"errors={errors} "
+        f"moved={len(moved_finder.moved_ids)} "
         f"hidden={hidden} "
         f"force={force} "
         f"elapsed_ms={library_elapsed_ms} "
@@ -593,8 +616,12 @@ class _MovedVideoFinder:
         self.rows = [row for row in rows if not row.get('is_deleted') and
                      (os.path.normpath(row['folder_path']) == root or
                       os.path.normpath(row['folder_path']).startswith(root + os.sep))]
+        # 숨긴 강좌의 경로. 이 경로로는 다른 강좌를 옮기지 않는다.
+        self.hidden_paths = {os.path.normpath(str(row['folder_path'])) for row in rows if row.get('is_deleted')}
         self._missing = None
+        self._old_signatures = {}
         self.moved_ids = set()
+        self.held_ids = set()   # 옮기다 실패한 강좌: 이번 실행에서는 다시 옮기지도 숨기지도 않는다
 
     def missing(self):
         if self._missing is None:
@@ -602,35 +629,42 @@ class _MovedVideoFinder:
         return self._missing
 
     def unmatched_missing(self):
-        return [row for row in self.missing() if row['id'] not in self.moved_ids]
+        return [row for row in self.missing() if row['id'] not in self.moved_ids and row['id'] not in self.held_ids]
+
+    def _old_signature(self, row):
+        """강좌마다 회차를 한 번만 읽는다(새 폴더마다 다시 읽으면 대량 이동에서 조회가 제곱으로 는다).
+        {(상대 경로, 크기): 회차 id}. 같은 키가 둘이면 값은 None이고 그 강좌는 맞추지 않는다."""
+        if row['id'] not in self._old_signatures:
+            from repositories.video_repository import VideoRepository
+            old_folder = os.path.normpath(row['folder_path'])
+            signature = {}
+            for episode in VideoRepository.get_video_episodes(row['id']):
+                old_path = episode.get('file_path')
+                if not old_path:
+                    continue
+                key = (os.path.relpath(os.path.normpath(old_path), old_folder),
+                       int(episode.get('file_size') or 0))
+                signature[key] = None if key in signature else int(episode['id'])
+            self._old_signatures[row['id']] = signature
+        return self._old_signatures[row['id']]
 
     def find(self, new_folder):
-        from repositories.video_repository import VideoRepository
         from services.audiobook_scanner import _audio_signature
 
         candidates = [row for row in self.missing() if row['id'] not in self.moved_ids]
         if not candidates:
             return None
         new_signature = _audio_signature(new_folder, VIDEO_EXTENSIONS)
+        new_keys = set(new_signature)
         matches = []
         for row in candidates:
-            old_folder = os.path.normpath(row['folder_path'])
-            episodes = VideoRepository.get_video_episodes(row['id'])
-            old_signature = {}
-            for episode in episodes:
-                old_path = episode.get('file_path')
-                if not old_path:
-                    continue
-                key = (os.path.relpath(os.path.normpath(old_path), old_folder),
-                       int(episode.get('file_size') or 0))
-                if key in old_signature:
-                    old_signature[key] = None
-                else:
-                    old_signature[key] = int(episode['id'])
-            if old_signature and all(old_signature.values()) and set(old_signature).issubset(new_signature):
+            old_signature = self._old_signature(row)
+            if old_signature and all(old_signature.values()) and new_keys.issuperset(old_signature):
                 matches.append((row, [(episode_id, new_signature[key])
                                       for key, episode_id in old_signature.items()]))
-        return matches[0] if len(matches) == 1 else None
+        if len(matches) != 1 or matches[0][0]['id'] in self.held_ids:
+            return None  # 없거나 애매하거나, 이번 실행에서 이미 옮기지 못한 강좌면 옮기지 않는다
+        return matches[0]
 
 
 def _hide_unmatched_missing(finder, library_path, library_id):

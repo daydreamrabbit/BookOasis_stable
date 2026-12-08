@@ -19,17 +19,48 @@ const SIDEBAR_MORE_THRESHOLD = 15;
 // static/js/dashboard.js의 dashboardLoadToken/pluginsLoadToken과 동일한 관례.
 let sidebarLoadToken = 0;
 let countsRequestToken = 0;
+// 마지막으로 배지를 그린 수 요청의 번호와, 가장 최근에 시작한 수 요청. 사이드바를 그린 뒤의 다시 받기가
+// 다른 곳(스캔 알림, 휴지통)의 수 요청에 일을 맡겨도 되는지 볼 때 쓴다(refreshCountsAfterPaint).
+let countsPaintedToken = 0;
+let latestCountsRequest = Promise.resolve();
+// 종류별로 마지막에 받은 서재 수. 사이드바를 다시 그릴 때(서재 추가·수정 뒤) 수를 새로 받는 동안 배지가 사라졌다 생기지 않게 쓴다.
+const knownLibraryCounts = new Map();
+// 사이드바에 그려 둔 서재 목록: 종류, 그린 요청 번호, 서재 번호들. 수 응답의 서재 목록과 비교한다.
+let shownLibraries = null;
 
 // Update badges only: keep selection, expanded groups, scroll and drag bindings.
-export async function refreshLibraryCounts(type = state.currentLibraryType) {
+// 다만 수 응답의 서재 목록이 그려 둔 목록과 다르면(옮겨 온 서재, 되돌아온 서재, 다른 곳에서 지운 서재) 사이드바를 다시 그린다.
+// 서버 변경 알림(library_auto_refresh.js)과 스캔 활동이 멈출 때(scan_activity_status.js) 이 비교로 목록이 바뀐 것을 안다.
+// 사이드바를 그린 직후의 수 요청(refreshCountsAfterPaint)은 방금 받은 목록이라 비교하지 않는다(checkList: false).
+export async function refreshLibraryCounts(type = state.currentLibraryType, { checkList = true } = {}) {
+  const request = fetchAndPaintLibraryCounts(type, checkList);
+  latestCountsRequest = request;
+  return request;
+}
+
+// 이 종류를 마지막 사이드바 요청으로 그렸고, 그 목록과 받은 목록의 서재가 다른지. 그리는 중이거나 그리지 못했으면 비교하지 않는다.
+function libraryListChanged(type, libraries) {
+  if (!shownLibraries || shownLibraries.type !== type || shownLibraries.token !== sidebarLoadToken) return false;
+  const ids = (libraries || []).map(lib => String(lib.id));
+  return ids.length !== shownLibraries.ids.size || ids.some(id => !shownLibraries.ids.has(id));
+}
+
+async function fetchAndPaintLibraryCounts(type, checkList) {
   const token = ++countsRequestToken;
   const sidebarToken = sidebarLoadToken;
   const data = await api.fetchLibraries(type);
   if (!data.success) throw new Error('카테고리 개수 조회 실패');
   if (token !== countsRequestToken || sidebarToken !== sidebarLoadToken
       || type !== state.currentLibraryType) return false;
+  // DB가 바빠 수를 세지 못하면 서버는 200, degraded: true, 빈 libraries와 Retry-After로 답한다(media_library_routes.py).
+  // 그릴 수가 없으니 배지는 그대로 두고 'degraded'를 돌려준다. 참 값이라 스캔 알림(library_auto_refresh.js)과
+  // 휴지통(settings_trash.js)은 전과 같이 받고, 사이드바를 그린 뒤의 수 요청만 이것을 실패로 보고 다시 받는다.
+  // 유형 목록만 못 읽은 응답도 degraded: true지만 수가 다 있으므로 아래에서 그대로 그린다.
+  if (data.degraded === true && !(data.libraries || []).some(lib => lib.book_count !== undefined)) return 'degraded';
   const counts = new Map((data.libraries || []).map(lib => [String(lib.id), Number(lib.book_count || 0)]));
   const trashCounts = new Map((data.libraries || []).filter(lib => lib.trash_count != null).map(lib => [String(lib.id), Number(lib.trash_count)]));
+  if (data.degraded !== true) knownLibraryCounts.set(type, { counts, trashCounts });
+  countsPaintedToken = token;
   document.querySelectorAll('[data-type="custom"][data-category-id]').forEach(item => {
     const count = counts.get(item.dataset.categoryId);
     if (count === undefined) return;
@@ -50,9 +81,58 @@ export async function refreshLibraryCounts(type = state.currentLibraryType) {
     badge.textContent = formatCompactCount(count);
     badge.title = count.toLocaleString();
   });
+  // 일부만 받은 응답은 목록이 온전한지 모르므로 비교하지 않는다.
+  if (checkList && data.degraded !== true && libraryListChanged(type, data.libraries)) {
+    window.dispatchEvent(new CustomEvent('kiwiki:libraries-changed', { detail: { type } }));
+    await loadLibraries();
+  }
   return true;
 }
 window.refreshLibraryCounts = refreshLibraryCounts;
+
+// 사이드바를 그린 뒤 따로 받는 서재 수로 배지를 그리지 못하면 배지 없이 남지 않게 잠시 뒤 두 번까지 다시 받는다.
+// 요청이 실패한 경우, 서버가 바빠 수 없이 답한 경우, 기다리는 사이 다른 곳(스캔 알림, 휴지통)이 더 새 수 요청을
+// 시작해 이 응답을 버린 경우다. 서버가 알려 주는 Retry-After(1초)보다 늦게 보낸다.
+// 그 사이 사이드바를 다시 그렸거나 종류를 바꿨거나 더 새 수 요청이 배지를 그렸으면 그만둔다. 더 새 요청이 실패하거나
+// 바쁨 응답을 받았으면 그만두지 않는다. 스캔 알림은 바쁨 응답도 끝난 것으로 치고(library_auto_refresh.js)
+// 휴지통은 실패를 콘솔에만 남겨서, 그대로 두면 아무도 다시 받지 않는다.
+// 수는 볼 수 있는 책을 모두 세는 무거운 요청이라 횟수를 늘리지 않고, 다른 수 요청이 기다리는 중에는 겹쳐 보내지 않는다.
+const COUNTS_RETRY_DELAYS_MS = [4000, 15000];
+
+async function refreshCountsAfterPaint(type, attempt = 0) {
+  const sidebarToken = sidebarLoadToken;
+  const request = refreshLibraryCounts(type, { checkList: false });
+  // refreshLibraryCounts는 응답을 기다리기 전에 요청 번호를 올린다. 이 시도의 번호를 바로 적어 둔다.
+  // 실패한 뒤에 읽으면, 기다리는 사이 다른 곳이 시작한 요청의 번호를 이 시도의 것으로 잘못 알게 된다.
+  const countsToken = countsRequestToken;
+  let result = false;
+  try {
+    result = await request;
+    if (result === 'degraded') console.warn('[Category] Library counts busy, retrying later');
+  } catch (error) {
+    console.warn('[Category] Failed to fetch library counts:', error);
+  }
+  if (result === true) return true;
+  const delay = COUNTS_RETRY_DELAYS_MS[attempt];
+  if (delay !== undefined && countsStillMissing(type, sidebarToken, countsToken)) {
+    setTimeout(() => { void retryCountsAfterPaint(type, attempt + 1, sidebarToken, countsToken); }, delay);
+  }
+  return false;
+}
+
+// 이 시도를 시작할 때의 사이드바와 종류가 그대로이고, 이 시도(countsToken) 뒤의 수 요청도 배지를 그리지 않았는지.
+function countsStillMissing(type, sidebarToken, countsToken) {
+  return sidebarToken === sidebarLoadToken && type === state.currentLibraryType && countsPaintedToken < countsToken;
+}
+
+async function retryCountsAfterPaint(type, attempt, sidebarToken, countsToken) {
+  // 이 시도 뒤에 다른 곳이 시작한 수 요청이 아직 기다리는 중이면 끝날 때까지 기다렸다가 그 결과를 본다.
+  for (let newest = countsToken; newest !== countsRequestToken && countsStillMissing(type, sidebarToken, countsToken);) {
+    newest = countsRequestToken;
+    await latestCountsRequest.catch(() => {});
+  }
+  if (countsStillMissing(type, sidebarToken, countsToken)) void refreshCountsAfterPaint(type, attempt);
+}
 
 function getLegacyCustomOrderStorageKey(libraryType) {
   return `libraries_order_${libraryType}`;
@@ -135,6 +215,11 @@ function applySavedMixedOrder(sidebar) {
 function isCurrentUserAdmin() {
   const user = state.currentUser || window.currentUser || {};
   return String(user.role || '').trim().toLowerCase() === 'admin';
+}
+
+// The 'Statistics' entry needs the admin switch and the account's own sidebar choice.
+function isStatsMenuVisible() {
+  return state.statsEnabled !== false && state.showSidebarStats !== false;
 }
 
 function escapeHtml(str) {
@@ -553,14 +638,23 @@ function initDynamicSidebarDelegation() {
 
 // 서재 목록을 일부만 받았을 때(서버가 200과 degraded: true로 알림) 사이드바 위에 띄우는 안내.
 // 받은 서재·그룹은 그대로 보여 주고, 정말 서재가 없는 경우와 구분되게 이유·문의 번호·'다시 시도'를 준다.
-// 문의 번호는 이 안내에만 둔다. 설정의 서재 탭은 이 안내가 보이면 번호를 다시 쓰지 않는다(settings/libraries.js).
+// 문의 번호는 이 안내에만 둔다. 설정의 서재 탭은 이 안내가 번호를 보이는 동안 자기 번호를 감춘다(settings/libraries.js).
 const LIBRARIES_NOTICE_ID = 'sidebar-libraries-degraded';
 
+// 설정의 서재 탭이 적어 둔 문의 번호를 감추거나 다시 보인다. 지우지 않고 감추므로, 이 안내가 나중에 번호 없이
+// 다시 그려지거나(연결 끊김) 사라져도 그 탭의 번호가 다시 보인다. 한 화면에 번호는 한 번만 나온다.
+function showSettingsLibrariesReference(visible) {
+  document.querySelectorAll('#settings-tab-libraries .settings-library-status .app-state__ref').forEach(line => { line.hidden = !visible; });
+}
+
+// 목록 요청 자체가 실패했을 때(success: false)도 같은 안내를 쓴다. 그때 이유는 warning 대신 error에 있다.
 function renderLibrariesNotice(sidebar, data, hasLibraries) {
   const existing = document.getElementById(LIBRARIES_NOTICE_ID);
   const focusWasInside = !!existing?.contains(document.activeElement);
-  if (data?.degraded !== true) {
+  const failed = data?.success === false;
+  if (data?.degraded !== true && !failed) {
     existing?.remove();
+    showSettingsLibrariesReference(true);
     // '다시 시도'로 되살렸다면 사라진 버튼 대신 지금 보고 있는 메뉴 항목에 초점을 둔다.
     // 메뉴 항목에 초점을 줄 수 없으면(아직 tabindex가 없으면) 사이드바의 다른 버튼으로 옮긴다.
     if (focusWasInside) {
@@ -582,15 +676,13 @@ function renderLibrariesNotice(sidebar, data, hasLibraries) {
     compact: true,
     titleKey: hasLibraries ? 'category.libraries_degraded' : 'category.libraries_unavailable',
     // 서버가 사용자 언어로 보낸 안내. 끝의 " [번호]"는 떼고 번호는 아래 한 줄로만 보여 준다.
-    detailText: stripErrorReference(data.warning, reference),
+    detailText: stripErrorReference(failed ? data.error : data.warning, reference),
     reference,
     actions: [{ id: 'retry', labelKey: 'common.retry', icon: 'fa-rotate-right', onClick: () => loadLibraries() }],
   });
   if (focusWasInside) block?.querySelector('.app-state__action')?.focus({ preventScroll: true });
-  // 설정의 서재 탭이 먼저 번호를 적어 두었으면 지운다. 한 화면에 같은 안내의 번호는 한 번만 나온다.
-  if (reference) {
-    document.querySelectorAll('#settings-tab-libraries .settings-library-status .app-state__ref').forEach(line => line.remove());
-  }
+  // 이 안내가 번호를 보이면 설정의 서재 탭이 먼저 적어 둔 번호를 감춘다. 번호 없이 그렸으면 그 번호를 다시 보인다.
+  showSettingsLibrariesReference(!reference);
 }
 
 // 사이드바를 다시 그리면 포커스가 있던 버튼(고정 토글, 추가 버튼, 메뉴 항목)이 새 요소로 바뀐다.
@@ -629,7 +721,7 @@ function relabelSidebarHomeControls() {
     copy.setAttribute('aria-label', label);
   }
 }
-if (typeof window !== 'undefined') window.addEventListener('bookoasis_language_changed', relabelSidebarHomeControls);
+if (typeof window !== 'undefined') window.addEventListener('kiwiki_language_changed', relabelSidebarHomeControls);
 
 function restoreSidebarFocus(sidebar, selector) {
   if (!selector) return;
@@ -663,7 +755,9 @@ export async function loadLibraries() {
     // 목록을 다 받은 "뒤에" 순차로 조회했는데, 세션(일반/성인/오디오북 등) 전환마다 이
     // 두 왕복이 그대로 직렬로 쌓여 체감 지연의 큰 축이었다. 실제 사용은 아래 그룹 렌더링
     // 시점이라 그때까지 기다렸다가 await해도 결과는 동일하다.
-    const librariesPromise = api.fetchLibraries(requestType);
+    // 서재 수는 볼 수 있는 책을 모두 세는 무거운 쿼리라 첫 그림을 막지 않게 빼고 받는다. 그리고 나서
+    // refreshLibraryCounts()가 배지만 채운다(첫 화면은 이 목록을 기다려 앱을 보여 준다: tab_media_library.js).
+    const librariesPromise = api.fetchLibraries(requestType, { counts: false });
     const categoryPluginsPromise = fetch(`/api/media/category-plugins?type=${requestType}`)
       .then((res) => (res.ok ? res.json() : null))
       .catch((e) => {
@@ -676,6 +770,7 @@ export async function loadLibraries() {
     if (data.success) {
       const degraded = data.degraded === true;
       const receivedLibraries = Array.isArray(data.libraries) ? data.libraries : [];
+      const countsMissing = receivedLibraries.some(lib => lib.book_count === undefined);
       // DB가 바빠 서재를 하나도 못 받았는데 이 종류의 서재를 이미 보여 주고 있다면 지우지 않고 그대로 둔다.
       // (종류를 바꾸면 위에서 먼저 비우므로, 남아 있는 서재는 언제나 지금 종류의 것이다.)
       if (degraded && receivedLibraries.length === 0 && sidebar.querySelector('[data-type="custom"]')) {
@@ -684,9 +779,23 @@ export async function loadLibraries() {
       }
       // 빈 목록 안내(list_empty_state.js)가 '볼 수 있는 서재가 없음'을 가릴 수 있게 서재 수를 알린다.
       // 일부만 받은 응답에서 하나도 못 받았다면 정말 없는지 모르므로 수를 주지 않는다.
-      window.dispatchEvent(new CustomEvent('bookoasis_libraries_loaded', {
-        detail: { type: requestType, count: (!degraded || receivedLibraries.length) ? receivedLibraries.length : null },
+      // 온전히 받은 목록이면 서재 이름도 함께 알린다. 상세검색은 패널을 처음 열 때 이 목록을 다시 받지 않고 쓴다.
+      window.dispatchEvent(new CustomEvent('kiwiki_libraries_loaded', {
+        detail: {
+          type: requestType,
+          count: (!degraded || receivedLibraries.length) ? receivedLibraries.length : null,
+          ...(degraded ? {} : { libraries: receivedLibraries.map(lib => ({ id: lib.id, name: lib.name })) }),
+        },
       }));
+      // 수는 따로 받는다. 전에 받은 수가 있으면 그 수로 먼저 그려 배지가 깜박이지 않게 한다.
+      const known = knownLibraryCounts.get(requestType);
+      if (known) {
+        receivedLibraries.forEach((lib) => {
+          const id = String(lib.id);
+          if (lib.book_count === undefined && known.counts.has(id)) lib.book_count = known.counts.get(id);
+          if (lib.trash_count === undefined && known.trashCounts.has(id)) lib.trash_count = known.trashCounts.get(id);
+        });
+      }
       // 일부만 받은 응답에 그룹이 빠져 있으면 알던 그룹을 지우지 않는다. 유형은 api.js가 알던 목록으로 채워 준다.
       if (Array.isArray(data.groups) || !degraded) state.libraryGroups = Array.isArray(data.groups) ? data.groups : [];
       state.libraryKinds = Array.isArray(data.kinds) ? data.kinds : [];
@@ -718,6 +827,7 @@ export async function loadLibraries() {
       const tFavorite = (window.i18n && typeof window.i18n.t === 'function') ? window.i18n.t('category.favorite', '즐겨찾기') : '즐겨찾기';
       const tCollection = (window.i18n && typeof window.i18n.t === 'function') ? window.i18n.t('category.collection', '컬렉션') : '컬렉션';
       const tSmartRec = (window.i18n && typeof window.i18n.t === 'function') ? window.i18n.t('category.smart_recommend', '스마트 추천') : '스마트 추천';
+      const tStats = (window.i18n && typeof window.i18n.t === 'function') ? window.i18n.t('sidebar.statistics', '통계') : '통계';
       const tPlugins = (window.i18n && typeof window.i18n.t === 'function') ? window.i18n.t('category.plugins', '플러그인') : '플러그인';
       const tAll = (window.i18n && typeof window.i18n.t === 'function') ? window.i18n.t('category.all', '전체보기') : '전체보기';
       const tHomeSubToggle = (window.i18n && typeof window.i18n.t === 'function') ? window.i18n.t('category.home_sub_toggle', '하위 메뉴 펼치기/접기') : '하위 메뉴 펼치기/접기';
@@ -740,6 +850,10 @@ export async function loadLibraries() {
       html += `<li class="menu-item ${state.currentLibraryId === 'collection' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-collection" data-id="collection" data-category-id="collection"><i aria-hidden="true" class="fa-solid fa-bookmark" style="color: var(--app-accent);"></i> ${tCollection}</li>`;
       if (state.smartRecommendEnabled !== false) {
         html += `<li class="menu-item ${state.currentLibraryId === 'smart_rec' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-smart-rec" data-id="smart_rec" data-category-id="smart_rec"><i aria-hidden="true" class="fa-solid fa-wand-magic-sparkles" style="color: #34d399;"></i> ${tSmartRec}</li>`;
+      }
+      // Built-in statistics: the admin switch (STATS_ENABLED) and the account's sidebar choice (SHOW_SIDEBAR_STATS).
+      if (isStatsMenuVisible()) {
+        html += `<li class="menu-item ${state.currentLibraryId === 'stats' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-stats" data-id="stats" data-category-id="stats"><i aria-hidden="true" class="fa-solid fa-chart-column" style="color: var(--app-accent);"></i> ${escapeHtml(tStats)}</li>`;
       }
       html += `<li class="menu-item ${state.currentLibraryId === 'plugins' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-plugins" data-id="plugins" data-category-id="plugins"><i aria-hidden="true" class="fa-solid fa-puzzle-piece" style="color: #38bdf8;"></i> ${tPlugins}</li>`;
       if (state.showSidebarCategoryAll !== false) {
@@ -828,6 +942,7 @@ export async function loadLibraries() {
 
       const focusedControl = describeSidebarFocus(sidebar);
       sidebar.innerHTML = html;
+      shownLibraries = { type: requestType, token: requestToken, ids: new Set(receivedLibraries.map(lib => String(lib.id))) };
       sidebar.querySelectorAll('li[data-type="system"][data-category-id]:not(#category-home)').forEach(item => item.classList.add('sidebar-home-sub'));
       applyHomeSubCollapsed(sidebar);
       normalizeSidebarBareLabels(sidebar);
@@ -855,9 +970,24 @@ export async function loadLibraries() {
           currentLibraryId: state.currentLibraryId
         }
       }));
+      // 수 없이 받은 목록이면 이제 수를 받는다. 기다리지 않는다(다음 사이드바 그리기나 종류 전환이 오면 그 응답은 버린다).
+      if (countsMissing) {
+        void refreshCountsAfterPaint(requestType);
+      }
+    } else {
+      // 목록 요청이 실패했다(예: 503). 전에는 콘솔에만 남아 사이드바에 서재도 안내도 없었다.
+      // 이미 보이는 이 종류의 서재는 그대로 두고, 이유·문의 번호·'다시 시도'를 띄운다.
+      renderLibrariesNotice(sidebar, data, !!sidebar.querySelector('[data-type="custom"]'));
     }
   } catch (e) {
     console.error('라이브러리 목록 로드 실패:', e);
+    // 연결이 끊긴 경우처럼 요청이 예외로 끝나도 같은 안내를 띄운다. 그 사이 다시 부른 요청이 있으면 그쪽에 맡긴다.
+    // 이유 문구는 API 층이 번역해 준 실패(error_code가 있는 ApiRequestError)일 때만 보인다. 그리는 중에 난
+    // 다른 예외의 원문(예: "Cannot read properties of null")은 콘솔에만 남긴다(detail/book_actions.js와 같은 규칙).
+    if (e?.name !== 'AbortError' && requestToken === sidebarLoadToken && requestType === state.currentLibraryType) {
+      renderLibrariesNotice(sidebar, { success: false, error: e?.error_code ? String(e.message || '') : '', error_id: e?.error_id || '' },
+        !!sidebar.querySelector('[data-type="custom"]'));
+    }
   }
 }
 

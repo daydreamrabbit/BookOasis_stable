@@ -8,6 +8,7 @@ tts_progress_repository.py – MariaDB 전용 브라우저 TTS 듣기 위치 / �
 기존 진도 파이프라인을 건드리지 않는다. 시각은 DB 시간대 차이가 없는 epoch ms.
 """
 import database
+from repositories.book_transfer_map import write_book
 
 KINDS = ('listen', 'read')
 _POSITION_FIELDS = ('chapter', 'offset', 'text_len', 'anchor', 'updated_ms')
@@ -29,7 +30,11 @@ class TTSProgressRepository:
     @staticmethod
     def save(db_type, book_id, user_id, kind, position, settings=None):
         """kind('listen'|'read') 칸만 갱신하는 UPSERT. 다른 kind의 위치는 보존된다.
-        position: {chapter, offset, text_len, anchor, updated_ms}, settings: {voice, steps, speed} (listen만)"""
+        position: {chapter, offset, text_len, anchor, updated_ms}, settings: {voice, steps, speed} (listen만)
+
+        A book that a category move took to the other database is saved on its new row.
+        A book that a category delete removed or is removing raises BookGone
+        (book_transfer_map.write_book): tts_progress has no foreign key to refuse it."""
         if kind not in KINDS:
             raise ValueError(f"invalid kind: {kind}")
         columns = [f"{kind}_{field}" for field in _POSITION_FIELDS]
@@ -42,17 +47,11 @@ class TTSProgressRepository:
         col_list = ', '.join(['book_id', 'user_id'] + columns)
         placeholders = ', '.join(['%s'] * (len(columns) + 2))
         updates = ', '.join(f"{col} = VALUES({col})" for col in columns)
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
+        def write(cursor, _db_type, book):
             cursor.execute(
                 f"INSERT INTO tts_progress ({col_list}) VALUES ({placeholders}) ON DUPLICATE KEY UPDATE {updates}",
-                tuple([book_id, user_id] + values),
+                tuple([book, user_id] + values),
             )
-            conn.commit()
-            return True
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+
+        write_book(db_type, book_id, write, maria=True)
+        return True

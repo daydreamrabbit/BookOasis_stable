@@ -124,7 +124,7 @@ def migrate_db(db_path):
     print(f"[+] books 테이블 변환 완료: {converted_books_count}건")
 
 def main():
-    print("=== BookOasis 표지 이미지 WebP 일괄 변환 마이그레이션 툴 ===")
+    print("=== Kiwiki 표지 이미지 WebP 일괄 변환 마이그레이션 툴 ===")
     
     # Pillow 라이브러리 검증
     try:

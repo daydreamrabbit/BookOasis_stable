@@ -9,6 +9,7 @@ from repositories.reading_progress_repository import ReadingProgressRepository
 from repositories.settings_repository import SettingsRepository
 from services.home_welcome_service import InvalidActivityYear, get_reading_activity, get_today_reading
 from services.reading_history_service import ReadingHistoryService
+from services.stats_service import reading_days, reading_streak_days
 from utils.http_errors import failure_response, request_rejection
 from utils.media_types import MEDIA_DB_TYPES
 
@@ -115,23 +116,21 @@ def get_dashboard_insights():
         today = datetime.date.today()
         
         try:
-            read_dates_set = set(ReadingProgressRepository.get_distinct_read_dates(db_type, user_id))
+            if db_type in ('general', 'adult'):
+                # Every day in the daily reading log, as the statistics view counts its streak;
+                # user_progress keeps only the last date of each book.
+                read_dates_set = set(reading_days(db_type, user_id))
+            else:
+                read_dates_set = set(ReadingProgressRepository.get_distinct_read_dates(db_type, user_id))
 
             for i in range(7):
                 day_target = today - datetime.timedelta(days=(6 - i))
                 if day_target.strftime('%Y-%m-%d') in read_dates_set:
                     last_7_days[i] = True
 
-            check_date = today
-            if check_date.strftime('%Y-%m-%d') not in read_dates_set:
-                check_date = today - datetime.timedelta(days=1)
-
-            while check_date.strftime('%Y-%m-%d') in read_dates_set:
-                streak_days += 1
-                check_date -= datetime.timedelta(days=1)
-
-            if streak_days == 0 and len(read_dates_set) > 0:
-                streak_days = 1
+            # The statistics view shows the same streak (services/stats_service.py), except that
+            # this card keeps its minimum of one day once anything was read.
+            streak_days = reading_streak_days(read_dates_set, today, minimum_one=True)
 
         except Exception as e:
             print(f"[Insights] Streak query error: {e}")

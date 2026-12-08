@@ -205,14 +205,53 @@ class AudiobookRepository:
         return dict(row) if row else None
 
     @staticmethod
+    def _record_listening(cursor, audiobook_id, user_id, measure):
+        """Add the listening time measured against the position this save replaces.
+
+        The caller holds the write lock, so overlapping saves see each other's position.
+        "current_time" is quoted: unquoted, SQLite reads it as the CURRENT_TIME keyword.
+        A failure here is undone alone and never stops the position from being saved.
+        """
+        cursor.execute("SAVEPOINT listening")
+        try:
+            cursor.execute("""
+                SELECT current_track_id, "current_time" AS current_time,
+                       (julianday('now') - julianday(last_listened_at)) * 86400.0 AS elapsed_seconds
+                FROM audiobook_progress WHERE audiobook_id = ? AND user_id = ?
+            """, (audiobook_id, user_id))
+            row = cursor.fetchone()
+            listened = measure(dict(row) if row else None)
+            if listened and int(listened[1] or 0) > 0:
+                cursor.execute("""
+                    INSERT INTO audiobook_listen_log (audiobook_id, user_id, listen_date, listened_seconds)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(audiobook_id, user_id, listen_date)
+                    DO UPDATE SET listened_seconds = listened_seconds + excluded.listened_seconds
+                """, (audiobook_id, user_id, listened[0], int(listened[1])))
+        except Exception as error:
+            # This raises when the whole transaction is already gone; then the save fails too.
+            cursor.execute("ROLLBACK TO SAVEPOINT listening")
+            print(f'[Audiobook] Listening time not recorded ({type(error).__name__})')
+        cursor.execute("RELEASE SAVEPOINT listening")
+
+    @staticmethod
     def save_audiobook_progress(audiobook_id, user_id, current_track_id, current_time,
-                            total_pct, playback_rate, is_completed, *, track_progress=()):
-        """Commit the title and its changed playback parts together."""
+                            total_pct, playback_rate, is_completed, *, track_progress=(), listened=None):
+        """Commit the title and its changed playback parts together.
+
+        listened: optional function called with the position this save replaces (None when
+        there is none) under the same write lock; it returns (listen_date, seconds) to add
+        to that day's listening time, or None.
+        """
         with database.connection('audiobook') as conn:
             try:
                 if track_progress:
                     AudiobookRepository._ensure_track_progress_table(conn)
+                from repositories.book_transfer_map import hold_playback_item
                 cursor = conn.cursor()
+                hold_playback_item(cursor, 'audiobooks', audiobook_id)
+                if listened is not None:
+                    AudiobookRepository._record_listening(cursor, audiobook_id, user_id, listened)
                 cursor.execute("""
                     INSERT OR REPLACE INTO audiobook_progress (
                         audiobook_id, user_id, current_track_id, current_time, total_progress_pct,
@@ -444,6 +483,10 @@ class AudiobookRepository:
                 cursor.execute("DELETE FROM audiobook_tracks WHERE id = ?", (existing_tracks_full[p]['id'],))
                 track_deletes += 1
 
+            # A scan never adds to a library that a category delete took meanwhile.
+            if library_id is not None:
+                from repositories.category_lifecycle import require_library_writable
+                require_library_writable(cursor, library_id)
             conn.commit()
             return {
                 'audiobook_id': audiobook_id,

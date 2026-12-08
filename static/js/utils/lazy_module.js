@@ -12,6 +12,7 @@ function feedbackText(key, fallback, vars = {}) {
   return String(fallback).replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
 }
 
+// 알림에 붙일 실패 원인. 주소는 경로만 남기고 호스트·쿼리·해시(세션 값 등)는 지운다.
 export function describeLoadFailure(error) {
   const raw = String(error?.message || error?.name || error || '').trim();
   if (!raw) return '';
@@ -30,9 +31,11 @@ export function describeLoadFailure(error) {
 function notifyLoadFailure(error) {
   try {
     if (typeof window.showToast === 'function') {
-      const message = feedbackText('common.component_load_failed', '화면 구성 요소를 불러오지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.');
       const reason = describeLoadFailure(error);
-      window.showToast(reason ? `${message} (원인: ${reason})` : message, 'error');
+      const message = reason
+        ? feedbackText('common.component_load_failed_cause', '화면 구성 요소를 불러오지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요. (원인: {reason})', { reason })
+        : feedbackText('common.component_load_failed', '화면 구성 요소를 불러오지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.');
+      window.showToast(message, 'error');
     }
   } catch (e) {}
 }

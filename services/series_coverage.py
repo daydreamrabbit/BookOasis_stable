@@ -31,11 +31,12 @@ def coverage(rows, publication_status=''):
     seen, unit = (volumes, '권') if volumes else (chapters, '화')
     expected = max((ordinal(r.get('document_volume_count')) or 0 for r in main), default=0)
     if not seen:
-        if expected and len(rows) < expected:
+        if expected and str(publication_status) not in ('0', '1') and len(rows) < expected:
             return dict(holdings_status='missing', holdings_label=f'보유 {len(rows)}/{expected}개 · 누락', missing_ranges=[], coverage_basis='count')
         return dict(holdings_status='unknown', holdings_label='', missing_ranges=[], coverage_basis='unknown')
     upper = max(seen)
-    upper = max(upper, expected)
+    if str(publication_status) not in ('0', '1'):
+        upper = max(upper, expected)
     missing = []
     cursor = 1
     for n in sorted(seen):
@@ -75,9 +76,7 @@ def coverage_sql(alias='m', mariadb=False):
 
 def missing_sql(alias='c'):
     return (f"({alias}.ambiguous=0 AND (({alias}.volumes>0 AND {alias}.volumes<{alias}.last_volume) "
-            f"OR ({alias}.volumes=0 AND {alias}.chapters>0 AND {alias}.chapters<{alias}.last_chapter) "
-            f"OR ({alias}.expected>0 AND (({alias}.volumes>0 AND {alias}.volumes<{alias}.expected) "
-            f"OR ({alias}.volumes=0 AND {alias}.files<{alias}.expected)))))")
+            f"OR ({alias}.volumes=0 AND {alias}.chapters>0 AND {alias}.chapters<{alias}.last_chapter)))")
 
 
 def has_numbered_parts(rows):

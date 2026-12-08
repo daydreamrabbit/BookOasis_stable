@@ -3,30 +3,25 @@
 annotation_repository.py – MariaDB 전용 EPUB/TXT 뷰어 하이라이트(주석) CRUD 데이터 액세스 레이어.
 """
 import database
+from repositories.book_transfer_map import write_book
 
 class AnnotationRepository:
     @staticmethod
     def create_annotation(db_type, book_id, user_id, format, chapter_idx, start_offset,
                            end_offset, quote, prefix=None, suffix=None, color='#fbbf24', note=None):
-        conn = database.get_connection(db_type)
-        cursor = conn.cursor()
-        try:
+        # 카테고리 이동으로 옮겨진 도서는 새 행에 쓰고, 삭제된 도서면 BookGone을 낸다.
+        def write(cursor, _kind, book):
             cursor.execute(
                 """
                 INSERT INTO book_annotations
                     (book_id, user_id, format, chapter_idx, start_offset, end_offset, quote, prefix, suffix, color, note)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
-                (book_id, user_id, format, chapter_idx, start_offset, end_offset, quote, prefix, suffix, color, note)
+                (book, user_id, format, chapter_idx, start_offset, end_offset, quote, prefix, suffix, color, note)
             )
-            annotation_id = cursor.lastrowid
-            conn.commit()
-            return annotation_id
-        except Exception as e:
-            conn.rollback()
-            raise e
-        finally:
-            conn.close()
+            return cursor.lastrowid
+
+        return write_book(db_type, book_id, write, maria=True)
 
     @staticmethod
     def get_book_annotations(db_type, book_id, user_id):

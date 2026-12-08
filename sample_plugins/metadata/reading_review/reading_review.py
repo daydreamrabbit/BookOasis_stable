@@ -79,7 +79,7 @@ class ReadingReviewProvider(BaseMetadataProvider):
     dashboard_widget = {
         "title": "독후감 아카이브",
         "subtitle": "최근에 남긴 독후감",
-        "provider": "BookOasis",
+        "provider": "Kiwiki",
         "icon": "fa-solid fa-feather-pointed",
         "limit": 5,
     }
@@ -91,9 +91,8 @@ class ReadingReviewProvider(BaseMetadataProvider):
     }
     update_manifest = {
         "enabled": True,
-        "provider": "github-raw",
-        "raw_base_url": "https://raw.githubusercontent.com/leeyj/BookOasis/main/plugins/metadata/reading_review",
-        "files": ["reading_review.py", "__init__.py", "VERSION", "index.html", "style.css", "script.js"],
+        "provider": "bookoasis-release",
+        "files": ["reading_review.py", "__init__.py", "index.html", "style.css", "script.js", "VERSION"],
         "version_file": "VERSION",
         "version_key": "plugin version",
         "show_sample_update_button": True,
@@ -629,7 +628,7 @@ class ReadingReviewProvider(BaseMetadataProvider):
             f"finished_date: {self._yaml_scalar(review['finished_date'])}",
             f"created_at: {self._yaml_scalar(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(review['created_at'])))}",
             f"updated_at: {self._yaml_scalar(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(review['updated_at'])))}",
-            "source: BookOasis / 독후감 아카이브 플러그인",
+            "source: Kiwiki / 독후감 아카이브 플러그인",
             "---",
             "",
         ]

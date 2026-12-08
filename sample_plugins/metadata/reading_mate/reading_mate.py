@@ -3,7 +3,7 @@
 reading_mate.py -- 화면 우측 하단에 캐릭터를 띄워두고, 클릭하면 채팅창이 열려
 LLM과 대화하듯 내 서재의 책을 추천받는 "오버레이 마스코트" 샘플 플러그인.
 
-- BookOasis 코어에는 "부팅 시 페이지 전역에 무언가를 주입하는" 훅이 없다. 그래서
+- Kiwiki 코어에는 "부팅 시 페이지 전역에 무언가를 주입하는" 훅이 없다. 그래서
   이 마스코트는 사이드바의 category_tab(전용 탭)을 사용자가 최초 1회 열 때
   script.js가 실행되면서 마운트되고, spotify_mood 샘플의 플로팅 플레이어와 동일한
   방식으로 자기 자신을 #library-plugin-custom-view 밖(document.body)에 옮겨 붙여서
@@ -84,9 +84,8 @@ class ReadingMateMetadataProvider(BaseMetadataProvider):
 
     update_manifest = {
         "enabled": True,
-        "provider": "github-raw",
-        "raw_base_url": "https://raw.githubusercontent.com/leeyj/BookOasis_stable/main/sample_plugins/metadata/reading_mate",
-        "files": ["reading_mate.py", "__init__.py", "VERSION"],
+        "provider": "bookoasis-release",
+        "files": ["reading_mate.py", "__init__.py", "index.html", "style.css", "script.js", "VERSION"],
         "version_file": "VERSION",
         "version_key": "plugin version",
         "show_sample_update_button": True,

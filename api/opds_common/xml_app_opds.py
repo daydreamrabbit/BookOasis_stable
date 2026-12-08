@@ -24,7 +24,7 @@ def build_app_opds_xml(request, title: str, entries: list, start_path: str, sear
         f'  <id>{escape_xml(current_url)}</id>',
         f'  <title>{escape_xml(title)}</title>',
         f'  <updated>{now}</updated>',
-        '  <author><name>BookOasis</name></author>',
+        '  <author><name>Kiwiki</name></author>',
         f'  <link rel="self" href="{escape_xml(current_url)}" type="{catalog_content_type(request.path)}"/>',
         f'  <link rel="start" href="{escape_xml(base_url + start_path)}" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>',
         f'  <link rel="search" href="{escape_xml(base_url + search_path)}" type="application/opensearchdescription+xml" title="Search Books"/>',

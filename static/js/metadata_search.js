@@ -156,7 +156,7 @@ function updateMetadataSearchTitle() {
 }
 
 // 언어를 바꾸면 언어 팩이 제목을 기본 문구(data-i18n)로 되돌리므로, 여러 작품을 차례로 검색하는 중이면 다시 쓴다.
-window.addEventListener('bookoasis_language_changed', updateMetadataSearchTitle);
+window.addEventListener('kiwiki_language_changed', updateMetadataSearchTitle);
 
 async function advanceMetadataSearchQueue() {
   if (!bulkSearchQueue || bulkSearchQueue.index + 1 >= bulkSearchQueue.books.length) return false;
@@ -512,7 +512,8 @@ function showApplyFailure(vm, failure) {
 // 메타데이터 적용 후 목록 전체를 다시 열어 맨 위로 튀는 일을 막는다.
 // 스캔 완료와 동일한 무효화 경로가 현재 로드 범위와 스크롤 위치를 복원한다.
 function refreshListKeepingScroll() {
-  if (typeof window.invalidateBookListAfterScan === 'function' && window.invalidateBookListAfterScan()) return;
+  // 사용자가 방금 적용한 결과라 스캔 중 갱신 간격(refresh_coalescer.js)을 기다리지 않는다.
+  if (typeof window.invalidateBookListAfterScan === 'function' && window.invalidateBookListAfterScan({ urgent: true })) return;
   if (state.isLoading || state.isLoadingPrevious) return;
   if (typeof window.selectCategory === 'function') {
     window.selectCategory(state.currentLibraryId);

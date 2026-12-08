@@ -72,7 +72,7 @@ def check_db_integrity(db_path):
 
 def main():
     print("=" * 60)
-    print(" [BookOasis] 도커 컨테이너 내부 서비스 및 DB 상태 실시간 리포트")
+    print(" [Kiwiki] 도커 컨테이너 내부 서비스 및 DB 상태 실시간 리포트")
     print("=" * 60)
 
     # 1. 미디어 웹 서버 점검

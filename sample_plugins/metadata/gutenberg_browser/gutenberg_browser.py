@@ -2,7 +2,7 @@
 """
 gutenberg_browser.py – Project Gutenberg(https://www.gutenberg.org) 브라우징 샘플 플러그인
 
-이 플러그인은 코어 웹뷰/다운로드 API(window.BookOasisPlugin.openWebview /
+이 플러그인은 코어 웹뷰/다운로드 API(window.KiwikiPlugin.openWebview /
 .downloadToLibrary, plugins/metadata/plugin_README.md §10)를 실제로 시연하기 위한
 샘플입니다. 검색/자동 메타데이터 매칭 기능은 제공하지 않으며, 카테고리 풀페이지
 UI(index.html/style.css/script.js)만 사용합니다.

@@ -2,16 +2,16 @@
 """
 kosync_service.py – KOReader 진행 동기화(kosync 호환 API)
 
-KOReader의 "진행 상황 동기화" 플러그인은 사용자 지정 서버를 쓸 수 있다. BookOasis가 같은 API를 제공해
+KOReader의 "진행 상황 동기화" 플러그인은 사용자 지정 서버를 쓸 수 있다. Kiwiki가 같은 API를 제공해
 KOReader에서 읽은 위치를 저장하고 기기 사이에 주고받는다.
 
-- 인증: KOReader는 비밀번호의 MD5만 보낸다(x-auth-key). BookOasis 로그인 비밀번호는 단방향 해시라 맞춰볼 수
+- 인증: KOReader는 비밀번호의 MD5만 보낸다(x-auth-key). Kiwiki 로그인 비밀번호는 단방향 해시라 맞춰볼 수
   없으므로, 계정 메뉴에서 따로 정한 '동기화 비밀번호'의 MD5를 다시 해시해 저장한다.
 - 문서 식별: KOReader 기본값(바이너리)은 파일의 정해진 위치 12곳에서 1KB씩 읽어 만든 partial MD5다.
   OPDS로 내려받을 때 서버가 같은 값을 계산해 도서와 이어 둔다(내려받으며 어차피 파일 전체를 읽으므로 원격
   드라이브 추가 부담이 없다).
-- BookOasis 진행률과 맞추기: 페이지 기반 형식(만화 압축/이미지 폴더, PDF)만. KOReader의 페이지 번호(1부터)가
-  BookOasis의 '읽은 페이지 수'와 같다. EPUB/TXT는 위치 형식이 달라(KOReader xpointer vs 웹 뷰어 cfi/청크)
+- Kiwiki 진행률과 맞추기: 페이지 기반 형식(만화 압축/이미지 폴더, PDF)만. KOReader의 페이지 번호(1부터)가
+  Kiwiki의 '읽은 페이지 수'와 같다. EPUB/TXT는 위치 형식이 달라(KOReader xpointer vs 웹 뷰어 cfi/청크)
   KOReader 기기끼리만 동기화한다 - 웹 뷰어의 위치를 퍼센트로 덮어쓰지 않기 위함.
 """
 import hashlib
@@ -22,9 +22,9 @@ from datetime import datetime
 from werkzeug.security import check_password_hash, generate_password_hash
 
 PAGED_FORMATS = ('zip', 'cbz', 'imgdir', 'pdf')
-WEB_DEVICE_NAME = 'BookOasis'
+WEB_DEVICE_NAME = 'Kiwiki'
 WEB_DEVICE_ID = 'bookoasis-web'
-# BookOasis 진행이 KOReader 기록보다 이만큼(초) 이상 나중일 때만 웹 진행을 돌려준다(방금 KOReader가 올린 것을
+# Kiwiki 진행이 KOReader 기록보다 이만큼(초) 이상 나중일 때만 웹 진행을 돌려준다(방금 KOReader가 올린 것을
 # 그대로 미러링한 값을 '더 새로운 웹 진행'으로 착각하지 않도록)
 WEB_NEWER_MARGIN_SEC = 5
 MIN_SYNC_PASSWORD_LENGTH = 4
@@ -110,10 +110,20 @@ def _book_for_document(document):
     mapped = KosyncRepository.get_document(document)
     if not mapped:
         return None
-    book = ReadingProgressRepository.get_book_for_progress(mapped['db_type'], mapped['book_id'])
+    db_type, book_id = mapped['db_type'], int(mapped['book_id'])
+    book = ReadingProgressRepository.get_book_for_progress(db_type, book_id)
     if not book:
-        return None
-    return {'db_type': mapped['db_type'], 'book_id': int(mapped['book_id']),
+        # A category move may have taken the book to the other database after the
+        # document row was read; follow it there.
+        from repositories.book_transfer_map import locate
+        moved = locate(db_type, book_id) if db_type in ('general', 'adult') else None
+        if moved is None:
+            return None
+        db_type, book_id = moved
+        book = ReadingProgressRepository.get_book_for_progress(db_type, book_id)
+        if not book:
+            return None
+    return {'db_type': db_type, 'book_id': book_id,
             'format': str(book['file_format'] or '').lower(), 'total_pages': int(book['total_pages'] or 0)}
 
 
@@ -135,12 +145,12 @@ def push_progress(user_id, payload):
     timestamp = int(time.time())
     KosyncRepository.save_progress(user_id, document, progress, percentage, _clip(payload.get('device'), 255),
                                    _clip(payload.get('device_id'), 255), timestamp)
-    _mirror_to_bookoasis(user_id, document, progress, percentage)
+    _mirror_to_kiwiki(user_id, document, progress, percentage)
     return {'document': document, 'timestamp': timestamp}
 
 
-def _mirror_to_bookoasis(user_id, document, progress, percentage):
-    """페이지 기반 형식이면 BookOasis 읽은 위치에도 반영한다."""
+def _mirror_to_kiwiki(user_id, document, progress, percentage):
+    """페이지 기반 형식이면 Kiwiki 읽은 위치에도 반영한다."""
     try:
         book = _book_for_document(document)
         if not book or book['format'] not in PAGED_FORMATS or not str(progress or '').isdigit():
@@ -154,7 +164,7 @@ def _mirror_to_bookoasis(user_id, document, progress, percentage):
         from services.reading_progress_service import ReadingProgressService
         ReadingProgressService.record_progress(book['db_type'], book['book_id'], page - 1, total, user_id=user_id)
     except Exception as e:
-        print(f"[Kosync] mirror to BookOasis failed (document={document}): {e}")
+        print(f"[Kosync] mirror to Kiwiki failed (document={document}): {e}")
 
 
 def _to_epoch(value):

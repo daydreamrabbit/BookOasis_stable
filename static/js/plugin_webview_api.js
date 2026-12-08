@@ -42,7 +42,7 @@ function notify(type, key, fallback, data = null, vars = {}) {
 }
 
 // 시작 주소: 플러그인이 넘긴 외부 URL을 이 앱의 웹뷰/프록시 라우트로 보내는 첫 요청의 주소.
-// 앱을 /bookoasis 같은 하위 경로에 설치하면 '/api/webview/...'는 앱 바깥(출처의 루트)을 가리킨다.
+// 앱을 /kiwiki 같은 하위 경로에 설치하면 '/api/webview/...'는 앱 바깥(출처의 루트)을 가리킨다.
 // 그래서 주소는 앱의 URL 생성기(Flask url_for)가 설치 경로를 붙여 만들고, 템플릿
 // (templates/components/plugin_webview_urls.html)이 window.__BO_WEBVIEW_URLS로 넘긴다.
 // 정적 자산 주소를 넘기는 window.__BO_LIB_URLS(utils/script_loader.js)와 같은 방식이다.
@@ -69,7 +69,7 @@ function webviewUrl(name, externalUrl) {
 // 카테고리탭 플러그인이 "지금 어느 세션(일반/성인/오디오북/영상강좌)에 떠 있는지" 동기적으로
 // 조회할 수 있게 하는 스냅샷. 플러그인은 호스트와 같은 DOM/JS 컨텍스트에서 돌기 때문에(iframe
 // 아님) 서버 왕복 없이 즉시 값을 돌려줄 수 있다. 세션이 바뀔 때마다 반응하려면
-// window.addEventListener('bookoasis:session-change', ({ detail }) => ...)로 구독한다
+// window.addEventListener('kiwiki:session-change', ({ detail }) => ...)로 구독한다
 // (library_type_toggle.js의 applyLibraryTypeButtonState가 발행).
 function getSession() {
   return {
@@ -321,10 +321,16 @@ export async function downloadToLibrary(url, options = {}) {
   }
 }
 
-window.BookOasisPlugin = window.BookOasisPlugin || {};
-window.BookOasisPlugin.openWebview = openWebview;
-window.BookOasisPlugin.downloadToLibrary = downloadToLibrary;
-window.BookOasisPlugin.getProxyUrl = getProxyUrl;
-window.BookOasisPlugin.getStreamProxyUrl = getStreamProxyUrl;
-window.BookOasisPlugin.getCachedImageUrl = getCachedImageUrl;
-window.BookOasisPlugin.getSession = getSession;
+// kiwiki-rename: keep-begin
+// The plugin contract is window.KiwikiPlugin. Plugins written before the product was renamed use
+// window.BookOasisPlugin; both names refer to the same object (docs/kiwiki_rename_compat.md).
+const pluginApi = window.KiwikiPlugin || window.BookOasisPlugin || {};
+window.KiwikiPlugin = pluginApi;
+window.BookOasisPlugin = pluginApi;
+// kiwiki-rename: keep-end
+pluginApi.openWebview = openWebview;
+pluginApi.downloadToLibrary = downloadToLibrary;
+pluginApi.getProxyUrl = getProxyUrl;
+pluginApi.getStreamProxyUrl = getStreamProxyUrl;
+pluginApi.getCachedImageUrl = getCachedImageUrl;
+pluginApi.getSession = getSession;

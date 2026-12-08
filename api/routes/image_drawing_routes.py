@@ -3,7 +3,8 @@ from flask import Blueprint, g, jsonify, request, session
 
 from api.auth import check_adult_permission, check_book_rating_permission
 from api.query_errors import query_failure
-from repositories.opds_visibility import book_file
+from repositories.book_transfer_map import BookGone
+from repositories.opds_visibility import book_file, progress_target
 from services.image_drawing_service import DrawingInputError, ImageDrawingService
 from utils.http_errors import failure_response, request_rejection
 
@@ -34,13 +35,25 @@ def _authorize_drawing_book():
         return request_rejection(403, 'drawing_library_forbidden', 'api.err_no_adult_access')
     book_id = request.view_args['book_id']
     try:
-        if not book_file(kind, book_id, user_id):
-            return request_rejection(404, 'drawing_book_not_found', 'api.err_book_not_found')
-        if not check_book_rating_permission(kind, book_id):
+        if request.method in ('GET', 'HEAD'):
+            target = (kind, book_id) if book_file(kind, book_id, user_id) else None
+        else:
+            # A drawing follows its book like a progress save: through a category move,
+            # and while the library is being moved.
+            target = progress_target(kind, book_id, user_id)
+        if target is None:
+            return _drawing_book_gone()
+        if not check_adult_permission(target[0]):
+            return request_rejection(403, 'drawing_library_forbidden', 'api.err_no_adult_access')
+        if not check_book_rating_permission(*target):
             return request_rejection(403, 'drawing_rating_forbidden', 'api.err_no_rating_access')
     except Exception as error:
         return query_failure(error)
-    g.drawing_book_access = (kind, book_id, user_id)
+    g.drawing_book_access = (*target, user_id)
+
+
+def _drawing_book_gone():
+    return request_rejection(404, 'drawing_book_not_found', 'api.err_book_not_found')
 
 
 @image_drawing_bp.after_request
@@ -71,6 +84,8 @@ def save_book_drawing(book_id):
         return jsonify(success=True, page_key=page_key, strokes=strokes)
     except DrawingInputError as error:
         return request_rejection(400, 'drawing_input_invalid', error.key)
+    except BookGone:  # a category delete removed the book after the request found it
+        return _drawing_book_gone()
     except Exception as error:
         return failure_response(error, 500, 'drawing_write_failed', 'api.drawings.write_failed')
 
@@ -85,5 +100,7 @@ def delete_book_drawing(book_id):
         return jsonify(success=True, deleted=deleted)
     except DrawingInputError as error:
         return request_rejection(400, 'drawing_input_invalid', error.key)
+    except BookGone:
+        return _drawing_book_gone()
     except Exception as error:
         return failure_response(error, 500, 'drawing_write_failed', 'api.drawings.write_failed')
