@@ -4152,7 +4152,6 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
     # (services/rating_service.py), which keeps reading this provider's adult keys.
     home_widget = {
         'title': '라이브러리별 신규 도서',
-        'subtitle': '선택한 라이브러리의 최근 추가 작품',
         'icon': 'fa-solid fa-square-plus',
         'order': 30,
         'limit': 20,

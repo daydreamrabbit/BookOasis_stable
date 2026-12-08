@@ -41,7 +41,7 @@ def _resolve_report_file_path(user_filename):
 
     return filepath, filename
 
-@report_bp.route('/api/media/libraries/<int:library_id>/reports', methods=['GET'])
+@report_bp.route('/api/media/libraries/<int:library_id>/reports', methods=['GET', 'DELETE'])
 @admin_required
 def get_library_reports(library_id):
     """특정 라이브러리 카테고리의 스캔 에러 리포트 목록 조회"""
@@ -53,6 +53,16 @@ def get_library_reports(library_id):
     try:
         from utils.report_helper import list_report_files
         files = list_report_files(library_id, db_type)
+        if request.method == 'DELETE':
+            body = request.get_json(silent=True)
+            filename = body.get('file') if isinstance(body, dict) else None
+            if not isinstance(filename, str) or not _SAFE_REPORT_FILENAME_RE.fullmatch(filename) or filename.startswith('task-'):
+                return request_rejection(400, 'report_filename_invalid', 'api.err_filename_param_invalid')
+            path, _ = _resolve_report_file_path(filename)
+            if os.path.basename(path) != filename or not any(os.path.basename(candidate) == filename for candidate in files):
+                return request_rejection(404, 'report_not_found', 'api.err_report_not_found')
+            os.unlink(path)
+            return jsonify(success=True)
         # 파일명 기준 역순(최신순) 정렬
         files.sort(key=os.path.basename, reverse=True)
         
@@ -71,6 +81,10 @@ def get_library_reports(library_id):
         report_list.extend(list_task_reports(db_type, library_id))
         report_list.sort(key=lambda item: item['timestamp'], reverse=True)
         return jsonify({'success': True, 'reports': report_list})
+    except FileNotFoundError:
+        return request_rejection(404, 'report_not_found', 'api.err_report_not_found')
+    except ReportFilenameError:
+        return request_rejection(400, 'report_filename_invalid', 'api.err_filename_param_invalid')
     except Exception as error:
         return failure_response(error, 500, 'reports_load_failed', 'api.report_request.list_failed')
 

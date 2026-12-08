@@ -809,7 +809,7 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
 [data-app-theme="epaper"] .sidebar-menu .menu-item.active {
     background: #d8d8d8 !important;
     color: #000000 !important;
-    border: 2px solid #000000 !important;
+    border-color: #000000 !important;
 }
 
 [data-app-theme="epaper"] .settings-tab-btn {
@@ -6976,19 +6976,43 @@ body:has(.detail-header-panel[data-admin-controls="off"]) #ctx-cover-align-book 
 }
 /* Typography preferences apply to application chrome. Viewer controls and
    book contents keep the reader's existing font and size controls. */
-:root[data-ui-font-family="sans"] .main-wrapper {
-    font-family: "Noto Sans KR", "Malgun Gothic", sans-serif;
+/* Browser font preferences also apply to menus mounted outside the main wrapper. */
+:root[data-ui-font-family="sans"] { --ui-body-font: "Noto Sans KR", "Malgun Gothic", sans-serif; }
+:root[data-ui-font-family="serif"] { --ui-body-font: "Noto Serif KR", "Batang", serif; }
+body {
+    font-family: var(--ui-custom-body-font, var(--ui-body-font,
+        -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif));
 }
-:root[data-ui-font-family="serif"] .main-wrapper {
-    font-family: "Noto Serif KR", "Batang", serif;
+:where(.main-wrapper, .context-menu, dialog) :is(h1, h2, h3, h4, .book-card-title) {
+    font-family: var(--ui-custom-title-font, inherit);
 }
-:root[data-ui-font-size="14"] { --ui-type-scale: .875; }
-:root[data-ui-font-size="18"] { --ui-type-scale: 1.125; }
-:root[data-ui-font-size="20"] { --ui-type-scale: 1.25; }
-.main-wrapper :is(.menu-item, .settings-tab-btn, .book-card-title, .section-title, .library-form-group label) {
+:is(.menu-item, .settings-tab-btn, .book-card-title, .library-form-group label, .context-menu button) {
     line-height: 1.4;
     letter-spacing: normal;
-}
-.main-wrapper :is(.menu-item, .settings-tab-btn, .book-card-title, .library-form-group label) {
     font-size: calc(.875rem * var(--ui-type-scale));
 }
+.sidebar-home-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+#sidebar-categories #category-home {
+    flex-wrap: nowrap;
+    column-gap: .3rem;
+}
+#category-home > div { flex-wrap: nowrap; }
+.context-menu-item { font-family: inherit; line-height: 1.4; font-size: calc(.875rem * var(--ui-type-scale)); }
+.trash-result-dialog {
+    color: var(--app-text-primary);
+    background: var(--app-bg-main);
+    border: 1px solid var(--app-border);
+    border-radius: 12px;
+    padding: 1.25rem;
+    width: min(30rem, calc(100% - 2rem));
+}
+.trash-result-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.trash-result-dialog form { display: flex; justify-content: flex-end; }

@@ -566,7 +566,7 @@ export async function loadHomeDashboardLayout(targetType, { allowSsr = false } =
       <div class="plugin-card home-widget-slot${layoutClass}" id="home-widget-${escapeHtml(widgetId)}" data-widget-id="${escapeHtml(widgetId)}" data-widget-kind="plugin" data-plugin-id="${escapeHtml(widget.plugin_id)}" data-limit="${Number(widget.limit) || 10}"${widget.hidden ? ' style="display:none;"' : ''}>
           <h4 class="plugin-card-header">
               <span class="plugin-card-header-title"><i class="${escapeHtml(iconClass)}" aria-hidden="true"></i><span class="plugin-card-header-title-text">${title}</span></span>
-              <span class="plugin-card-provider">${i18nSpan('dashboard.widget_provider_label', '제공:')} ${provider}</span>
+              ${widget.plugin_id === 'rabbit_plugins' ? '' : `<span class="plugin-card-provider">${i18nSpan('dashboard.widget_provider_label', '제공:')} ${provider}</span>`}
               <button type="button" class="home-widget-remove-btn" data-remove-widget-id="${escapeHtml(widgetId)}" title="${escapeHtml(tr('dashboard.widget_remove', null, '홈 화면에서 위젯 제거'))}" data-i18n-title="dashboard.widget_remove"><i class="fa-solid fa-xmark" aria-hidden="true"></i><span class="sr-only" data-i18n="dashboard.widget_remove">${escapeHtml(tr('dashboard.widget_remove', null, '홈 화면에서 위젯 제거'))}</span></button>
           </h4>
           ${subtitle}

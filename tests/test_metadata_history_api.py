@@ -40,3 +40,6 @@ class HistoryApiTests(unittest.TestCase):
             record_event('finished', 'general', 19, '테스트', 'completed', {})
             self.assertEqual(client.delete(path, json={'all_finished': True}).json['deleted'], 1)
             self.assertEqual(client.get(path + '?run_id=running').status_code, 200)
+            record_event('retry', 'general', 19, '테스트', 'started', {})
+            record_event('retry', 'general', 19, '테스트', 'retry_pending', {})
+            self.assertEqual(client.delete(path, json={'run_id': 'retry'}).json['deleted'], 1)

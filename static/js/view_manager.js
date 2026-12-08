@@ -13,6 +13,7 @@ import { createErrorReference, stripErrorReference } from './app_state.js';
  * @param {string} viewName - 활성화할 뷰 영역 ('dashboard' | 'grid' | 'detail')
  */
 export function switchActiveView(viewName) {
+  state.activeView = viewName;
   if (viewName !== 'detail') clearCoverTint();
   window.dispatchEvent(new CustomEvent('kiwiki:view-changing', { detail: { viewName } }));
   const dashboardView = document.getElementById('library-dashboard-view');

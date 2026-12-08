@@ -56,7 +56,7 @@
 <div class="plugin-card home-widget-slot{{ layout_class }}" id="home-widget-{{ w.id }}" data-widget-id="{{ w.id }}" data-widget-kind="plugin" data-plugin-id="{{ w.plugin_id }}" data-limit="{{ w.limit }}"{% if w.hidden %} style="display:none;"{% endif %}>
     <h4 class="plugin-card-header">
         <span class="plugin-card-header-title"><i aria-hidden="true" class="{{ w.icon or 'fa-solid fa-puzzle-piece' }}"></i><span class="plugin-card-header-title-text">{{ w.title }}</span></span>
-        <span class="plugin-card-provider"><span data-i18n="dashboard.widget_provider_label">제공:</span> {{ w.provider or w.title }}</span>
+        {% if w.plugin_id != "rabbit_plugins" %}<span class="plugin-card-provider"><span data-i18n="dashboard.widget_provider_label">제공:</span> {{ w.provider or w.title }}</span>{% endif %}
         <button type="button" class="home-widget-remove-btn" data-remove-widget-id="{{ w.id }}" title="홈 화면에서 위젯 제거" data-i18n-title="dashboard.widget_remove"><i class="fa-solid fa-xmark" aria-hidden="true"></i><span class="sr-only" data-i18n="dashboard.widget_remove">홈 화면에서 위젯 제거</span></button>
     </h4>
     {% if w.subtitle %}<div class="plugin-widget-subtitle">{{ w.subtitle }}</div>{% endif %}

@@ -9,7 +9,7 @@ function statusText(status) {
 let page = 1, runId = '', timer, controller, generation = 0, bound = false;
 // 작품별 결과로 들어가기 전 작업 목록의 위치: 쪽, 검색어, 상태, 들어간 작업, 목록의 스크롤.
 let listPosition, deleting = false;
-const deletable = status => ['completed','failed','interrupted'].includes(status);
+const deletable = status => ['completed','failed','interrupted','retry_pending'].includes(status);
 
 async function removeHistory(id) {
   if (deleting || !confirm(historyText(id ? 'delete_confirm_one' : 'delete_confirm_all'))) return;

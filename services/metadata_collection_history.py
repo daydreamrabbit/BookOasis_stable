@@ -79,11 +79,11 @@ def record_event(run_id, db_type, library_id, library_name, event, details):
 
 
 def delete_history(run_id=None):
-    # Never cancel a running task or remove the history of a pending retry.
+    # Delete the display history without changing the separate retry queue.
     where = "status IN ('completed','failed','interrupted')"
     args = ()
     if run_id is not None:
-        where += ' AND id=?'
+        where = "status IN ('completed','failed','interrupted','retry_pending') AND id=?"
         args = (run_id,)
     with connection() as db:
         db.execute('INSERT OR IGNORE INTO deleted_runs SELECT id,? FROM runs WHERE '+where,

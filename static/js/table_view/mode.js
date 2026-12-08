@@ -7,6 +7,7 @@ const WIDE_SCREEN_QUERY = '(min-width: 901px)';
 export const LIST_VIEW_MODE_STORAGE_KEY = 'library_list_view_mode';
 
 export function isTableViewAvailable() {
+  if (state.currentLibraryId === 'home' || state.activeView === 'dashboard') return false;
   return canUseTableView({
     role: state.currentUser?.role,
     type: state.currentLibraryType,

@@ -344,7 +344,11 @@ export function createBookCard(item, options = {}) {
       : ((item.book_count !== undefined && Number(item.book_count) > 0) ? Number(item.book_count) : (Number(item.total_pages) || 1));
     subTextHtml = `<p class="book-card-sub-audio"><i aria-hidden="true" class="fa-solid fa-headphones"></i> ${chapters}</p>`;
   } else if (item.pages_read > 0 && options.showProgress && (!readingIsComplete || hasUnfinishedSiblings)) {
-    subTextHtml = `<p class="book-card-sub-progress">${i18n.t('dashboard.continue_reading', { pages: item.pages_read })}</p>`;
+    const format = String(item.file_format || '').toLowerCase();
+    const text = ['epub', 'txt'].includes(format)
+      ? i18n.t('dashboard.continue_reading_without_page')
+      : i18n.t('dashboard.continue_reading', {pages: item.pages_read});
+    subTextHtml = `<p class="book-card-sub-progress">${escapeHtml(text)}</p>`;
   }
 
   // 4. 즐겨찾기 버튼 구성

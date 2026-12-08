@@ -823,7 +823,7 @@ export async function loadLibraries() {
       const tHomeSubToggle = (window.i18n && typeof window.i18n.t === 'function') ? window.i18n.t('category.home_sub_toggle', '하위 메뉴 펼치기/접기') : '하위 메뉴 펼치기/접기';
 
       let html = `<li class="menu-item ${state.currentLibraryId === 'home' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-home" data-id="home" data-category-id="home" style="display: flex; justify-content: space-between; align-items: center; box-sizing: border-box;">
-        <span style="display: inline-flex; align-items: center; gap: 0.6rem;"><i aria-hidden="true" class="fa-solid fa-house"></i> ${tHome}</span>
+        <span style="display: inline-flex; align-items: center; gap: 0.6rem;"><i aria-hidden="true" class="fa-solid fa-house"></i><span class="sidebar-home-label">${tHome}</span></span>
         <div style="display: inline-flex; align-items: center; gap: 0.4rem;">
           <button id="btn-pin-categories" data-role="sidebar-pin-categories" style="background: none; border: none; cursor: pointer; padding: 0.2rem 0.4rem; font-size: 0.9rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; ${pinBtnStyle}" title="${pinTitle}">
             <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>

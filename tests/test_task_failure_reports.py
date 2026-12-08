@@ -39,11 +39,11 @@ class FailureReports(unittest.TestCase):
   text=service.failure_reason("failed '/private/some folder/book.cbz' token=abc123 https://u:p@example.test/x\nTraceback (most recent call last): secret",hide_paths=True)
   self.assertNotIn('/private',text);self.assertNotIn('abc123',text);self.assertNotIn('u:p',text);self.assertNotIn('secret',text)
  def test_admin_routes_file_and_task_reports(self):
-  from flask import Flask
+  from flask import Flask, session
   from api.routes.report_routes import report_bp
   from utils import report_helper
   app=Flask('failure-route');app.secret_key='fixture';app.register_blueprint(report_bp);c=app.test_client()
-  with patch.object(report_helper,'REPORTS_DIR',self.tmp.name):
+  with patch.object(report_helper,'REPORTS_DIR',self.tmp.name), patch('api.auth.UserRepository.find_by_id', side_effect=lambda *_: {'role': session.get('role', 'user')}):
    file=pathlib.Path(self.tmp.name)/'general-2_20261104040000.json';file.write_text(json.dumps({'errors_count':1,'errors':[{'filename':'original.cbz','error_type':'NoCover','message':'existing error'}]}))
    self.assertIn(c.get('/api/media/libraries/2/reports').status_code,[401,302])
    with c.session_transaction() as s:s.update(user_id=1,role='user')
@@ -54,5 +54,10 @@ class FailureReports(unittest.TestCase):
    self.assertEqual(c.get('/api/media/libraries/reports/view?file=task-adult-2-1.json').status_code,404)
    old=c.get('/api/media/libraries/reports/view?file=general-2_20261104040000.json');self.assertEqual(old.json['report']['errors'][0]['filename'],'original.cbz')
    self.assertEqual(c.get('/api/media/libraries/2/reports?type=invalid').status_code,400)
+   self.assertEqual(c.delete('/api/media/libraries/3/reports', json={'file': file.name}).status_code,404)
+   self.assertEqual(c.delete('/api/media/libraries/2/reports', json={'file': '../'+file.name}).status_code,400)
+   self.assertEqual(c.delete('/api/media/libraries/2/reports', json={'file': 'task-general-2-1.json'}).status_code,400)
+   self.assertEqual(c.delete('/api/media/libraries/2/reports', json={'file': file.name}).status_code,200)
+   self.assertFalse(file.exists())
 
 if __name__=='__main__':unittest.main(verbosity=2)

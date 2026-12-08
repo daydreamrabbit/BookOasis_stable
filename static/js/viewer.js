@@ -420,6 +420,14 @@ window.onViewerThemeChange = function (value) {
   setViewerTheme(value);
   persistViewerPreference('VIEWER_THEME', value);
   syncViewerThemeUI();
+  const format = String(state.currentViewerFormat || '').toLowerCase();
+  const textPane = document.getElementById('txt-viewer-container');
+  if (['txt', 'epub'].includes(format) && textPane && textPane.getClientRects().length) {
+    // TxtViewer renders both formats. Change its palette without rebuilding columns or restoring an anchor.
+    for (const theme of Object.values(THEMES)) textPane.classList.remove(theme.className);
+    textPane.classList.add(getViewerSettings().theme.className);
+    return;
+  }
   const activeViewerInstance = getActiveViewerInstance();
   if (activeViewerInstance && typeof activeViewerInstance.applySettings === 'function') {
     activeViewerInstance.applySettings();

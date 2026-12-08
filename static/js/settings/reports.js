@@ -123,12 +123,16 @@ function initReportsDelegation() {
 
   document.addEventListener('click', (event) => {
     const target = event && event.target && typeof event.target.closest === 'function'
-      ? event.target.closest('[data-role="reports-history-refresh"], [data-role="report-page"]')
+      ? event.target.closest('[data-role="reports-history-refresh"], [data-role="report-page"], [data-role="reports-delete-file"]')
       : null;
     if (!target) return;
 
     event.preventDefault();
     const role = target.getAttribute('data-role');
+    if (role === 'reports-delete-file') {
+      void deleteSelectedReport(target);
+      return;
+    }
     if (role === 'reports-history-refresh') {
       loadScanHistory();
       return;
@@ -335,6 +339,7 @@ export async function loadReportList() {
   
   const libraryId = libSelect.value;
   fileSelect.innerHTML = `<option value="" data-i18n="settings.report_select_report">${reportText('settings.report_select_report', '-- 리포트 선택 --')}</option>`;
+  syncReportDeleteButton();
   currentReportErrors = [];
   const paginationContainer = document.getElementById('report-pagination-container');
   if (paginationContainer) paginationContainer.innerHTML = '';
@@ -375,7 +380,39 @@ export async function loadReportList() {
 }
 
 // 특정 리포트 파일 로딩 및 에러 상세 렌더링
+function syncReportDeleteButton() {
+  const file = document.getElementById('report-file-select')?.selectedOptions[0];
+  const button = document.querySelector('[data-role="reports-delete-file"]');
+  if (button) button.disabled = !file?.value || file.dataset.reportKind !== 'errors' || button.dataset.busy === '1';
+}
+
+async function deleteSelectedReport(button) {
+  if (button.disabled || !confirm(reportText('settings.report_delete_confirm', '선택한 스캔 리포트를 삭제할까요?'))) return;
+  const library = document.getElementById('report-library-select').value;
+  const file = document.getElementById('report-file-select').value;
+  const type = state.currentLibraryType || 'general';
+  button.dataset.busy = '1';
+  syncReportDeleteButton();
+  try {
+    const response = await fetch(`/api/media/libraries/${encodeURIComponent(library)}/reports?type=${encodeURIComponent(type)}`, {
+      method: 'DELETE', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({file}),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.success) {
+      showReportFailure('settings.report_delete_failed', '스캔 리포트를 삭제하지 못했습니다.', result);
+      return;
+    }
+    await loadReportList();
+  } catch (error) {
+    showReportFailure('settings.report_delete_failed', '스캔 리포트를 삭제하지 못했습니다.', error);
+  } finally {
+    delete button.dataset.busy;
+    syncReportDeleteButton();
+  }
+}
+
 export async function loadReportDetail() {
+  syncReportDeleteButton();
   const fileSelect = document.getElementById('report-file-select');
   const tableBody = document.getElementById('report-detail-table-body');
   

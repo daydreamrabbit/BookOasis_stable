@@ -298,6 +298,27 @@ function deleteTrashBooks(bookIds) {
     });
 }
 
+function showTrashResult(message) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'trash-result-dialog';
+    dialog.setAttribute('aria-labelledby', 'trash-result-title');
+    const title = document.createElement('h3');
+    title.id = 'trash-result-title';
+    title.textContent = trashT('trash_empty_all');
+    const body = document.createElement('p');
+    body.textContent = message;
+    const form = document.createElement('form');
+    form.method = 'dialog';
+    const button = document.createElement('button');
+    button.className = 'btn-toggle active';
+    button.textContent = trashT('common.confirm');
+    form.append(button);
+    dialog.append(title, body, form);
+    document.body.append(dialog);
+    dialog.addEventListener('close', () => dialog.remove(), {once: true});
+    dialog.showModal();
+}
+
 function emptyTrashAll() {
     const dbType = document.getElementById('trash-db-type').value;
     const dbLabel = trashT(TRASH_DB_LABEL_KEYS[dbType] || TRASH_DB_LABEL_KEYS.general);
@@ -320,11 +341,15 @@ function emptyTrashAll() {
     .then(readTrashResponse)
     .then(() => {
         _hideTrashOverlay();
-        return reloadTrashAfterChange(trashT('trash_empty_done'), previous);
+        showTrashResult(trashT('trash_empty_done'));
+        return Promise.resolve(loadTrashList()).then(() => {
+            keepTrashFocus(previous);
+            refreshTrashSidebar();
+        });
     })
     .catch(async failure => {
         _hideTrashOverlay();
-        alert(trashT('trash_empty_failed', {error: await trashFailureText(failure)}));
+        showTrashResult(trashT('trash_empty_failed', {error: await trashFailureText(failure)}));
     });
 }
 
