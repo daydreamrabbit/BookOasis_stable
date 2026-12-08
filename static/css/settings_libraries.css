@@ -14,5 +14,6 @@
 .settings-library-path { white-space: pre-line; }
 .settings-library-path, .settings-library-count, .settings-library-status { color: var(--app-text-secondary); font-size: .9rem; }
 .settings-library-actions button { min-height: 2.5rem; }
+#settings-library-add { display: inline-flex; align-items: center; justify-content: flex-start; gap: .5rem; }
 
 .settings-library-actions .btn-toggle:not(.active):enabled { color: var(--app-text-secondary); }

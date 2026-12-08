@@ -98,6 +98,7 @@ LEGACY_CONFIG_SCHEMA = [
         'type': 'checkbox',
         'default': True,
     },
+    {'key': 'metadata_auto_library_scope', 'label': '자동 수집 대상 서재', 'type': 'text', 'default': ''},
     {'key': 'series_db_path', 'label': 'Series.db 경로', 'type': 'text', 'default': ''},
     {
         'key': 'series_auto_update_enabled',

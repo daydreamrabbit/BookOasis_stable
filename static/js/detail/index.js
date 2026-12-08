@@ -17,6 +17,35 @@ import { renderState, focusStateAction, isSessionEnded, sessionEndedState, error
 import { bindImageFallback, safeImageUrl, safeLinkUrl } from '../utils/safe_html.js';
 import { scrollBehavior } from '../utils/motion.js';
 
+const recentDetails = new Map();
+const pendingDetails = new Map();
+function getDetailData(key, load, reuse) {
+  const cached = recentDetails.get(key);
+  if (reuse && cached && Date.now() - cached.time < 15000) return Promise.resolve(structuredClone(cached.data));
+  if (pendingDetails.has(key)) return pendingDetails.get(key).then(data => structuredClone(data));
+  const request = Promise.resolve().then(load).then(data => {
+    if (pendingDetails.get(key) === request && data?.success) {
+      recentDetails.delete(key);
+      recentDetails.set(key, {time: Date.now(), data: structuredClone(data)});
+      if (recentDetails.size > 12) recentDetails.delete(recentDetails.keys().next().value);
+    }
+    return data;
+  }).finally(() => {
+    if (pendingDetails.get(key) === request) pendingDetails.delete(key);
+  });
+  pendingDetails.set(key, request);
+  return request;
+}
+function invalidateDetailCache() {
+  recentDetails.clear();
+  pendingDetails.clear();
+}
+for (const event of ['kiwiki:books-changed', 'kiwiki:rating-changed', 'kiwiki:libraries-changed',
+  'kiwiki:favorite-changed', 'kiwiki:reading-reset']) {
+  window.addEventListener(event, invalidateDetailCache);
+}
+document.addEventListener('viewer-progress-flushed', invalidateDetailCache);
+
 // 실패 알림(alert) 글: 번역된 안내에 서버가 준 까닭을 넣고, 문의 번호를 끝에 한 줄로 붙인다.
 // 서버 500·503의 까닭은 끝에 같은 "[번호]"를 달고 오므로 그것을 떼어 번호가 한 번만 보이게 한다.
 function failureAlertText(key, failure) {
@@ -202,12 +231,15 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
         if (Number.isSafeInteger(library) && library > 0) params.set('expected_library_id', String(library));
         if (bookLibrary && expectedSeries) params.set('expected_series_name', expectedSeries);
       }
-      const response = await fetch(`/api/media/dashboard/widgets/${encodeURIComponent(detailViewPluginId)}/data?${params}`, {
-        cache: 'no-store', signal: AbortSignal.timeout(60000),
-      });
-      const result = await response.json();
-      if (!response.ok || !result.success) throw new Error('상세정보 준비에 실패했습니다.');
-      return result;
+      const url = `/api/media/dashboard/widgets/${encodeURIComponent(detailViewPluginId)}/data?${params}`;
+      return getDetailData(url, async () => {
+        const response = await fetch(url, {
+          cache: 'no-store', signal: AbortSignal.timeout(60000),
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) throw new Error('상세정보 준비에 실패했습니다.');
+        return result;
+      }, options.restoreHistory === true);
     };
     const bundlePromise = loadDetailBundle(detailViewPluginId);
     // 코어 상세의 HTML은 작품 API와 함께 준비한다. 플러그인 상세는 필요할 때만 코어 모듈을 읽는다.
@@ -225,7 +257,10 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
         )};
       } catch (error) { return {bookId: String(representativeBookId), error}; }
     });
-    const data = await api.fetchMediaDetail(requestType, activeLibId, safeSeriesName, representativeBookId);
+    const detailKey = JSON.stringify([requestType, String(activeLibId), safeSeriesName, String(representativeBookId ?? '')]);
+    const restoreData = options.restoreHistory === true;
+    const data = await getDetailData(detailKey,
+      () => api.fetchMediaDetail(requestType, activeLibId, safeSeriesName, representativeBookId), restoreData);
     if (requestSerial !== detailRequestSerial) return;
 
     if (data.success && !isMissingDetail(data)) {

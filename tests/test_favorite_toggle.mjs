@@ -1,17 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-
-const source = await readFile(new URL('../static/js/favorite_toggle.js', import.meta.url), 'utf8');
-const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-const {
+import {
   readNextFavoriteStatus,
   applyFavoriteState,
   snapshotFavoriteState,
   restoreFavoriteState,
   isFavoritePending,
   setFavoritePending,
-} = await import(moduleUrl);
+} from '../static/js/favorite_toggle.js';
 
 // 즐겨찾기 별 버튼(<button class="btn-card-fav-toggle"><i></i></button>)의 최소 스텁
 function createButton({ active = false } = {}) {

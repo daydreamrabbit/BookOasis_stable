@@ -24,6 +24,7 @@ def connection():
                 processed INTEGER DEFAULT 0, matched INTEGER DEFAULT 0, applied INTEGER DEFAULT 0,
                 current_title TEXT DEFAULT '');
             CREATE INDEX IF NOT EXISTS runs_started ON runs(started);
+            CREATE TABLE IF NOT EXISTS deleted_runs (id TEXT PRIMARY KEY, deleted_at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS entries (
                 run_id TEXT, book_id INTEGER, title TEXT, status TEXT, sources TEXT,
                 reason TEXT, updated REAL, PRIMARY KEY(run_id,book_id));
@@ -34,6 +35,7 @@ def connection():
         db.execute("UPDATE entries SET status='interrupted',reason='수집이 중단되어 결과를 확인할 수 없습니다.' WHERE status='searching' AND run_id IN (SELECT id FROM runs WHERE status='interrupted')")
         db.execute("DELETE FROM runs WHERE status!='running' AND (started<? OR id IN (SELECT id FROM runs WHERE status!='running' ORDER BY started DESC LIMIT -1 OFFSET 1000))", (now-30*86400,))
         db.execute('DELETE FROM entries WHERE run_id NOT IN (SELECT id FROM runs)')
+        db.execute('DELETE FROM deleted_runs WHERE deleted_at<?', (now-30*86400,))
         yield db
         db.commit()
     except Exception:
@@ -46,6 +48,8 @@ def connection():
 def record_event(run_id, db_type, library_id, library_name, event, details):
     with connection() as db:
         now = time.time()
+        if db.execute('SELECT 1 FROM deleted_runs WHERE id=?', (run_id,)).fetchone():
+            return
         if event == 'clear':
             db.execute('DELETE FROM entries WHERE run_id=?', (run_id,))
             db.execute('DELETE FROM runs WHERE id=?', (run_id,))
@@ -72,6 +76,20 @@ def record_event(run_id, db_type, library_id, library_name, event, details):
             db.execute('UPDATE runs SET updated=?,total=?,processed=?,matched=?,applied=? WHERE id=?',
                        (now, int(details.get('total',0)), int(details.get('completed',0)),
                         int(details.get('matched',0)), int(details.get('updated',0)), run_id))
+
+
+def delete_history(run_id=None):
+    # Never cancel a running task or remove the history of a pending retry.
+    where = "status IN ('completed','failed','interrupted')"
+    args = ()
+    if run_id is not None:
+        where += ' AND id=?'
+        args = (run_id,)
+    with connection() as db:
+        db.execute('INSERT OR IGNORE INTO deleted_runs SELECT id,? FROM runs WHERE '+where,
+                   (time.time(), *args))
+        db.execute('DELETE FROM entries WHERE run_id IN (SELECT id FROM runs WHERE '+where+')', args)
+        return db.execute('DELETE FROM runs WHERE '+where, args).rowcount
 
 
 @contextmanager

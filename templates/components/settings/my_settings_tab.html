@@ -20,6 +20,26 @@
                     <div class="my-settings-card">
                         {# 화면 테마 미리보기·적용 전용 폼. 컨트롤은 아래 테마 칸에 있고 form 속성으로 이 폼에 속한다. #}
                         <form id="my-theme-form" hidden></form>
+                        <div class="my-settings-group">
+                            <h4 data-i18n="settings.ui_typography">이 브라우저의 화면 글꼴</h4>
+                            <div class="library-form-group">
+                                <label for="ui-font-family" data-i18n="settings.ui_font_family">글꼴</label>
+                                <select id="ui-font-family">
+                                    <option value="default" data-i18n="settings.ui_font_default">기본</option>
+                                    <option value="sans">Noto Sans KR</option>
+                                    <option value="serif">Noto Serif KR</option>
+                                </select>
+                            </div>
+                            <div class="library-form-group">
+                                <label for="ui-font-size" data-i18n="settings.ui_font_size">글자 크기</label>
+                                <select id="ui-font-size">
+                                    <option value="14">14 px</option>
+                                    <option value="16">16 px</option>
+                                    <option value="18">18 px</option>
+                                    <option value="20">20 px</option>
+                                </select>
+                            </div>
+                        </div>
                         <form id="settings-my-form" style="display: flex; flex-direction: column; gap: 2rem;">
                             <div id="my-settings-load-error" hidden>
                                 <span role="status" data-i18n="settings.advanced_load_error">설정을 불러오지 못했습니다.</span>

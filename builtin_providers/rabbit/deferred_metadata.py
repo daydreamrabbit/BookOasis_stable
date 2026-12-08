@@ -20,6 +20,19 @@ def delay_seconds(config):
     return min(10080, max(0, minutes)) * 60
 
 
+def library_allowed(config, db_type, library_id):
+    if db_type not in ('general', 'adult'):
+        return False
+    try:
+        library_id = int(library_id)
+    except (ValueError, TypeError, OverflowError):
+        return False
+    rules = str(config.get('metadata_auto_library_scope', '') or '').strip().lower()
+    return library_id > 0 and (rules == '*' or f'{db_type}:{library_id}' in {
+        part.strip() for part in rules.split(',')
+    })
+
+
 def distinct_sources(candidates, enabled):
     if not isinstance(candidates, list) or not 2 <= len(candidates) <= 12:
         return False
@@ -33,6 +46,8 @@ def describe_hold(hold, config, gateway, ridi_blocked=False):
     delay = delay_seconds(config)
     if not delay or not rp._config_bool(config.get('metadata_auto_enabled'), False):
         return '예약 처리 꺼짐'
+    if not library_allowed(config, hold.get('db_type'), hold.get('library_id')):
+        return '자동 수집 대상 서재에서 제외됨'
     if hold.get('auto_review_required'):
         return '후보 검토 필요'
     if not distinct_sources(hold.get('candidates'), rp.METADATA_SOURCES):
@@ -62,6 +77,8 @@ def tick(provider, db_type, flock):
     # Holds are processed first. Persist the next attempt before network I/O so
     # a worker restart or failed provider does not create a retry storm.
     for hold in rp._metadata_hold_entries(gateway, db_type):
+        if not library_allowed(config, db_type, hold.get('library_id')):
+            continue
         if hold.get('auto_review_required') or not distinct_sources(hold.get('candidates'), rp.METADATA_SOURCES):
             continue
         if ridi_blocked and any(c.get('source') == 'ridi' for c in hold.get('candidates', [])):
@@ -138,6 +155,8 @@ def tick(provider, db_type, flock):
         except (TypeError, ValueError, AttributeError):
             continue
     for row, state in sorted(due, key=lambda pair: float(pair[1].get('checked_at') or 0)):
+        if not library_allowed(config, db_type, state.get('library_id')):
+            continue
         target = gateway.fetch_one('SELECT id FROM books WHERE id = ? AND library_id = ? '
                                    "AND COALESCE(NULLIF(TRIM(series_name), ''), TRIM(title)) = ? "
                                    'AND COALESCE(is_deleted, 0) = 0 AND COALESCE(metadata_locked, 0) = 0',

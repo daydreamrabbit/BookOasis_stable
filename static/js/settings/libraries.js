@@ -83,7 +83,16 @@ export async function loadSettingsLibraries() {
     if (Array.isArray(data.groups) || !degraded) state.libraryGroups = data.groups || [];
     state.libraryKinds = data.kinds || [];
     const rows = document.createDocumentFragment();
-    data.libraries.forEach(library => rows.append(libraryRow(library, type)));
+    const sidebar = document.getElementById('sidebar-categories');
+    const sidebarRows = sidebar?.dataset.libraryType === type
+      ? sidebar.querySelectorAll('li[data-type="custom"]') : [];
+    const visibleOrder = new Map(Array.from(
+      sidebarRows,
+      (item, index) => [String(item.dataset.id), index],
+    ));
+    const ordered = [...data.libraries].sort((a, b) =>
+      (visibleOrder.get(String(a.id)) ?? Infinity) - (visibleOrder.get(String(b.id)) ?? Infinity));
+    ordered.forEach(library => rows.append(libraryRow(library, type)));
     list.replaceChildren(rows);
     if (degraded) showDegradedStatus(status, data, data.libraries.length > 0);
     else status.textContent = data.libraries.length ? '' : i18n.t('settings.libraries_empty');

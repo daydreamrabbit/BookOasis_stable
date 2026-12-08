@@ -225,6 +225,14 @@ def _query(conn, library_id, user_id, rating, keywords, series_scope=None, libra
     if user_id:
         where.append('EXISTS (SELECT 1 FROM user_category_permissions p WHERE p.library_id=b.library_id AND p.user_id=? AND p.has_access=1)')
         params.append(user_id)
+    if library_id == 'favorite':
+        # Keep all siblings for age and completion checks, but skip shelves
+        # where this account has no favorite volumes.
+        where.append(
+            'b.library_id IN (SELECT fb.library_id FROM user_favorites uf '
+            'JOIN books fb ON fb.id=uf.book_id WHERE uf.user_id=?)'
+        )
+        params.append(int(user_id or 0))
     if series_scope is not None:
         where.extend(["COALESCE(NULLIF(b.series_name,''),'기타 단행본')=?", f'({directory})=?'])
         params.extend(series_scope)

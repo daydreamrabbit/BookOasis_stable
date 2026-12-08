@@ -15,7 +15,8 @@ class RatedPageTests(unittest.TestCase):
             title TEXT,title_alias TEXT,file_path TEXT,file_format TEXT,created_at TEXT,
             cover_image TEXT,cover_updated_at TEXT,cover_align TEXT,author TEXT,genre TEXT,
             tags TEXT,books_lv TEXT,publication_status TEXT,series_alias TEXT,metadata_locked INTEGER,
-            is_deleted INTEGER,total_pages INTEGER DEFAULT 0);
+            is_deleted INTEGER,total_pages INTEGER DEFAULT 0,
+            document_volume_index INTEGER,document_volume_count INTEGER,document_number INTEGER);
             CREATE TABLE user_category_permissions(library_id INTEGER,user_id INTEGER,has_access INTEGER);
             CREATE TABLE user_favorites(book_id INTEGER,user_id INTEGER);
             CREATE TABLE user_progress(book_id INTEGER,user_id INTEGER,pages_read INTEGER,is_completed INTEGER);

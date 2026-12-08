@@ -41,8 +41,8 @@ export async function checkLibraryChanges() {
       } else {
         const detail = document.getElementById('book-detail-view');
         if (detail && getComputedStyle(detail).display !== 'none' && state.detailSeriesName) {
-          await window.openBookDetail?.(null, state.detailSeriesName, state.detailLibraryId,
-            state.detailRepresentativeBookId, state.detailDisplayTitle);
+          // A scan revision identifies the library type, not the open series.
+          // Preserve the active detail; reopening it will request fresh data.
         } else if (await listRefresh === false) {
           return; // A busy/failed list must not consume the revision notification.
         }

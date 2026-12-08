@@ -460,7 +460,10 @@ export async function updateBookCoverAlign(bookId, type, align) {
 async function sendFavoriteRequest(url, formData) {
   try {
     const data = await requestJson(url, { method: 'POST', body: formData }, {includeHttpFallback: false});
-    if (data && typeof data === 'object' && !Array.isArray(data)) return data;
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+      if (data.success) window.dispatchEvent(new Event('kiwiki:favorite-changed'));
+      return data;
+    }
     return { success: false, error_code: 'invalid_response' };
   } catch (error) {
     return { success: false, error_code: error.error_code || 'network_error',

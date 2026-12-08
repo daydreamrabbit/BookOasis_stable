@@ -8,7 +8,34 @@ function statusText(status) {
 }
 let page = 1, runId = '', timer, controller, generation = 0, bound = false;
 // 작품별 결과로 들어가기 전 작업 목록의 위치: 쪽, 검색어, 상태, 들어간 작업, 목록의 스크롤.
-let listPosition;
+let listPosition, deleting = false;
+const deletable = status => ['completed','failed','interrupted'].includes(status);
+
+async function removeHistory(id) {
+  if (deleting || !confirm(historyText(id ? 'delete_confirm_one' : 'delete_confirm_all'))) return;
+  deleting = true;
+  el('delete-finished').disabled = true;
+  stopMetadataHistory();
+  const feedback = el('feedback');
+  feedback.textContent = '';
+  try {
+    const response = await fetch('/api/system/metadata-history', {
+      method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(id ? {run_id: id} : {all_finished: true}),
+    });
+    const data = await response.json();
+    feedback.textContent = data.success && response.ok
+      ? historyText('deleted', {count: data.deleted})
+      : data.error || historyText('delete_error');
+    page = 1;
+  } catch {
+    feedback.textContent = historyText('delete_error');
+  } finally {
+    deleting = false;
+    el('delete-finished').disabled = false;
+    void refresh();
+  }
+}
 const el = id => document.getElementById(`metadata-history-${id}`);
 const scroller = () => el('rows').closest('.metadata-history-scroll');
 const runButton = run => Array.from(el('rows').querySelectorAll('button[data-run]'))
@@ -45,6 +72,7 @@ function statuses() {
   select.replaceChildren(new Option(historyText('all_statuses'), ''));
   (runId ? entryStatuses : runStatuses).forEach(key => select.add(new Option(historyText(key), key)));
   el('back').hidden = !runId;
+  el('delete-finished').hidden = !!runId;
   for (const key of ['type','library_id']) el('filters').elements[key].disabled = !!runId;
 }
 export function stopMetadataHistory() {
@@ -70,7 +98,7 @@ function clearError() {
 // focusRequest: 사용자가 방금 화면을 옮긴 경우에만 준다(restoreFocus 참고). 이 조회가 끝까지 그려질 때만 쓰인다.
 async function refresh(focusRequest = null) {
   stopMetadataHistory();
-  if (!visible()) return;
+  if (!visible() || deleting) return;
   clearError();
   const serial = generation;
   controller = new AbortController();
@@ -139,7 +167,15 @@ async function refresh(focusRequest = null) {
       if (!runId) {
         const cell = document.createElement('td'), button = document.createElement('button');
         label(cell, values.length);
-        button.textContent = historyText('entries'); button.dataset.run = item.id; cell.append(button); row.append(cell);
+        button.type = 'button'; button.textContent = historyText('entries'); button.dataset.run = item.id; cell.append(button);
+        if (deletable(item.status)) {
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.textContent = i18n.t('common.delete');
+          remove.dataset.deleteRun = item.id;
+          cell.append(' ', remove);
+        }
+        row.append(cell);
       }
       el('rows').append(row);
     });
@@ -165,9 +201,12 @@ async function refresh(focusRequest = null) {
 export function openMetadataHistory() {
   if (!bound) {
     bound = true; statuses();
+    el('delete-finished').addEventListener('click', () => removeHistory());
     el('filters').elements.type.addEventListener('change', () => { el('filters').elements.library_id.value = ''; page = 1; refresh(); });
     el('filters').addEventListener('submit', event => { event.preventDefault(); page = 1; refresh(); });
     el('rows').addEventListener('click', event => {
+      const remove = event.target.closest('button[data-delete-run]');
+      if (remove) { void removeHistory(remove.dataset.deleteRun); return; }
       const button = event.target.closest('button[data-run]'); if (!button) return;
       const fields = el('filters').elements;
       listPosition = {page, query: fields.q.value, status: fields.status.value,

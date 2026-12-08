@@ -6974,3 +6974,21 @@ body:has(.detail-header-panel[data-admin-controls="off"]) #ctx-cover-align-book 
         animation: none;
     }
 }
+/* Typography preferences apply to application chrome. Viewer controls and
+   book contents keep the reader's existing font and size controls. */
+:root[data-ui-font-family="sans"] .main-wrapper {
+    font-family: "Noto Sans KR", "Malgun Gothic", sans-serif;
+}
+:root[data-ui-font-family="serif"] .main-wrapper {
+    font-family: "Noto Serif KR", "Batang", serif;
+}
+:root[data-ui-font-size="14"] { --ui-type-scale: .875; }
+:root[data-ui-font-size="18"] { --ui-type-scale: 1.125; }
+:root[data-ui-font-size="20"] { --ui-type-scale: 1.25; }
+.main-wrapper :is(.menu-item, .settings-tab-btn, .book-card-title, .section-title, .library-form-group label) {
+    line-height: 1.4;
+    letter-spacing: normal;
+}
+.main-wrapper :is(.menu-item, .settings-tab-btn, .book-card-title, .library-form-group label) {
+    font-size: calc(.875rem * var(--ui-type-scale));
+}

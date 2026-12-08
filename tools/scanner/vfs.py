@@ -133,6 +133,7 @@ def _refresh_forced_scan_scope(db_type, library_id, mount, relative):
     from repositories.category_repository import CategoryRepository
 
     row = CategoryRepository.get_library_by_id(db_type, library_id)
+    failures = []
     for url in resolve_rc_urls(db_type, row):
         try:
             headers, clean_url = _rc_request_headers(url)
@@ -148,15 +149,36 @@ def _refresh_forced_scan_scope(db_type, library_id, mount, relative):
             vfses = call('vfs/list', {}, 5).get('vfses', [])
             matches = [fs for fs in vfses if fs.rstrip('/') == mount.rstrip('/')]
             if len(matches) != 1:
+                failures.append('RC 서버에 이 마운트와 정확히 일치하는 원격 이름이 없습니다')
                 continue
             response = call('vfs/refresh', {
                 'fs': matches[0], 'dir': relative or '.', 'recursive': True,
             }, 30)
             if isinstance(response, dict) and not response.get('error'):
-                return True
+                reports = response.get('result')
+                if isinstance(reports, dict) and reports and all(
+                    (value.get('result') if isinstance(value, dict) else value) == 'OK'
+                    for value in reports.values()
+                ):
+                    return True
+            failures.append('RC가 대상 폴더의 캐시 갱신 성공을 확인하지 않았습니다')
+        except urllib.error.HTTPError as error:
+            if error.code in (401, 403):
+                failures.append('RC 인증 또는 접근 권한을 확인해 주세요')
+            else:
+                failures.append(f'RC가 HTTP {error.code}을 반환했습니다')
+        except urllib.error.URLError as error:
+            if isinstance(error.reason, TimeoutError):
+                failures.append('RC 응답 시간이 초과됐습니다')
+            elif _is_connection_refused_error(error):
+                failures.append('RC 연결이 거부됐습니다. 컨테이너에서 접근할 주소와 포트를 확인해 주세요')
+            else:
+                failures.append('RC에 연결하지 못했습니다. 컨테이너의 주소·포트·네트워크를 확인해 주세요')
+        except TimeoutError:
+            failures.append('RC 응답 시간이 초과됐습니다')
         except (OSError, ValueError, AttributeError):
-            continue
-    return False
+            failures.append('RC 응답 또는 주소 형식을 확인해 주세요')
+    return ' · '.join(dict.fromkeys(failures)) or 'RC 주소를 설정해 주세요'
 
 
 def _scan_lists_match(remote, mounted):
@@ -193,22 +215,30 @@ def verify_forced_rclone_paths(db_type, library_id, paths, *, refresh=True):
         remote_path, mount, relative = location
         try:
             remote = probe(path, {'mode': 'rclone', 'rclone_remote': remote_path})
-            mounted = probe(path, {'mode': 'poll'})
-            if not _scan_lists_match(remote, mounted):
-                if not refresh or not _refresh_forced_scan_scope(db_type, library_id, mount, relative):
-                    raise RuntimeError(
-                        '강제 스캔 중단: rclone 원격과 마운트 목록이 다르고 캐시를 갱신하지 못했습니다. '
-                        '서재의 rclone RC 연결을 확인해 주세요.'
-                    )
-                mounted = probe(path, {'mode': 'poll'})
-                if not _scan_lists_match(remote, mounted):
-                    raise RuntimeError(
-                        '강제 스캔 중단: 갱신 후에도 rclone 원격과 마운트 목록 또는 파일 정보가 다릅니다.'
-                    )
-        except (OSError, ValueError, IndexError, OverflowError) as error:
-            raise RuntimeError(
-                '강제 스캔 중단: rclone 원격 또는 마운트 목록을 확인하지 못했습니다.'
-            ) from error
+        except (OSError, RuntimeError, ValueError) as error:
+            raise RuntimeError('강제 스캔 중단: rclone 원격 목록을 읽을 수 없습니다. 원격 이름과 접근 권한을 확인해 주세요.') from error
+
+        def mount_matches():
+            try:
+                return _scan_lists_match(remote, probe(path, {'mode': 'poll'}))
+            except (FileNotFoundError, NotADirectoryError):
+                return False
+            except (OSError, RuntimeError, ValueError, IndexError, OverflowError) as error:
+                raise RuntimeError('강제 스캔 중단: 컨테이너 마운트 목록을 읽을 수 없습니다. 마운트 경로와 접근 권한을 확인해 주세요.') from error
+
+        if not mount_matches():
+            if not refresh:
+                raise RuntimeError('강제 스캔 중단: 스캔 중 rclone 원격과 마운트 내용이 달라졌습니다. 마운트가 동기화되면 다시 시도해 주세요.')
+            result = _refresh_forced_scan_scope(db_type, library_id, mount, relative)
+            if result is not True:
+                raise RuntimeError(f'강제 스캔 중단: rclone 원격과 마운트가 다릅니다. {result}.')
+            for wait in (0, .25, .75):
+                if wait:
+                    time.sleep(wait)
+                if mount_matches():
+                    break
+            else:
+                raise RuntimeError('강제 스캔 중단: RC 갱신 후에도 마운트에 변경이 반영되지 않았습니다. 마운트 경로와 상태를 확인해 주세요.')
         verified.add(path)
     return verified
 

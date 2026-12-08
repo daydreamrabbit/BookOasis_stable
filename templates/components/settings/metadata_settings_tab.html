@@ -99,6 +99,7 @@
         <div class="meta-sections">
             {% call section('auto', 'fa-rotate', 'sec_auto', '자동 수집과 재시도', open=True) %}
                 {{ toggle('metadata_auto_enabled', '스캔 후 메타데이터 자동 수집', '메타데이터가 비어 있는 새 도서를 스캔 뒤 백그라운드에서 검색합니다. 일반 도서와 성인 도서에서만 동작하며 처음에는 꺼져 있습니다. 파일명에 ‘연재’가 있으면 리디의 만화 연재 탭을 사용합니다.') }}
+                {{ text('metadata_auto_library_scope', '자동 수집 대상 서재', '서재 관리에 표시되는 유형과 ID를 입력합니다. 예: general:2, adult:5. *는 모든 도서 서재, 빈칸은 모두 끕니다. 예약 재확인에도 같은 범위를 사용합니다.') }}
                 <div class="meta-field library-form-group" data-meta-field="metadata_deferred_minutes">
                     <label for="meta-metadata_deferred_minutes" data-i18n="metadata_settings.f_metadata_deferred_minutes">자동 재시도 / 같은 작품 처리 대기 시간 (분)</label>
                     <input type="number" id="meta-metadata_deferred_minutes" name="metadata_deferred_minutes" min="0" max="10080" step="1" required inputmode="numeric" aria-describedby="meta-metadata_deferred_minutes-desc">

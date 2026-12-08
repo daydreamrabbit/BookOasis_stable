@@ -6499,7 +6499,8 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
             source = str(held.get('source') or '')
             url = str(held.get('url') or '').strip()
             if url and source in ('ridi', 'naver', 'kyobo'):
-                details = _remote_fetch_metadata(url, source)
+                already_hydrated = match and match.get('_metadata_fetched') and refreshed_metadata
+                details = refreshed_metadata if already_hydrated else _remote_fetch_metadata(url, source)
                 if automatic and details.get('_fetch_error'):
                     return self._hold_deferred_response('후보 상세정보를 일시적으로 읽지 못했습니다. 보류를 유지하고 다시 확인합니다.')
                 if source == 'ridi':
@@ -6547,6 +6548,9 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
             print(f'[RabbitPlugins-Metadata] 자동 수집 건너뜀 db={db_type}: '
                   '일반/성인 서재가 아닙니다.')
             return {'success': True, 'skipped': True, 'message': '도서 서재만 자동 수집합니다.'}
+        from .deferred_metadata import library_allowed
+        if not library_allowed(config, db_type, payload.get('library_id')):
+            return {'success': True, 'skipped': True, 'message': '자동 수집 대상에 포함된 서재가 아닙니다.'}
         app = None
         if has_request_context():
             try:

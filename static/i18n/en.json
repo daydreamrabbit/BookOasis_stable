@@ -491,6 +491,10 @@
     "change_failed": "Could not change the password."
   },
   "settings": {
+    "ui_typography": "Interface typography on this browser",
+    "ui_font_family": "Font",
+    "ui_font_default": "Default",
+    "ui_font_size": "Font size",
     "advanced_save_error": "Could not save · {error}",
     "advanced_no_changes": "No changes to save.",
     "advanced_saved": "Saved.",
@@ -3354,6 +3358,12 @@
     "watch_save_failed": "Could not save folder watch settings."
   },
   "metadata_history": {
+    "delete_finished": "Delete all finished history",
+    "delete_confirm_one": "Delete this collection history?",
+    "delete_confirm_all": "Delete all finished history? Running and retrying jobs are kept.",
+    "deleted": "Deleted {count} collection history records.",
+    "delete_error": "Could not delete collection history.",
+    "not_deletable": "This job is active or has already been removed.",
     "invalid_filter": "The page or library filter is invalid.",
     "missing": "The history record is missing or its retention period has expired.",
     "description": "Automatic collection history is kept for 30 days, with up to 1,000 finished runs.",
@@ -3390,6 +3400,8 @@
     "page": "Page {page} of {pages} · {count} results"
   },
   "metadata_settings": {
+    "f_metadata_auto_library_scope": "Libraries for automatic collection",
+    "f_metadata_auto_library_scope_desc": "Enter comma-separated type and ID pairs, such as general:2. Leave blank to disable automatic collection and scheduled retries. Use * for all book libraries.",
     "collection_title": "Metadata Collection",
     "collection_subtitle": "Choose which sources supply information for scanned books and which fields are collected.",
     "covers_title": "Covers",

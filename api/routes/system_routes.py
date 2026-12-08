@@ -49,10 +49,25 @@ def get_scan_activity_details():
         return failure_response(error, 503, 'scan_activity_unavailable', 'api.err_internal')
 
 
-@system_bp.route('/api/system/metadata-history', methods=['GET'])
+@system_bp.route('/api/system/metadata-history', methods=['GET', 'DELETE'])
 @admin_required
 def metadata_collection_history():
-    from services.metadata_collection_history import get_history
+    from services.metadata_collection_history import delete_history, get_history
+    if request.method == 'DELETE':
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return request_rejection(400, 'metadata_history_invalid_filter', 'metadata_history.invalid_filter')
+        run = body.get('run_id')
+        if not ((body.get('all_finished') is True and run is None)
+                or (body.get('all_finished') is not True and isinstance(run, str) and 0 < len(run) <= 64)):
+            return request_rejection(400, 'metadata_history_invalid_filter', 'metadata_history.invalid_filter')
+        try:
+            deleted = delete_history(run)
+        except (OSError, sqlite3.DatabaseError) as error:
+            return failure_response(error, 503, 'metadata_history_delete_failed', 'metadata_history.delete_error')
+        if run and not deleted:
+            return request_rejection(409, 'metadata_history_not_deletable', 'metadata_history.not_deletable')
+        return jsonify(success=True, deleted=deleted)
     try:
         page = max(1, min(100000, int(request.args.get('page', 1))))
         library_id = request.args.get('library_id') or None

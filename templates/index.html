@@ -6,6 +6,7 @@
         document.documentElement.dataset.appThemePreference = {{ settings['DASHBOARD_THEME'] | tojson }};
     </script>
     {% include "components/dashboard_theme_boot.html" %}
+    <script defer src="{{ static_asset_url('js/ui_typography.js') }}"></script>
     <script>
         document.documentElement.dataset.showDashboardInsights = {{ settings.get('SHOW_DASHBOARD_INSIGHTS', '1') | tojson }};
     </script>

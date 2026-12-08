@@ -614,7 +614,7 @@ async function initTabMediaLibrary() {
         if (detailViewForRestore) {
           renderState(detailViewForRestore, { kind: 'loading', titleKey: 'detail.restoring' });
         }
-        await openBookDetail(null, event.state.series, event.state.libraryId, event.state.repBookId || null, event.state.displayTitle || '');
+        await openBookDetail(null, event.state.series, event.state.libraryId, event.state.repBookId || null, event.state.displayTitle || '', {restoreHistory: true});
       }
       if (returnState && returnState.scrollTop !== undefined) {
         rememberNavigationScroll(returnState.scrollTop, returnState.libraryId);
