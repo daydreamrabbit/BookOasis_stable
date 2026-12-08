@@ -9,6 +9,11 @@ _FORMAT_FOLDER_MARKERS = {
 }
 
 
+def is_book_format_folder(name, file_format):
+    marker = _FORMAT_FOLDER_MARKERS.get(str(file_format or '').casefold())
+    return bool(marker and str(name or '').strip() == marker)
+
+
 def comparison_dir_for_book(file_path, file_format):
     """Return the series comparison directory, joining matching TXT/EPUB siblings.
 

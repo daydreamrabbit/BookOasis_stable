@@ -17,6 +17,7 @@ from tools.scanner.folder_image import COMMON_BANNER_NAMES, find_common_banner
 from utils.folder_sidecar import page_image_files
 from tools.scanner.offset import collect_zip_offsets_data
 from tools.scanner.path_utils import canonical_path, join_canonical
+from utils.series_paths import is_book_format_folder
 from embedded_metadata_version import EMBEDDED_METADATA_FORMATS, needs_comicinfo_rating_refresh
 
 SUPPORTED_FORMATS = ('.zip', '.cbz', '.epub', '.pdf', '.txt')
@@ -459,9 +460,8 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
                         else:
                             print(f"[Scanner-DEBUG-Task] ⚠️ [Ultra-fast skip failed] mtime changed (dir: {int(c_dir_mtime)}->{int(dir_mtime)}, meta: {int(c_meta_mtime)}->{int(meta_mtime)}) - folder: '{root}'")
 
-    # 일반 파일(archive/txt/pdf/epub)은 "현재 폴더명"을 시리즈로 사용한다.
-    # 즉, 라이브러리 루트와 현재 폴더 사이의 중간 경로는 모두 무시한다.
-    series_name = _normalize_series_text(os.path.basename(root.rstrip('/')))
+    folder_name = os.path.basename(root.rstrip('/'))
+    series_name = _normalize_series_text(folder_name)
 
     print(f"[Scanner-DEBUG-Task]   - Metadata YAML/XML/JSON load started")
     meta_folder_path, meta_staged_locally = (root, False)
@@ -497,6 +497,7 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
         merged_meta['cover_b64_map'] or
         merged_meta.get('books_lv') or merged_meta.get('publication_status')
     )
+    sidecar_title = str(merged_meta.get('title') or '').strip() if has_info_yaml else ''
 
     is_series_folder = bool(merged_meta.get('has_yaml') and merged_meta.get('is_webtoon'))
     is_json_only_webtoon = bool(not merged_meta.get('has_yaml') and merged_meta.get('is_webtoon'))
@@ -531,6 +532,12 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
         book_meta['cover_b64_map'] = merged_meta.get('cover_b64_map', {})
         _, ext = os.path.splitext(filename)
         file_format = ext.replace('.', '').lower()
+        # A format folder is a storage label. The parsed sidecar title is
+        # already used as metadata_title; use it for this series key too.
+        item_series_name = (
+            sidecar_title if sidecar_title and is_book_format_folder(folder_name, file_format)
+            else series_name
+        )
 
         skip = False
         if (
@@ -671,7 +678,7 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
                     else:
                         print(f"[Scanner-DEBUG-Task]     - Fallback cover extraction started")
                         cover_image = get_series_cover_fallback(
-                            series_name,
+                            item_series_name,
                             root,
                             force=force,
                             is_remote=is_remote,
@@ -813,7 +820,7 @@ def process_folder_task(root, files, force, db_meta_full, db_offsets_cached, db_
             'full_path': full_path,
             'filename': filename,
             'file_format': file_format,
-            'series_name': series_name,
+            'series_name': item_series_name,
             'title': None,
             'cover_image': cover_image,
             'banner_image': shared_banner_image,

@@ -671,7 +671,13 @@ function initScanActivityPopover() {
   relabelScanActivity();
   document.addEventListener('i18nReady', relabelScanActivity);
   window.addEventListener('kiwiki_language_changed', relabelScanActivity);
-  document.addEventListener('click', () => setScanActivityPopoverOpen(false));
+  document.addEventListener('click', event => {
+    if (popover.hidden) return;
+    const path = event.composedPath();
+    if (!path.includes(button) && !path.includes(popover)) {
+      setScanActivityPopoverOpen(false);
+    }
+  }, { capture: true });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') setScanActivityPopoverOpen(false, { restoreFocus: true });
   });
