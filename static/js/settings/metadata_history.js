@@ -1,7 +1,7 @@
 import { createErrorReference, errorReference, stripErrorReference } from '../app_state.js';
 
 const historyText = (key, values) => i18n.t('metadata_history.' + key, values);
-const runStatuses = ['running', 'completed', 'failed', 'interrupted'];
+const runStatuses = ['running', 'completed', 'retry_pending', 'failed', 'interrupted'];
 const entryStatuses = ['searching', 'applied', 'not_matched', 'skipped', 'failed', 'interrupted'];
 function statusText(status) {
   return runStatuses.includes(status) || entryStatuses.includes(status) ? historyText(status) : status;

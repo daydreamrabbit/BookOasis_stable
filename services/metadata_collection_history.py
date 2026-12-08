@@ -62,7 +62,7 @@ def record_event(run_id, db_type, library_id, library_name, event, details):
                         str(details.get('sources') or '')[:300], str(details.get('reason') or '')[:1000], now))
             db.execute('UPDATE runs SET updated=?,current_title=? WHERE id=?',
                        (now, title if event == 'item_started' else '', run_id))
-        elif event in ('completed', 'failed'):
+        elif event in ('completed', 'failed', 'retry_pending'):
             db.execute("UPDATE runs SET status=?,updated=?,current_title='',processed=COALESCE(?,processed),matched=COALESCE(?,matched),applied=COALESCE(?,applied) WHERE id=?",
                        (event, now, details.get('processed', details.get('completed')),
                         details.get('matched'), details.get('updated'), run_id))

@@ -282,6 +282,9 @@ function getScanActivityTaskInfo(task, isPending = false, isRecent = false) {
       || (Array.isArray(kwargs.book_ids) && kwargs.book_ids.length ? selectedBooks(kwargs.book_ids.length) : '');
     if (target && target !== title && !detail.includes(target)) detail += ` · ${target}`;
   }
+  if (task?.status === 'retry_pending') {
+    detail = activityText('notify.activity_metadata_waiting', '자동 메타데이터 재시도 대기');
+  }
   return { title, detail };
 }
 
@@ -340,7 +343,8 @@ function drawScanActivity(data) {
     ? data.raw_status.recent_library_scans.filter(task => !isRootUnavailableFailure(task))
     : [];
   const metadataActivities = Array.isArray(data?.raw_status?.metadata_activities)
-    ? data.raw_status.metadata_activities
+    ? data.raw_status.metadata_activities.map(task => task?.failure_code === 'retry_pending'
+        ? { ...task, status: 'retry_pending' } : task)
     : [];
   const isActive = Boolean(data?.success && data?.is_active);
   const systemWarnings = Array.isArray(data?.system_warnings) ? data.system_warnings : [];
@@ -407,7 +411,8 @@ function drawScanActivity(data) {
   if (counts.attention) button.title += ` · ${attentionText}`;
   document.querySelectorAll('[data-role="scan-activity-mirror"]').forEach(el=>el.classList.toggle('has-warning',counts.attention>0));
   const activeMetadataCount = metadataActivities.filter(task => task?.status === 'running').length;
-  const recentMetadataCount = metadataActivities.filter(task => task?.status !== 'running').length;
+  const recentMetadataCount = metadataActivities.filter(task => task?.status === 'completed').length;
+  const retryMetadataCount = metadataActivities.filter(task => task?.status === 'retry_pending').length;
   const failedMetadataCount = metadataActivities.filter(task => task?.status === 'failed').length;
   const countText = (key, fallback, count) => activityText(key, fallback, { count });
   summary.textContent = running
@@ -415,7 +420,8 @@ function drawScanActivity(data) {
     : activeMetadataCount ? countText('notify.activity_summary_metadata', `자동 메타데이터 수집 ${activeMetadataCount}건`, activeMetadataCount)
     : pending.length ? countText('notify.activity_summary_queue', `대기열 ${pending.length}건`, pending.length)
       : failedMetadataCount ? countText('notify.activity_summary_metadata_failed', `자동 메타데이터 수집 실패 ${failedMetadataCount}건`, failedMetadataCount)
-        : recentMetadataCount ? countText('notify.activity_summary_metadata_done', `자동 메타데이터 수집 완료 ${recentMetadataCount}건`, recentMetadataCount)
+        : retryMetadataCount ? countText('notify.activity_summary_metadata_retry', `자동 메타데이터 재시도 대기 ${retryMetadataCount}건`, retryMetadataCount)
+          : recentMetadataCount ? countText('notify.activity_summary_metadata_done', `자동 메타데이터 수집 완료 ${recentMetadataCount}건`, recentMetadataCount)
         : recentLibraryScans.length ? countText('notify.activity_summary_recent_library', `최근 서재 스캔 ${recentLibraryScans.length}건`, recentLibraryScans.length)
           : recentBookScans.length ? countText('notify.activity_summary_recent_book', `최근 도서 스캔 ${recentBookScans.length}건`, recentBookScans.length)
             : jobs.length ? activityText('notify.activity_summary_running_only', '실행 중')
@@ -451,10 +457,10 @@ function drawScanActivity(data) {
       ? activityText('notify.activity_metadata_retry_pending', '일부 시리즈를 수집하지 못해 나중에 다시 시도합니다.')
       : task.failure_reason || activityDetails.history.find(item => activityIdentity(item) === activityIdentity(task))?.failure_reason || '';
     const recentStatus = task?.status || 'completed';
-    const itemStateClass = isPending ? ' is-pending'
+    const itemStateClass = isPending || recentStatus === 'retry_pending' ? ' is-pending'
       : isRecent ? ` is-${recentStatus}`
         : '';
-    const iconClass = isPending
+    const iconClass = isPending || recentStatus === 'retry_pending'
       ? 'fa-clock'
       : isRecent
         ? (recentStatus === 'completed' ? 'fa-circle-check' : 'fa-circle-exclamation')
@@ -466,6 +472,7 @@ function drawScanActivity(data) {
     const elapsed = isRecent
       ? `${recentStatus === 'failed' ? activityText('notify.activity_state_failed', '실패')
         : recentStatus === 'cancelled' ? activityText('notify.activity_state_cancelled', '중단')
+          : recentStatus === 'retry_pending' ? activityText('metadata_history.retry_pending', '재시도 대기')
           : activityText('notify.activity_state_completed', '완료')}${duration ? ` · ${duration}` : ''}`
       : isPending ? '' : formatScanActivityElapsed(task);
     const libId=task.kwargs?.library_id,dbType=task.kwargs?.db_type || 'general';
@@ -483,7 +490,7 @@ function drawScanActivity(data) {
           <div class="scan-activity-item-title" title="${escapeActivityAttribute(info.title)}">${escapeActivityText(info.title)}</div>
           <div class="scan-activity-item-detail" title="${escapeActivityAttribute(info.detail)}">${escapeActivityText(info.detail)}</div>
           ${isRecent && task.finished_at ? `<div class="scan-activity-item-date">${escapeActivityText(formatRelativeTime(task.finished_at, {fallback:''}))}</div>` : ''}
-          ${isRecent && ['failed','cancelled'].includes(recentStatus) && failureReason ? `<div class="scan-activity-failure-reason" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:.78rem;color:var(--app-text-secondary)">${escapeActivityText(activityText('notify.activity_cause', `원인: ${failureReason}`, { reason: failureReason }))}</div>` : ''}
+          ${isRecent && ['failed','cancelled','retry_pending'].includes(recentStatus) && failureReason ? `<div class="scan-activity-failure-reason" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:.78rem;color:var(--app-text-secondary)">${escapeActivityText(recentStatus === 'retry_pending' ? failureReason : activityText('notify.activity_cause', `원인: ${failureReason}`, { reason: failureReason }))}</div>` : ''}
           ${actions}
         </div>
         <span class="scan-activity-item-side"><span class="scan-activity-item-time">${escapeActivityText(elapsed)}</span>${isRecent ? `<button type="button" class="scan-activity-dismiss" data-scan-dismiss="${escapeActivityAttribute(activityIdentity(task))}" aria-label="${escapeActivityAttribute(activityText('notify.activity_dismiss', '이 활동 숨기기'))}" title="${escapeActivityAttribute(activityText('notify.activity_dismiss_title', '표시만 숨깁니다. 서버 이력은 유지됩니다.'))}">×</button>` : ''}</span>

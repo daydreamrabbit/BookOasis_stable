@@ -120,6 +120,14 @@
     overscroll-behavior: contain;
     scrollbar-width: thin;
 }
+#book-context-menu {
+    box-sizing: border-box;
+    scrollbar-gutter: stable;
+}
+#book-context-menu .plugin-context-menu-label {
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
 /* 키보드로 고른 메뉴 항목. 메뉴가 스크롤 영역이라 바깥쪽 테두리는 잘리므로 안쪽에 그린다. */
 .context-menu-item:focus-visible {
     outline: 2px solid var(--app-focus-ring, var(--app-accent));

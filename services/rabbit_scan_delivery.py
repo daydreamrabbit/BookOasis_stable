@@ -16,7 +16,7 @@ def deliver(db_type, payload):
     def report_item(event, **details):
         # The hook finishes its pass before the caller knows whether an
         # individual series still needs a retry. Publish the final status below.
-        if report and event not in ('completed', 'failed'):
+        if report and event not in ('completed', 'failed', 'retry_pending'):
             report(event, **details)
 
     try:
@@ -41,7 +41,7 @@ def deliver(db_type, payload):
             # The pass finished, but a series hit a provider failure or a busy
             # lock and the delivery is retried. The result message says
             # "completed", so it must not be shown as the cause.
-            report('failed', **{**stats, 'retry_pending': True})
+            report('retry_pending', **stats)
         else:
             # Only the plugin's error text; its message is a generic Korean
             # sentence. The engine redacts this before Scan Activity shows it.

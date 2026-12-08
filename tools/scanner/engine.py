@@ -398,14 +398,14 @@ def _make_metadata_scan_progress_callback(db_type, event_payload):
                 f"매칭 {int(details.get('matched') or 0)}개 · "
                 f"적용 {int(details.get('updated') or 0)}개"
             )
+        elif event == 'retry_pending':
+            status = 'retry_pending'
+            message = '자동 메타데이터 재시도 대기'
+            failure_code = 'retry_pending'
         elif event == 'failed':
             status = 'failed'
             message = '자동 메타데이터 수집 실패'
-            if details.get('retry_pending'):
-                # Scan Activity translates this code; the delivery is retried later.
-                failure_code = 'retry_pending'
-            else:
-                reason = _public_metadata_failure_reason(details.get('reason'))
+            reason = _public_metadata_failure_reason(details.get('reason'))
         elif event == 'progress':
             message = (
                 '자동 메타데이터 검색 '

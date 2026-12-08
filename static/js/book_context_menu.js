@@ -239,7 +239,7 @@ function renderPluginContextMenuItems(items) {
 
   if (!Array.isArray(items) || items.length === 0) return;
 
-  const closeItem = listEl.querySelector('.context-menu-close-item');
+  const fragment = document.createDocumentFragment();
   const groups = new Map();
   items.forEach((item) => {
     const pluginId = String(item.plugin_id || '').trim();
@@ -255,19 +255,19 @@ function renderPluginContextMenuItems(items) {
   groupList.forEach((group, groupIdx) => {
     const accentColor = getPluginAccentColor(group.pluginId);
 
-    if (groupIdx > 0) {
+    if (groupIdx > 0 || listEl.children.length) {
       const sep = document.createElement('li');
       sep.className = 'plugin-context-menu-separator';
-      if (closeItem) listEl.insertBefore(sep, closeItem);
-      else listEl.appendChild(sep);
+      sep.setAttribute('role', 'separator');
+      fragment.appendChild(sep);
     }
 
     const titleEl = document.createElement('li');
     titleEl.className = 'plugin-context-menu-group-title';
+    titleEl.setAttribute('role', 'none');
     titleEl.style.setProperty('--plugin-accent', accentColor);
     titleEl.textContent = group.pluginName;
-    if (closeItem) listEl.insertBefore(titleEl, closeItem);
-    else listEl.appendChild(titleEl);
+    fragment.appendChild(titleEl);
 
     group.items.forEach((item) => {
       const pluginId = String(item.plugin_id || '').trim();
@@ -278,6 +278,8 @@ function renderPluginContextMenuItems(items) {
 
       const li = document.createElement('li');
       li.className = 'context-menu-item plugin-context-menu-item';
+      li.setAttribute('role', 'menuitem');
+      li.tabIndex = -1;
       li.dataset.pluginId = pluginId;
       li.dataset.actionId = actionId;
       li.style.setProperty('--plugin-accent', accentColor);
@@ -287,22 +289,12 @@ function renderPluginContextMenuItems(items) {
         triggerBookContextPluginAction(pluginId, actionId);
       });
 
-      if (closeItem) {
-        listEl.insertBefore(li, closeItem);
-      } else {
-        listEl.appendChild(li);
-      }
+      fragment.appendChild(li);
     });
   });
 
-  // 플러그인 항목 렌더링 후 동적으로 확장된 메뉴 높이를 기반으로 위치 재보정
-  adjustMenuPosition(lastEventX, lastEventY);
-}
-
-function adjustMenuPosition(x, y) {
-  const bookMenu = document.getElementById('book-context-menu');
-  if (!bookMenu || bookMenu.style.display === 'none') return;
-  placeBookMenu(bookMenu, x, y);
+  // Append after every visible action so a late response cannot move a target.
+  listEl.appendChild(fragment);
 }
 
 // 키보드로 열었으면 카드 옆에, 포인터로 열었으면 누른 자리에 둔다.
@@ -373,6 +365,8 @@ export function showBookContextMenu(x, y, bookId, bookTitle, isVolumeDetail = fa
   if (!bookMenu) return;
 
   if (Date.now() < contextMenuSuppressUntil) return;
+  contextMenuLoadSeq += 1;
+  clearPluginContextMenuItems();
   menuAnchorEl = anchorEl;
   // 메뉴를 연 요소: 키보드는 기준 카드, 카드 우클릭은 그 카드, 길게 누르기는 누른 카드, 플러그인 상세는 방금 우클릭한 요소.
   const recentContextTarget = lastContextMenuTarget && Date.now() - lastContextMenuTarget.at < 200 ? lastContextMenuTarget.el : null;
@@ -403,7 +397,7 @@ export function showBookContextMenu(x, y, bookId, bookTitle, isVolumeDetail = fa
       ['16:9', 'context_menu.cover_ratio_wide', '표지 비율 · 와이드 (이 시리즈만)'],
       ['inherit', 'context_menu.cover_ratio_inherit', '표지 비율 · 서재 설정 따르기'],
     ]) {
-      const option = document.createElement('div');
+      const option = document.createElement('li');
       option.className = 'context-menu-item';
       option.dataset.seriesRatio = ratio;
       const icon = document.createElement('i');
@@ -420,7 +414,7 @@ export function showBookContextMenu(x, y, bookId, bookTitle, isVolumeDetail = fa
         try { await saveSeriesCoverRatio(type, bookId, ratio); }
         catch (error) { alert(error.message); }
       });
-      bookMenu.append(option);
+      bookMenu.querySelector('.context-menu-list').append(option);
     }
   }
 
@@ -597,16 +591,12 @@ export function showBookContextMenu(x, y, bookId, bookTitle, isVolumeDetail = fa
     if ((state.currentUser || window.currentUser)?.role !== 'admin') {
       metaSearchEl.style.display = 'none';
     } else if (cachedSearchPlugins === null) {
-      // 1. 아직 로드되지 않은 경우 비동기 로드 시도
+      // Cache the result for the next opening; hiding this row now would shift
+      // every subsequent action under a pointer already inside the open menu.
+      metaSearchEl.style.display = '';
       api.fetchMetadataPlugins().then(data => {
         if (data.success && Array.isArray(data.plugins)) {
           cachedSearchPlugins = data.plugins;
-          const hasActive = cachedSearchPlugins.some(p => p.enabled);
-          // Keep the stylesheet's grid layout when showing the item. Setting `block` here
-          // overrides `.context-menu-item { display: grid; }` and shifts this row's label.
-          metaSearchEl.style.display = hasActive ? '' : 'none';
-          // 메뉴의 높이가 변경될 수 있으므로 재조정 호출
-          adjustMenuPosition(lastEventX, lastEventY);
         }
       }).catch(err => {
         console.error('[BookContextMenu] Failed to check search plugins:', err);
@@ -618,8 +608,14 @@ export function showBookContextMenu(x, y, bookId, bookTitle, isVolumeDetail = fa
     }
   }
 
-  // 임시 표시하여 실제 메뉴 크기 측정
+  // Measure the base menu once. Later actions grow into the space below the
+  // anchored top edge, and use the menu's existing scroll area if needed.
+  bookMenu.style.width = '';
+  bookMenu.style.maxHeight = '';
   placeBookMenu(bookMenu, x, y);
+  bookMenu.style.width = `${bookMenu.offsetWidth}px`;
+  bookMenu.style.maxHeight = `min(calc(100dvh - 32px), ${Math.max(0, window.innerHeight - bookMenu.offsetTop - 8)}px)`;
+  bookMenu.scrollTop = 0;
   // 길게 눌러 열면 브라우저가 누른 카드에 포커스를 주지 않는다(BODY나 전에 누른 카드에 남는다).
   // 누른 카드에 포커스를 두어 메뉴와 대화상자를 닫은 뒤 그 카드로 돌아오게 한다.
   if (openedByTouch) {

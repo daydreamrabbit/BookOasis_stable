@@ -405,7 +405,7 @@ function renderHistory() {
   if (!runs.length) list.append(translated(element('li', 'meta-empty'), 'metadata_history.empty'));
   runs.forEach(run => {
     const row = element('li', 'meta-run');
-    const status = ['running', 'completed', 'failed', 'interrupted'].includes(run.status)
+    const status = ['running', 'completed', 'retry_pending', 'failed', 'interrupted'].includes(run.status)
       ? t(`metadata_history.${run.status}`) : String(run.status || '');
     const badge = element('span', 'meta-badge', status);
     badge.dataset.state = run.status === 'completed' ? 'success' : ['failed', 'interrupted'].includes(run.status) ? 'error' : '';
