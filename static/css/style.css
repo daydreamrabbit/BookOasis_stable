@@ -188,7 +188,7 @@
 }
 
 .ui-hover-library-browse:hover {
-    background: rgba(168, 85, 247, 0.3) !important;
+    background: var(--app-accent-soft) !important;
 }
 
 .ui-hover-library-gdrive:hover {
@@ -206,32 +206,33 @@
 /* ======================================================== */
 /* 🎨 DASHBOARD THEME SYSTEM (data-app-theme)               */
 /* ======================================================== */
+/* 저장된 기본 테마 값 purple은 키위키 기본 팔레트를 선택한다. */
 :root, [data-app-theme="purple"] {
-    --app-bg-main: #17181a;
-    --app-bg-sidebar: #131416;
-    --app-bg-card: #27292e;
-    --app-bg-card-hover: #30333a;
-    --app-text-primary: #f0f0ef;
-    /* 흐린 글자. 카드보다 밝은 설정 패널(#30333a, #33303e)에서도 4.5:1 이상이다. */
-    --app-text-muted: #9c9da0;
-    --app-text-secondary: #a6a7a9;
+    --app-bg-main: #1a2017;
+    --app-bg-sidebar: #151a13;
+    --app-bg-card: #252d21;
+    --app-bg-card-hover: #303a29;
+    --app-text-primary: #f5efdf;
+    /* 흐린 글자도 카드와 활성 패널 위에서 읽을 수 있게 한다. */
+    --app-text-muted: #b9baa5;
+    --app-text-secondary: #d0d0bb;
     /* 별점 별 색(기본 상세 화면). 바탕(--app-bg-main, --app-bg-card)과 4.5:1 이상이다. */
     --app-rating-star: #eab308;
-    --app-accent: #4f8ef0;
-    --app-accent-hover: #7db6f0;
-    --app-accent-soft: rgba(79, 142, 240, 0.14);
-    /* 강조색 위 글자. 흰 글자는 이 파랑 위에서 3.25:1이라 어두운 잉크를 쓴다(6.2:1). */
-    --app-accent-contrast: #020617;
+    --app-accent: #a2cd64;
+    --app-accent-hover: #bbdf83;
+    --app-accent-soft: color-mix(in srgb, var(--app-accent) 14%, transparent);
+    /* 밝은 강조색에는 짙은 글자를 쓴다. */
+    --app-accent-contrast: #17200e;
     /* 키보드 포커스 테두리 색. 강조색이 주변 바탕과 3:1에 못 미치는 테마만 따로 정한다. */
     --app-focus-ring: var(--app-accent);
-    --app-border: rgba(255, 255, 255, 0.12);
-    --app-border-light: rgba(255, 255, 255, 0.09);
-    --app-input-bg: #1c1d20;
+    --app-border: #45523c;
+    --app-border-light: #394333;
+    --app-input-bg: #1e251b;
     --app-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
     --app-shadow-elevated: 0 14px 40px rgba(0, 0, 0, 0.45);
     --app-blur: blur(10px);
-    --app-panel-rgb: 39, 41, 46;
-    --app-panel-border-rgb: 255, 255, 255;
+    --app-panel-rgb: 37, 45, 33;
+    --app-panel-border-rgb: 202, 210, 178;
 
     /* 라이브러리 타입별 미세 구분용 기본 세션 틴트(일반) */
     --library-session-main-tint: transparent;
@@ -262,6 +263,7 @@
 }
 
 /* 강조색 위에 어두운 잉크를 쓰는 테마는 그라데이션 끝을 조금만 어둡게 해서 글자가 끝까지 4.5:1 이상이다. */
+:root:not([data-app-theme]),
 [data-app-theme="purple"],
 [data-app-theme="aquamarine"] {
     --app-accent-deep: color-mix(in srgb, var(--app-accent) 88%, black);
@@ -307,50 +309,50 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
 }
 
 [data-app-theme="dark"] {
-    --app-bg-main: #121212;
-    --app-bg-sidebar: #1e1e1e;
-    --app-bg-card: #292929;
-    --app-bg-card-hover: #343434;
-    --app-text-primary: #f1f5f9;
-    --app-text-muted: #a0a0a0;
-    --app-text-secondary: #d1d5db;
+    --app-bg-main: #181611;
+    --app-bg-sidebar: #201c16;
+    --app-bg-card: #2a251d;
+    --app-bg-card-hover: #373026;
+    --app-text-primary: #f5efdf;
+    --app-text-muted: #bdb39f;
+    --app-text-secondary: #ddd0b8;
     --app-rating-star: #eab308;
-    --app-accent: #38bdf8;
-    --app-accent-hover: #7dd3fc;
+    --app-accent: #a6d36c;
+    --app-accent-hover: #c2e38e;
     /* 그라데이션의 어두운 끝(강조색 70%)에서도 4.5:1 이상인 잉크 */
-    --app-accent-contrast: #020617;
-    --app-border: #333333;
-    --app-border-light: #2a2a2a;
-    --app-input-bg: #1a1a1a;
+    --app-accent-contrast: #161b0d;
+    --app-border: #4a4032;
+    --app-border-light: #393125;
+    --app-input-bg: #201c16;
     --app-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
     --app-shadow-elevated: 0 14px 34px rgba(0, 0, 0, 0.65);
     --app-blur: none;
-    --app-panel-rgb: 41, 41, 41;
-    --app-panel-border-rgb: 255, 255, 255;
+    --app-panel-rgb: 42, 37, 29;
+    --app-panel-border-rgb: 212, 199, 175;
 }
 
 [data-app-theme="light"] {
-    --app-bg-main: #e9eef5;
-    --app-bg-sidebar: #ffffff;
-    --app-bg-card: #ffffff;
-    --app-bg-card-hover: #f8fafc;
-    --app-text-primary: #0f172a;
-    --app-text-muted: #475569;
-    --app-text-secondary: #334155;
+    --app-bg-main: #f2eee2;
+    --app-bg-sidebar: #fbf8ef;
+    --app-bg-card: #fffdf6;
+    --app-bg-card-hover: #f4efe2;
+    --app-text-primary: #34271c;
+    --app-text-muted: #655847;
+    --app-text-secondary: #514335;
     --app-rating-star: #875a00;
-    /* 흰 글자와 5.4:1, 페이지 바탕(#e9eef5) 위 글자·포커스 테두리로 4.6:1 */
-    --app-accent: #5054ef;
-    --app-accent-hover: #4338ca;
-    --app-accent-contrast: #ffffff;
-    --app-border: #cbd5e1;
-    --app-border-light: #e2e8f0;
-    --app-input-bg: #f8fafc;
+    /* 밝은 테마에서는 짙은 초록을 강조색으로 쓴다. */
+    --app-accent: #456820;
+    --app-accent-hover: #36541a;
+    --app-accent-contrast: #fffdf6;
+    --app-border: #d4cbb9;
+    --app-border-light: #e5ddce;
+    --app-input-bg: #fbf8ef;
     --app-shadow: 0 4px 15px rgba(0, 0, 0, 0.05);
-    --app-shadow-elevated: 0 10px 26px rgba(15, 23, 42, 0.14);
+    --app-shadow-elevated: 0 10px 26px rgba(52, 39, 28, 0.14);
     --app-blur: none;
-    --app-panel-rgb: 255, 255, 255;
-    --app-panel-border-rgb: 226, 232, 240;
-    --app-card-shadow: 0 3px 12px rgba(15, 23, 42, 0.10);
+    --app-panel-rgb: 255, 253, 246;
+    --app-panel-border-rgb: 212, 203, 185;
+    --app-card-shadow: 0 3px 12px rgba(52, 39, 28, 0.10);
 }
 
 [data-app-theme="light"] .sidebar-title,
@@ -368,24 +370,24 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
 }
 
 [data-app-theme="light"] .sidebar-menu .menu-item {
-    color: #475569 !important;
+    color: var(--app-text-muted) !important;
 }
 
 [data-app-theme="light"] .sidebar-menu .menu-item:hover {
-    background: rgba(99, 102, 241, 0.08) !important;
-    color: #4f46e5 !important;
+    background: var(--app-accent-soft) !important;
+    color: var(--app-accent-text) !important;
 }
 
 [data-app-theme="light"] .sidebar-menu .menu-item.active {
-    background: #eef2ff !important;
-    color: #4f46e5 !important;
-    border-color: #a5b4fc !important;
+    background: var(--app-accent-soft) !important;
+    color: var(--app-accent-text) !important;
+    border-color: color-mix(in srgb, var(--app-accent) 40%, var(--app-border)) !important;
 }
 
 [data-app-theme="light"] .settings-tab-btn {
-    background: #e2e8f0 !important;
-    color: #475569 !important;
-    border-color: #cbd5e1 !important;
+    background: var(--app-bg-card-hover) !important;
+    color: var(--app-text-muted) !important;
+    border-color: var(--app-border) !important;
 }
 
 [data-app-theme="light"] .settings-tab-btn.active {
@@ -398,9 +400,9 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
 [data-app-theme="light"] input[type="number"],
 [data-app-theme="light"] input[type="password"],
 [data-app-theme="light"] textarea {
-    background-color: #ffffff !important;
-    color: #0f172a !important;
-    border: 1px solid #cbd5e1 !important;
+    background-color: var(--app-bg-card) !important;
+    color: var(--app-text-primary) !important;
+    border: 1px solid var(--app-border) !important;
 }
 
 [data-app-theme="light"] .book-card {
@@ -414,19 +416,19 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
 }
 
 [data-app-theme="light"] .book-card-title {
-    color: #0f172a !important;
+    color: var(--app-text-primary) !important;
 }
 
 [data-app-theme="light"] .book-card-author,
 [data-app-theme="light"] .book-card-meta,
 [data-app-theme="light"] .book-card-subinfo {
-    color: #475569 !important;
+    color: var(--app-text-muted) !important;
 }
 
 [data-app-theme="light"] .library-modal-content {
-    background: #ffffff !important;
-    color: #0f172a !important;
-    border: 1px solid #cbd5e1 !important;
+    background: var(--app-bg-card) !important;
+    color: var(--app-text-primary) !important;
+    border: 1px solid var(--app-border) !important;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.15) !important;
 }
 
@@ -435,7 +437,7 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
 [data-app-theme="light"] .library-modal-content p,
 [data-app-theme="light"] .library-modal-content span,
 [data-app-theme="light"] .library-modal-content div {
-    color: #0f172a !important;
+    color: var(--app-text-primary) !important;
 }
 
 [data-app-theme="light"] label,
@@ -447,12 +449,12 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
 [data-app-theme="light"] h3,
 [data-app-theme="light"] h4,
 [data-app-theme="light"] h5 {
-    color: #0f172a !important;
+    color: var(--app-text-primary) !important;
 }
 
 [data-app-theme="light"] p,
 [data-app-theme="light"] .settings-tab-content p {
-    color: #475569 !important;
+    color: var(--app-text-muted) !important;
 }
 
 [data-app-theme="sepia"] {
@@ -980,6 +982,41 @@ body {
     box-sizing: border-box;
 }
 
+.sidebar-wordmark {
+    display: inline-flex;
+    min-width: 0;
+}
+
+.sidebar-wordmark .kiwiki-wordmark {
+    display: block;
+    width: 4.6rem;
+    max-width: 100%;
+    height: auto;
+}
+
+.about-wordmark {
+    margin: 0;
+}
+
+.about-wordmark .kiwiki-wordmark {
+    display: block;
+    width: min(11rem, 100%);
+    height: auto;
+}
+
+.audio-player-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: inherit;
+    font-size: 0.85rem;
+}
+
+.audio-player-brand .kiwiki-wordmark {
+    width: 3.75rem;
+    height: auto;
+}
+
 .sidebar-brand-logo {
     width: 36px;
     height: 36px;
@@ -1025,7 +1062,7 @@ body {
     color: var(--app-accent-contrast);
 }
 
-.library-sidebar.collapsed .sidebar-title span {
+.library-sidebar.collapsed .sidebar-title .sidebar-wordmark {
     display: none;
 }
 
@@ -1357,9 +1394,9 @@ body {
     border-radius: 999px;
     font-size: 0.76rem;
     font-weight: 700;
-    color: #f5e9ff;
-    border: 1px solid rgba(192, 132, 252, 0.55);
-    background: linear-gradient(135deg, rgba(168, 85, 247, 0.25) 0%, rgba(124, 58, 237, 0.2) 100%);
+    color: var(--app-accent-text);
+    border: 1px solid color-mix(in srgb, var(--app-accent) 55%, transparent);
+    background: var(--app-accent-soft);
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
     letter-spacing: 0.02em;
 }
@@ -2343,7 +2380,7 @@ body {
 .context-menu-drag-handle.is-dragging,
 .context-menu-drag-handle:active {
     cursor: grabbing;
-    background: rgba(168, 85, 247, 0.2);
+    background: color-mix(in srgb, var(--app-accent) 20%, transparent);
     color: var(--app-text-primary);
 }
 
@@ -4235,7 +4272,7 @@ body {
 .edit-meta-input, .edit-meta-textarea {
     width: 100%;
     background: rgba(var(--app-panel-rgb), 0.6);
-    border: 1px solid rgba(168, 85, 247, 0.3);
+    border: 1px solid color-mix(in srgb, var(--app-accent) 30%, transparent);
     border-radius: 6px;
     color: var(--app-text-primary);
     font-size: 0.9rem;
@@ -4821,7 +4858,7 @@ body:has(.detail-header-panel[data-admin-controls="off"]) #ctx-cover-align-book 
 
 .volume-card:hover {
     background: rgba(var(--app-panel-rgb), 0.7);
-    border-color: rgba(168, 85, 247, 0.4);
+    border-color: color-mix(in srgb, var(--app-accent) 40%, transparent);
     transform: translateX(2px);
 }
 
@@ -5090,8 +5127,8 @@ body:has(.detail-header-panel[data-admin-controls="off"]) #ctx-cover-align-book 
 }
 
 .alphabet-item:hover {
-    color: var(--app-text-primary);
-    background: rgba(168, 85, 247, 0.8);
+    color: var(--app-accent-contrast);
+    background: var(--app-accent);
     transform: scale(1.2);
 }
 
@@ -5344,10 +5381,10 @@ body:has(.detail-header-panel[data-admin-controls="off"]) #ctx-cover-align-book 
 }
 .plugin-settings-card-badge {
     padding: .1rem .4rem;
-    border: 1px solid rgba(168, 85, 247, .4);
+    border: 1px solid color-mix(in srgb, var(--app-accent) 40%, transparent);
     border-radius: 4px;
-    background: rgba(168, 85, 247, .15);
-    color: #c4b5fd;
+    background: var(--app-accent-soft);
+    color: var(--app-accent-text);
     font-size: .68rem;
     font-weight: 600;
 }
@@ -6069,8 +6106,8 @@ body:has(.detail-header-panel[data-admin-controls="off"]) #ctx-cover-align-book 
   position: relative;
 }
 .volumes-list-grid .vol-grid-card:hover {
-  background: rgba(168, 85, 247, 0.09);
-  border-color: rgba(168, 85, 247, 0.3);
+  background: color-mix(in srgb, var(--app-accent) 9%, transparent);
+  border-color: color-mix(in srgb, var(--app-accent) 30%, transparent);
   transform: translateY(-2px);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
 }
@@ -6430,7 +6467,7 @@ body:has(.detail-header-panel[data-admin-controls="off"]) #ctx-cover-align-book 
 }
 
 .path-browser-item:hover {
-    background: rgba(168, 85, 247, 0.1);
+    background: color-mix(in srgb, var(--app-accent) 10%, transparent);
 }
 
 .path-browser-item:focus-visible {

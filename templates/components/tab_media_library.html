@@ -26,7 +26,7 @@
     <!-- 좌측 카테고리 사이드바 -->
     <div class="library-sidebar">
         <div class="sidebar-header-wrapper">
-            <h3 class="sidebar-title" data-role="mobile-brand-home"><img class="sidebar-brand-logo" src="{{ static_asset_url('images/logo.png') }}" alt="" aria-hidden="true"> <span>BookOasis</span></h3>
+            <h3 class="sidebar-title" data-role="mobile-brand-home" aria-label="Kiwiki"><img class="sidebar-brand-logo" src="{{ static_asset_url('images/logo-small.svg') }}" alt="" aria-hidden="true"> <span class="sidebar-wordmark">{% include "components/kiwiki_wordmark.svg" %}</span></h3>
             <button id="btn-sidebar-toggle" class="btn-sidebar-toggle" type="button" aria-expanded="false" data-i18n-title="sidebar.menu_title" title="메뉴">
                 <i class="fa-solid fa-bars" aria-hidden="true"></i>
             </button>
@@ -39,7 +39,7 @@
         
         <div class="sidebar-collapsible-content" id="sidebar-collapsible-content">
             <div class="mobile-sidebar-drawer-header">
-                <span class="mobile-sidebar-drawer-brand"><img class="sidebar-brand-logo" src="{{ static_asset_url('images/logo.png') }}" alt="" aria-hidden="true"><span>BookOasis</span></span>
+                <span class="mobile-sidebar-drawer-brand"><img class="sidebar-brand-logo" src="{{ static_asset_url('images/logo-small.svg') }}" alt="" aria-hidden="true"><span class="sidebar-wordmark">{% include "components/kiwiki_wordmark.svg" %}</span></span>
                 <button id="btn-mobile-sidebar-close" type="button" aria-label="메뉴 닫기" title="메뉴 닫기">
                     <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                 </button>

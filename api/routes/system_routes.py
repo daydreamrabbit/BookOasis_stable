@@ -17,7 +17,7 @@ from api.auth import _refresh_content_rating_session, admin_required, login_requ
 from flask import render_template, current_app, send_from_directory
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
-from services.settings_service import SettingsService
+from services.settings_service import DEFAULT_DASHBOARD_THEME, SettingsService
 from api.helpers.validation import parse_media_id
 from utils.http_errors import failure_response, request_rejection
 from utils.media_types import MEDIA_DB_TYPES
@@ -164,7 +164,7 @@ def favicon():
 def index():
     _refresh_content_rating_session()
     settings = {
-        'DASHBOARD_THEME': SettingsService.get_effective('DASHBOARD_THEME', session['user_id'], 'purple'),
+        'DASHBOARD_THEME': SettingsService.get_effective('DASHBOARD_THEME', session['user_id'], DEFAULT_DASHBOARD_THEME),
         'SHOW_DASHBOARD_INSIGHTS': SettingsService.get_effective('SHOW_DASHBOARD_INSIGHTS', session['user_id'], '1'),
     }
     view_log_enabled = os.environ.get('VIEW_LOG', 'false').lower() == 'true'

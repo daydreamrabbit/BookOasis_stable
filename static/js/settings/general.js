@@ -7,7 +7,7 @@
 import { state } from '../state.js';
 import * as api from '../api.js';
 import { syncCoreDetailOptions, shouldSaveCoreDetailOption } from './core_detail_options.js';
-import { changeDashboardTheme, populateCustomThemeOptions, rescanCustomThemesUi, toggleDashboardInsightsSetting } from './theme_settings.js';
+import { DEFAULT_DASHBOARD_THEME, changeDashboardTheme, initThemePicker, populateCustomThemeOptions, rescanCustomThemesUi, toggleDashboardInsightsSetting } from './theme_settings.js';
 import { startCoverStorageMigration } from './cover_storage_settings.js';
 import { loadSection, saveSection, rememberSavedValue, restoreFocus } from './general_sections.js';
 import { createErrorReference, errorReference, stripErrorReference } from '../app_state.js';
@@ -23,6 +23,7 @@ window.addEventListener('bookoasis:metadata-settings-saved', event => {
 });
 
 function initGeneralDelegation() {
+  initThemePicker({ save: savePersonalTheme });
   if (window.__generalDelegationBound) return;
 
   document.addEventListener('submit', (event) => {
@@ -99,7 +100,7 @@ function initGeneralDelegation() {
       void savePersonalCardWidth(target);
       return;
     }
-    if (target.matches?.('[data-role="my-dashboard-theme"], [data-role="my-dashboard-insights"]')) {
+    if (target.matches?.('[data-role="my-dashboard-insights"]')) {
       void savePersonalFields(target.form, target.name);
       return;
     }
@@ -270,7 +271,7 @@ export async function loadInitialSystemSettings() {
     if (res.success && res.settings) {
       state.activeDetailViewProviders = res.active_detail_view_providers || {};
       if (revision === widthRevision) applyCardWidth(res.settings.BOOK_THUMBNAIL_WIDTH);
-      applyEffectiveSettings({ DASHBOARD_THEME: 'purple', SHOW_DASHBOARD_INSIGHTS: '1', ...res.settings }, requestedAt);
+      applyEffectiveSettings({ DASHBOARD_THEME: DEFAULT_DASHBOARD_THEME, SHOW_DASHBOARD_INSIGHTS: '1', ...res.settings }, requestedAt);
     }
   } catch (e) {
     console.error('[Settings] 최초 시스템 설정 로딩 실패:', e);
@@ -455,7 +456,7 @@ export async function loadMySettings() {
       }
     }
     const s = { ...res.settings };
-    s.DASHBOARD_THEME ??= 'purple';
+    s.DASHBOARD_THEME ??= DEFAULT_DASHBOARD_THEME;
     s.SHOW_DASHBOARD_INSIGHTS ??= '1';
     s.AUDIO_MINI_PLAYER_MODE = s.AUDIO_MINI_PLAYER_MODE === 'right_dock' ? 'right_dock' : 'mini';
     if (s.VIEWER_FONT_FAMILY === 'sans-serif') s.VIEWER_FONT_FAMILY = 'pretendard';
@@ -532,6 +533,18 @@ async function savePersonalFields(form, onlyKey) {
     }
   }
   feedback.finish(result);
+}
+
+// 미리 본 화면 테마를 내 계정에 저장한다. 실패하면 던진다(문의 번호는 응답 본문이나 연결 오류에 있다).
+// 성공하면 다른 저장처럼 이 값이 늦게 도착한 설정 응답보다 앞서게 반영한다 → changeDashboardTheme이 미리보기를 끝낸다.
+async function savePersonalTheme(value) {
+  const response = await api.updateUserSetting('DASHBOARD_THEME', value);
+  if (!response?.success) {
+    throw Object.assign(new Error(response?.error || i18n.t('settings.general_server_error')), { data: response });
+  }
+  if (personalOverrides) personalOverrides.DASHBOARD_THEME = value;
+  showPreviousAppearance();
+  applyEffectiveSettings({ DASHBOARD_THEME: value }, ++uiRevision, true);
 }
 
 export async function submitMySettings(event) {

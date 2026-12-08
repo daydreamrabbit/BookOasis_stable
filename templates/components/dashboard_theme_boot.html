@@ -1,0 +1,38 @@
+<meta name="theme-color" content="#1a2017">
+<meta name="color-scheme" content="dark light">
+<style>
+    html { background-color: var(--app-bg-main, var(--tv-bg, var(--theme-boot-bg, #1a2017))); }
+</style>
+<script>
+    (() => {
+        const root = document.documentElement;
+        const system = '@system';
+        const darkMode = window.matchMedia('(prefers-color-scheme: dark)');
+        const themeColor = document.querySelector('meta[name="theme-color"]');
+        const colorScheme = document.querySelector('meta[name="color-scheme"]');
+
+        function apply(themePreference) {
+            const preference = themePreference || system;
+            const palette = preference === system ? (darkMode.matches ? 'purple' : 'light') : preference;
+            if (root.dataset.appThemePreference !== preference) root.dataset.appThemePreference = preference;
+            if (root.dataset.appTheme !== palette) root.dataset.appTheme = palette;
+
+            const bg = palette === 'light' ? '#f2eee2' : '#1a2017';
+            root.style.setProperty('--theme-boot-bg', bg);
+            themeColor.content = bg;
+            const lightPalettes = ['light', 'sepia', 'epaper'];
+            const darkPalettes = ['purple', 'dark', 'blue', 'aquamarine', 'ironman'];
+            if (lightPalettes.includes(palette)) colorScheme.content = 'light';
+            else if (darkPalettes.includes(palette)) colorScheme.content = 'dark';
+            else colorScheme.removeAttribute('content');
+        }
+
+        window.applyKiwikiTheme = apply;
+        apply(root.dataset.appThemePreference);
+        const updateSystemTheme = () => {
+            if (root.dataset.appThemePreference === system) apply(system);
+        };
+        if (darkMode.addEventListener) darkMode.addEventListener('change', updateSystemTheme);
+        else darkMode.addListener(updateSystemTheme);
+    })();
+</script>

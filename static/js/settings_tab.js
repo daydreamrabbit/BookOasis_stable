@@ -1,3 +1,4 @@
+import { cancelThemePreview } from './settings/theme_settings.js';
 import { state } from './state.js';
 import { loadSettingsLibraries } from './settings/libraries.js';
 // settings_tab.js - 환경설정 제어 통합 엔트리포인트 및 프록시 모듈
@@ -339,6 +340,7 @@ export function switchSettingsTab(tabId) {
   initSettingsTabDelegation();
   if (tabId === 'viewer') tabId = 'my';
   if (!isAccessibleSettingsTab(tabId)) tabId = defaultSettingsTab();
+  if (tabId !== 'my') cancelThemePreview('tab');
   const root = document.getElementById('library-settings-view');
   const link = document.getElementById(`settings-tab-btn-${tabId}`);
   if (!root || !link) return;

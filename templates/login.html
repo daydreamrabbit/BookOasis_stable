@@ -2,10 +2,15 @@
 <html lang="ko">
 <head>
     <meta charset="UTF-8">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2eee2">
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1a2017">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>BookOasis - 로그인</title>
+    <link rel="icon" type="image/png" sizes="16x16" href="{{ static_asset_url('images/favicon-16.png') }}">
+    <link rel="icon" type="image/png" sizes="32x32" href="{{ static_asset_url('images/favicon-32.png') }}">
+    <link rel="icon" type="image/png" sizes="48x48" href="{{ static_asset_url('images/favicon-48.png') }}">
+    <title>Kiwiki - 로그인</title>
     <!-- Favicon -->
-    <link rel="icon" type="image/png" href="{{ static_asset_url('images/logo.png') }}">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="{{ static_asset_url('lib/font-awesome/css/all.min.css') }}">
     <link rel="stylesheet" href="{{ static_asset_url('css/login.css') }}">
@@ -19,9 +24,9 @@
     <!-- 1. 로그인 폼 카드 -->
     <div id="login-card" class="auth-card{% if setup_required %} hidden{% endif %}">
         <div class="auth-header">
-            <span class="auth-logo"><img src="{{ static_asset_url('images/logo.png') }}" alt="BookOasis" style="width: 4rem; height: 4rem; object-fit: contain; border-radius: 8px;"></span>
-            <h2 class="auth-title" data-i18n="login.title">BookOasis</h2>
-            <p class="auth-subtitle" data-i18n="login.subtitle">북오아시스 미디어 서재 로그인</p>
+            <span class="auth-logo"><img src="{{ static_asset_url('images/logo.png') }}" alt="" width="80" height="80"></span>
+            <h2 class="auth-title">{% include "components/kiwiki_wordmark.svg" %}</h2>
+            <p class="auth-subtitle" data-i18n="login.subtitle">나만의 미디어 서재</p>
         </div>
 
         <!-- 오류 상자: login.js의 showAuthError가 문구를 쓰고 보인다. role="alert"라 나타나면 화면 낭독기가 바로 읽는다.
@@ -56,7 +61,7 @@
     <!-- 사용자 테이블이 비어 있는 최초 설치에서만 노출되는 관리자 생성 화면 -->
     <div id="setup-card" class="auth-card{% if not setup_required %} hidden{% endif %}">
         <div class="auth-header">
-            <span class="auth-logo"><img src="{{ static_asset_url('images/logo.png') }}" alt="BookOasis" style="width: 4rem; height: 4rem; object-fit: contain; border-radius: 8px;"></span>
+            <div class="auth-brand"><img src="{{ static_asset_url('images/logo.png') }}" alt="" width="48" height="48">{% include "components/kiwiki_wordmark.svg" %}</div>
             <h2 class="auth-title" data-i18n="login.setup_title">관리자 계정 만들기</h2>
             <p class="auth-subtitle" data-i18n="login.setup_subtitle">처음 사용할 관리자 아이디와 비밀번호를 설정합니다.</p>
         </div>

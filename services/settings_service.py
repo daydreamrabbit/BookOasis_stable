@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 from repositories.settings_repository import SettingsRepository
 
+# The leading @ keeps the preference distinct from every valid custom theme ID.
+DEFAULT_DASHBOARD_THEME = '@system'
+
+
 class SettingsService:
     @staticmethod
     def get(key, default=''):

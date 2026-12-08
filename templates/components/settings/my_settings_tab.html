@@ -18,6 +18,7 @@
                         <p style="font-size: 0.82rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.my_settings_subtitle">화면과 열람 취향은 내 계정으로 동기화됩니다. 기기에 저장하는 항목은 아래에 따로 표시됩니다.</p>
                     </div>
                     <div class="my-settings-card">
+                        <form id="my-theme-form" hidden></form>
                         <form id="settings-my-form" style="display: flex; flex-direction: column; gap: 2rem;">
                             <div id="my-settings-load-error" hidden>
                                 <span role="status" data-i18n="settings.advanced_load_error">설정을 불러오지 못했습니다.</span>
@@ -48,22 +49,55 @@
                                         <div id="my-card-width-status" class="my-settings-save-status" role="status" aria-live="polite"></div>
                                     </div>
 
-                                    <!-- 대시보드 테마 선택 -->
-                                    <div class="library-form-group">
-                                        <label for="my-setting-dashboard-theme" style="font-weight: 700; color: var(--app-text-primary); font-size: 0.9rem; margin-bottom: 0.4rem; display: block;">
-                                            <i class="fa-solid fa-palette" style="color: var(--app-accent); margin-right: 0.3rem;" aria-hidden="true"></i> <span data-i18n="settings.dashboard_theme_label">화면 테마</span>
-                                        </label>
-                                        <select id="my-setting-dashboard-theme" name="DASHBOARD_THEME" data-role="my-dashboard-theme" style="width: 100%; max-width: 480px; background: rgba(var(--app-panel-rgb), 0.6); border: 1px solid rgba(var(--app-panel-border-rgb), 0.1); color: var(--app-text-primary); padding: 0.6rem 0.8rem; border-radius: 6px; cursor: pointer;">
-                                            <option value="purple" data-i18n="settings.theme_purple">🟣 퍼플 (BookOasis 기본)</option>
-                                            <option value="dark" data-i18n="settings.theme_dark">🌙 클래식 다크</option>
-                                            <option value="light" data-i18n="settings.theme_light">☀️ 모던 라이트</option>
-                                            <option value="sepia" data-i18n="settings.theme_sepia">📜 클래식 세피아</option>
-                                            <option value="blue" data-i18n="settings.theme_blue">🌊 딥 블루</option>
-                                            <option value="aquamarine" data-i18n="settings.theme_aquamarine">🌊 아쿠아 오렌지</option>
-                                            <option value="ironman" data-i18n="settings.theme_ironman">🤖 아이언 레드</option>
-                                            <option value="epaper" data-i18n="settings.theme_epaper">📖 전자종이 (흑백 고대비)</option>
-                                        </select>
-                                        <p style="font-size: 0.78rem; color: var(--app-text-muted); margin: 0.4rem 0 0 0;" data-i18n="settings.dashboard_theme_desc">서재와 홈 화면 전체의 색상 테마를 바꿉니다. 전자종이 테마는 전자책 단말기에서 잘 보이도록 그림자 없이 흑백 고대비로 표시합니다.</p>
+                                    <!-- 화면 테마: 카드를 고르면 미리보기만 하고(저장 안 함), '적용'을 눌러야 내 계정에 저장한다(theme_settings.js).
+                                         라디오와 '적용' 버튼은 form 속성으로 #my-theme-form에 묶는다. 그래서 '설정 저장'(#settings-my-form)이
+                                         미리 보던 테마를 함께 보내지 않고, 라디오에서 Enter를 누르면 '적용'이 눌린다.
+                                         견본은 data-app-theme을 견본 요소에만 붙여 그 테마의 CSS 변수로 칠한다(커스텀 테마도 같다). -->
+                                    {% set builtin_themes = [
+                                        ('@system', '기기 설정 따르기'), ('purple', '🥝 키위 다크'), ('dark', '🌙 클래식 다크'), ('light', '☀️ 모던 라이트'),
+                                        ('sepia', '📜 클래식 세피아'), ('blue', '🌊 딥 블루'), ('aquamarine', '🌊 아쿠아 오렌지'),
+                                        ('ironman', '🤖 아이언 레드'), ('epaper', '📖 전자종이 (흑백 고대비)')
+                                    ] %}
+                                    <div class="library-form-group theme-picker-group" data-role="theme-picker">
+                                        <fieldset id="my-setting-dashboard-theme" class="theme-picker" form="my-theme-form" aria-describedby="my-theme-help">
+                                            <legend class="my-settings-field-label">
+                                                <i class="fa-solid fa-palette" aria-hidden="true"></i> <span data-i18n="settings.dashboard_theme_label">화면 테마</span>
+                                            </legend>
+                                            <p id="my-theme-help" class="theme-picker__help">
+                                                <span data-i18n="settings.dashboard_theme_desc">서재와 홈 화면 전체의 색상 테마를 바꿉니다. 전자종이 테마는 전자책 단말기에서 잘 보이도록 그림자 없이 흑백 고대비로 표시합니다.</span>
+                                                <span data-i18n="settings.theme_picker_help">테마를 고르면 화면에 바로 미리 보여 줍니다. ‘적용’을 눌러야 내 계정에 저장됩니다.</span>
+                                            </p>
+                                            <div class="theme-picker__options" data-role="theme-options">
+                                                {% for theme_id, theme_label in builtin_themes %}
+                                                <label class="theme-option">
+                                                    {% if theme_id == '@system' %}<span class="theme-swatch-pair" aria-hidden="true">{% endif %}
+                                                    {% for palette in (('light', 'purple') if theme_id == '@system' else (theme_id,)) %}
+                                                    <span class="theme-swatch" data-app-theme="{{ palette }}" aria-hidden="true"><span class="theme-swatch__side"></span><span class="theme-swatch__card"><span class="theme-swatch__text"></span><span class="theme-swatch__text theme-swatch__text--muted"></span><span class="theme-swatch__accent"></span></span></span>
+                                                    {% endfor %}
+                                                    {% if theme_id == '@system' %}</span>{% endif %}
+                                                    <span class="theme-option__name">
+                                                        <input type="radio" name="dashboard-theme-choice" value="{{ theme_id }}" form="my-theme-form">
+                                                        <span class="theme-option__label" data-i18n="settings.theme_{{ 'system' if theme_id == '@system' else theme_id }}">{{ theme_label }}</span>
+                                                        <span class="theme-option__current" data-i18n="settings.theme_current" hidden>사용 중</span>
+                                                    </span>
+                                                </label>
+                                                {% endfor %}
+                                            </div>
+                                        </fieldset>
+                                        <div class="theme-preview" data-role="theme-preview" data-state="idle">
+                                            <p class="theme-preview__status" role="status" aria-live="polite" data-role="theme-preview-status"></p>
+                                            <div class="theme-preview__panel" data-role="theme-preview-panel" hidden>
+                                                <p class="theme-preview__hint" data-i18n="settings.theme_preview_hint">아직 저장하지 않았습니다. 설정을 떠나거나 다른 설정 탭을 열면 원래 테마로 돌아갑니다. Esc 키로도 취소할 수 있습니다.</p>
+                                                <div class="theme-preview__actions">
+                                                    <button type="submit" form="my-theme-form" class="btn-submit theme-preview__apply" data-role="theme-apply" disabled>
+                                                        <i class="fa-solid fa-check" aria-hidden="true"></i> <span data-i18n="settings.theme_apply">적용</span>
+                                                    </button>
+                                                    <button type="button" class="theme-preview__cancel" data-role="theme-cancel" disabled>
+                                                        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> <span data-i18n="settings.theme_cancel">취소</span>
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
                                         <div class="my-settings-save-status" role="status" aria-live="polite" data-status-for="DASHBOARD_THEME"></div>
                                     </div>
 

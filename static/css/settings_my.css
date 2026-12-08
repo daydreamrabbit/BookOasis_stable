@@ -78,6 +78,167 @@
     line-height: 1.5;
 }
 
+/* 화면 테마 고르기. 카드를 고르면 미리보기만 하고 '적용'을 눌러야 저장한다(theme_settings.js).
+   견본(.theme-swatch)은 data-app-theme을 자기에게만 붙여 그 테마의 CSS 변수로 칠한다. 커스텀 테마도 같다. */
+.theme-picker {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.theme-picker > legend { padding: 0; }
+.theme-picker__help {
+    max-width: 640px;
+    margin: 0 0 0.75rem;
+    color: var(--app-text-muted);
+    font-size: 0.78rem;
+    line-height: 1.5;
+}
+.theme-picker__options {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.75rem), 1fr));
+    gap: 0.6rem;
+    max-width: 640px;
+}
+#settings-tab-my .theme-option {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    min-width: 0;
+    padding: 0.45rem 0.45rem 0.55rem;
+    border: 1px solid var(--app-border);
+    border-radius: 8px;
+    background: rgba(var(--app-panel-rgb), 0.6);
+    color: var(--app-text-primary);
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1.35;
+    cursor: pointer;
+}
+#settings-tab-my .theme-option:hover { border-color: color-mix(in srgb, var(--app-accent) 55%, transparent); }
+#settings-tab-my .theme-option:has(input:checked) {
+    border-color: var(--app-accent);
+    box-shadow: inset 0 0 0 1px var(--app-accent);
+}
+#settings-tab-my .theme-option:has(input:disabled) { cursor: default; }
+/* 방향키·Tab으로 옮겨 간 카드를 스크롤할 때 위에 붙은 머리말과 아래에 붙은 미리보기 상자 밑에 두지 않는다.
+   --theme-preview-dock(붙인 상자가 차지하는 높이)은 theme_settings.js가 상자를 붙일 때만 0보다 크게 넣는다. */
+#settings-tab-my .theme-option {
+    scroll-margin-top: calc(var(--library-header-h, 0px) + 0.5rem);
+    scroll-margin-bottom: calc(var(--theme-preview-dock, 0px) + 0.5rem);
+}
+.theme-swatch {
+    display: flex;
+    height: 2.75rem;
+    overflow: hidden;
+    border: 1px solid var(--app-border);
+    border-radius: 5px;
+    background: var(--app-bg-main);
+}
+.theme-swatch-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
+.theme-swatch__side { flex: 0 0 24%; background: var(--app-bg-sidebar); }
+.theme-swatch__card {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.22rem;
+    margin: 0.35rem;
+    padding: 0 0.4rem;
+    border-radius: 3px;
+    background: var(--app-bg-card);
+}
+.theme-swatch__text { width: 78%; height: 0.25rem; border-radius: 2px; background: var(--app-text-primary); }
+.theme-swatch__text--muted { width: 52%; background: var(--app-text-muted); }
+.theme-swatch__accent { width: 36%; height: 0.35rem; border-radius: 2px; background: var(--app-accent); }
+.theme-option__name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 0.25rem 0.4rem;
+    overflow-wrap: anywhere;
+}
+/* .library-form-group input(글 입력란 모양)을 라디오에서 걷어 낸다. */
+#settings-tab-my .theme-option input[type="radio"] {
+    flex: none;
+    width: 1rem;
+    height: 1rem;
+    margin: 0.1rem 0 0;
+    padding: 0;
+    accent-color: var(--app-accent);
+    cursor: inherit;
+}
+.theme-option__label { flex: 1 1 0; min-width: 0; }
+.theme-option__current {
+    flex-basis: 100%;
+    padding-left: 1.4rem;
+    color: var(--app-accent-text);
+    font-size: 0.72rem;
+    font-weight: 700;
+}
+.theme-option__current[hidden] { display: none; }
+
+/* 미리보기 중 상자: 미리 보는 테마 이름, 저장 안 됨 안내, '적용'·'취소'. 미리보기가 아니면 자리를 차지하지 않는다.
+   카드 목록이 화면보다 길면(좁은 화면) 카드를 넘겨 보는 동안 화면 아래에 붙어 '적용'·'취소'가 계속 보인다. 그래서 바탕은 불투명하다.
+   붙이는 것(data-docked)은 머리말과 상자 사이에 카드 하나가 들어갈 만큼 화면이 높을 때뿐이다(theme_settings.js dockPreview).
+   낮은 화면에서는 카드 아래 제자리에 두어 초점이 간 카드를 덮지 않는다. */
+.theme-preview { max-width: 640px; }
+.theme-preview[data-state="preview"][data-docked] {
+    position: sticky;
+    bottom: 0.5rem;
+    z-index: 2;
+}
+.theme-preview[data-state="preview"] {
+    margin-top: 0.75rem;
+    padding: 0.75rem 0.9rem;
+    border: 1px solid color-mix(in srgb, var(--app-accent) 45%, transparent);
+    border-left-width: 4px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--app-accent) 9%, var(--app-bg-card));
+    box-shadow: var(--app-shadow);
+}
+/* 상태 줄(role=status)은 비어 있어도 숨기지 않는다(display:none이면 접근성 트리에 없어서, 내용과 함께 나타날 때
+   첫 '미리보기 중' 안내를 화면 낭독기가 놓치기 쉽다). 비어 있으면 줄 상자가 없어 높이가 0이다. */
+.theme-preview__status {
+    margin: 0;
+    color: var(--app-text-primary);
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+.theme-preview__name { margin-left: 0.25rem; font-weight: 800; }
+.theme-preview__panel[hidden] { display: none; }
+.theme-preview__hint {
+    margin: 0.3rem 0 0;
+    color: var(--app-text-secondary);
+    font-size: 0.8rem;
+    line-height: 1.5;
+}
+.theme-preview__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.65rem;
+}
+.theme-preview__actions button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    min-width: 6rem;
+}
+.theme-preview__cancel {
+    padding: 0.5rem 1.2rem;
+    border: 1px solid color-mix(in srgb, var(--app-text-primary) 35%, transparent);
+    border-radius: 6px;
+    background: rgba(var(--app-panel-rgb), 0.6);
+    color: var(--app-text-primary);
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+.theme-preview__cancel:hover { border-color: var(--app-accent); }
+.theme-preview__actions button:disabled { cursor: progress; opacity: 0.7; }
+
 @media (max-width: 768px) {
     /* 한글은 낱말 사이에서만 줄을 바꾸고, 공백 없는 긴 주소는 필요한 곳에서 끊는다. */
     #settings-tab-my { word-break: keep-all; overflow-wrap: anywhere; }
@@ -110,4 +271,7 @@
     #settings-tab-my .my-settings-check-desc { margin-left: 0; }
     /* 꾸밈 아이콘(aria-hidden)을 빼서 라벨 글자가 다른 체크박스 줄과 같은 폭을 쓴다. */
     #settings-tab-my .my-settings-check > i { display: none; }
+    /* 테마 카드는 두 줄로 놓아 목록 길이를 반으로 줄인다(320px에서 카드 폭 약 100px). */
+    .theme-picker__options { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+    .theme-swatch { height: 2.25rem; }
 }

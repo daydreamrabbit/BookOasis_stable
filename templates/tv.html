@@ -1,13 +1,15 @@
 <!DOCTYPE html>
-<html lang="ko" data-app-theme="{{ dashboard_theme }}">
+<html lang="ko" data-app-theme-preference="{{ dashboard_theme }}">
 <head>
     <meta charset="UTF-8">
+    {% include "components/dashboard_theme_boot.html" %}
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
-    <meta name="theme-color" content="#090d16">
-    <title>BookOasis TV</title>
-    <link rel="icon" type="image/png" href="{{ static_asset_url('images/icon-192.png', sig='boe-favicon-b28e4d1') }}">
+    <title>Kiwiki TV</title>
+    <link rel="icon" type="image/png" sizes="16x16" href="{{ static_asset_url('images/favicon-16.png') }}">
+    <link rel="icon" type="image/png" sizes="32x32" href="{{ static_asset_url('images/favicon-32.png') }}">
+    <link rel="icon" type="image/png" sizes="48x48" href="{{ static_asset_url('images/favicon-48.png') }}">
     <link rel="stylesheet" href="{{ static_asset_url('lib/font-awesome/css/all.min.css') }}">
     <link rel="stylesheet" href="{{ static_asset_url('css/tv.css') }}">
     <script>

@@ -861,7 +861,7 @@ body {
     height: 4px;
 }
 .settings-tabs::-webkit-scrollbar-thumb {
-    background: rgba(168, 85, 247, 0.3);
+    background: color-mix(in srgb, var(--app-accent) 30%, transparent);
     border-radius: 10px;
 }
 
