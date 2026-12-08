@@ -421,3 +421,30 @@ table[data-stack-table="schedule"] .schedule-scan-detail:not([hidden]) {
         min-width: 44px;
     }
 }
+
+.settings-operation-panel { width: 100%; min-width: 0; box-sizing: border-box; }
+.settings-operation-panel .section-title { margin: 0; }
+.settings-operation-panel .section-title i { color: var(--app-accent); }
+.settings-operation-description {
+    margin: .4rem 0; color: var(--app-text-secondary); font-size: .85rem;
+}
+.settings-operation-toolbar, .settings-operation-actions {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .55rem;
+}
+.settings-operation-toolbar { margin: .9rem 0; }
+.settings-operation-toolbar :is(input, select) { width: auto; min-width: 0; max-width: 100%; }
+.settings-operation-toolbar input { flex: 1 1 12rem; }
+.settings-operation-actions { margin-block: .6rem; }
+.settings-operation-danger { color: var(--app-danger, #ef6262); }
+.settings-operation-panel [hidden] { display: none !important; }
+.metadata-history-scroll {
+    overflow: auto; max-height: 65vh; border: 1px solid var(--app-border);
+    border-radius: 8px; background: var(--app-bg-card);
+}
+.metadata-history-scroll table { width: 100%; min-width: 600px; border-collapse: collapse; text-align: left; }
+.metadata-history-scroll :is(td, th) { padding: .6rem; border-bottom: 1px solid var(--app-border); overflow-wrap: anywhere; }
+.metadata-history-scroll th { color: var(--app-text-secondary); }
+@media (max-width: 768px) {
+    .metadata-history-scroll table { min-width: 0; }
+    .settings-library-actions .btn-toggle { min-height: 44px; }
+}

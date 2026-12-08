@@ -1,7 +1,8 @@
 <link rel="stylesheet" href="{{ static_asset_url('css/settings_libraries.css') }}">
 <div id="settings-tab-libraries" class="settings-tab-content" style="display: none;">
-    <div class="settings-library-heading">
-        <h3 class="section-title settings-library-type"></h3>
+    <section class="dashboard-section settings-operation-panel">
+    <div class="section-header settings-library-heading">
+        <h3 class="section-title"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> <span class="settings-library-type"></span></h3>
         <div class="settings-library-actions">
             <button type="button" class="btn-toggle" id="settings-library-refresh" data-i18n="queue.btn_refresh">새로고침</button>
             <button type="button" class="btn-toggle active" id="settings-library-add" disabled><i class="fa-solid fa-plus" aria-hidden="true"></i><span data-i18n="settings.libraries_add">서재 추가</span></button>
@@ -22,4 +23,5 @@
             </div>
         </li>
     </template>
+    </section>
 </div>

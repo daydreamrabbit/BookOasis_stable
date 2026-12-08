@@ -172,9 +172,11 @@ async function refresh(focusRequest = null) {
       if (!runId) {
         const cell = document.createElement('td'), button = document.createElement('button');
         label(cell, values.length);
+        button.className = 'btn-toggle';
         button.type = 'button'; button.textContent = historyText('entries'); button.dataset.run = item.id; cell.append(button);
         if (deletable(item.status)) {
           const remove = document.createElement('button');
+          remove.className = 'btn-toggle settings-operation-danger';
           remove.type = 'button';
           remove.textContent = i18n.t('common.delete');
           remove.dataset.deleteRun = item.id;

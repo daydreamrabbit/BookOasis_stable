@@ -17,3 +17,9 @@
 #settings-library-add { display: inline-flex; align-items: center; justify-content: flex-start; gap: .5rem; }
 
 .settings-library-actions .btn-toggle:not(.active):enabled { color: var(--app-text-secondary); }
+
+.settings-library-list { border: 1px solid var(--app-border); background: var(--app-bg-card); border-radius: 8px; }
+.settings-library-list:empty { display: none; }
+.settings-library-list > li { padding: .85rem 1rem; }
+.settings-library-list > li:first-child { border-top: 0; }
+.settings-library-status:not(:empty) { margin-block: .65rem; }
