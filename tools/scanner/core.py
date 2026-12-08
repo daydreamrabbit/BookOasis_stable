@@ -12,7 +12,7 @@ import database
 from tools.scanner.logger import scanner_print_control_decorator
 from tools.scanner.engine import _scan_library_internal, _scan_library_covers_only_internal, MAX_SCANNER_THREADS
 from tools.scanner.sync_detector import detect_and_handle_book_movement, handle_deleted_books
-from tools.scanner.vfs import trigger_vfs_refresh
+from tools.scanner.vfs import trigger_vfs_refresh, verify_forced_rclone_paths
 from utils.drive_helper import is_remote_path
 
 DB_DIR = os.path.join(MEDIA_SERVER_DIR, 'db')
@@ -181,8 +181,13 @@ def scan_library(db_path, library_id, physical_path, force=False, skip_vfs_refre
         from services.scan_problem_service import CODE_REMOTE_UNAVAILABLE
         ProblemService.resolve(CODE_REMOTE_UNAVAILABLE, 'library', library_id, db_type=db_type)
 
+    verified_rclone = verify_forced_rclone_paths(
+        db_type, library_id, target_paths, refresh=not skip_vfs_refresh,
+    ) if force and db_type in ('general', 'adult') else set()
     if not skip_vfs_refresh:
-        trigger_vfs_refresh(db_path, library_id, physical_path)
+        remaining_paths = [path for path in target_paths if path not in verified_rclone]
+        if remaining_paths:
+            trigger_vfs_refresh(db_path, library_id, '\n'.join(remaining_paths))
 
     if db_type == 'audiobook':
         print(f"[Scanner-Audiobook] 🎧 Triggering audiobook dedicated scanner pipeline for library_id={library_id}...")
@@ -319,7 +324,10 @@ def scan_library_path(
             path_scope = os.path.dirname(target_path)
         target_path = os.path.dirname(target_path)
 
-    if not skip_vfs_refresh:
+    verified_rclone = verify_forced_rclone_paths(
+        db_type, library_id, [target_path], refresh=not skip_vfs_refresh,
+    ) if force and db_type in ('general', 'adult') else set()
+    if not skip_vfs_refresh and target_path not in verified_rclone:
         trigger_vfs_refresh(db_path, library_id, target_path)
 
     if db_type == 'audiobook':

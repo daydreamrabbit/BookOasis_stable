@@ -11,6 +11,7 @@ import urllib.parse
 import json
 import base64
 import time
+from datetime import datetime
 import database
 from utils.drive_helper import is_remote_path, is_gdrive_url, is_rclone_vfs_path, get_rclone_refresh_dirs
 from utils.engine_signature import ENGINE_USER_AGENT
@@ -125,6 +126,91 @@ def resolve_rc_urls(db_type, row):
         except Exception:
             pass
     return list(dict.fromkeys(rc_urls))
+
+
+def _refresh_forced_scan_scope(db_type, library_id, mount, relative):
+    """Refresh the exact VFS subtree without using the regular scan's fallbacks."""
+    from repositories.category_repository import CategoryRepository
+
+    row = CategoryRepository.get_library_by_id(db_type, library_id)
+    for url in resolve_rc_urls(db_type, row):
+        try:
+            headers, clean_url = _rc_request_headers(url)
+
+            def call(endpoint, params, timeout):
+                request = urllib.request.Request(
+                    f"{clean_url.rstrip('/')}/{endpoint}",
+                    data=json.dumps(params).encode('utf-8'), headers=headers,
+                )
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    return json.load(response)
+
+            vfses = call('vfs/list', {}, 5).get('vfses', [])
+            matches = [fs for fs in vfses if fs.rstrip('/') == mount.rstrip('/')]
+            if len(matches) != 1:
+                continue
+            response = call('vfs/refresh', {
+                'fs': matches[0], 'dir': relative or '.', 'recursive': True,
+            }, 30)
+            if isinstance(response, dict) and not response.get('error'):
+                return True
+        except (OSError, ValueError, AttributeError):
+            continue
+    return False
+
+
+def _scan_lists_match(remote, mounted):
+    if remote.keys() != mounted.keys():
+        return False
+    for path, (size, modified, _) in remote.items():
+        local_size, local_modified, _ = mounted[path]
+        if size != local_size:
+            return False
+        if modified:
+            remote_time = datetime.fromisoformat(modified.replace('Z', '+00:00')).timestamp()
+            if abs(remote_time - int(local_modified) / 1_000_000_000) > 2:
+                return False
+    return True
+
+
+def verify_forced_rclone_paths(db_type, library_id, paths, *, refresh=True):
+    """Return the scopes independently checked against rclone before a forced scan."""
+    from services.folder_watch_service import probe
+    from services.folder_watch_sources import mounted_remote
+
+    verified = set()
+    for path in paths:
+        if is_gdrive_url(path):
+            continue
+        try:
+            location = mounted_remote(path, include_mount=True)
+        except (OSError, ValueError) as error:
+            if not is_rclone_vfs_path(path):
+                continue
+            raise RuntimeError('강제 스캔 중단: rclone 원격 경로를 확인하지 못했습니다.') from error
+        if not location:
+            continue
+        remote_path, mount, relative = location
+        try:
+            remote = probe(path, {'mode': 'rclone', 'rclone_remote': remote_path})
+            mounted = probe(path, {'mode': 'poll'})
+            if not _scan_lists_match(remote, mounted):
+                if not refresh or not _refresh_forced_scan_scope(db_type, library_id, mount, relative):
+                    raise RuntimeError(
+                        '강제 스캔 중단: rclone 원격과 마운트 목록이 다르고 캐시를 갱신하지 못했습니다. '
+                        '서재의 rclone RC 연결을 확인해 주세요.'
+                    )
+                mounted = probe(path, {'mode': 'poll'})
+                if not _scan_lists_match(remote, mounted):
+                    raise RuntimeError(
+                        '강제 스캔 중단: 갱신 후에도 rclone 원격과 마운트 목록 또는 파일 정보가 다릅니다.'
+                    )
+        except (OSError, ValueError, IndexError, OverflowError) as error:
+            raise RuntimeError(
+                '강제 스캔 중단: rclone 원격 또는 마운트 목록을 확인하지 못했습니다.'
+            ) from error
+        verified.add(path)
+    return verified
 
 
 def _rc_request_headers(rc_url):

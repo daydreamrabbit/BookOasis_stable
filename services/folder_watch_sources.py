@@ -135,7 +135,7 @@ def drive_listing(root):
     return files
 
 
-def mounted_remote(root, mountinfo_path='/proc/self/mountinfo'):
+def mounted_remote(root, mountinfo_path='/proc/self/mountinfo', *, include_mount=False):
     """Resolve each container path, including bind-mount subroots, independently."""
     import posixpath
     from utils.drive_helper import _decode_mount_token
@@ -168,10 +168,13 @@ def mounted_remote(root, mountinfo_path='/proc/self/mountinfo'):
     if not re.match(r'^[\w .-]+:', source) or source.startswith('-'):
         raise ValueError('rclone 원격 경로 자동 연결 실패. 수동 rclone 경로를 설정하세요.')
     suffix = posixpath.relpath(target, mount)
-    parts = [source.split(':', 1)[1].strip('/'), _decode_mount_token(subroot).strip('/')]
+    parts = [_decode_mount_token(subroot).strip('/')]
     if suffix != '.':
         parts.append(suffix)
-    return source.split(':', 1)[0] + ':' + '/'.join(p for p in parts if p)
+    relative = '/'.join(p for p in parts if p)
+    name, _, remote_root = source.partition(':')
+    remote = name + ':' + '/'.join(p for p in (remote_root.strip('/'), relative) if p)
+    return (remote, source, relative) if include_mount else remote
 
 
 def list_source(root, mode='auto', remote=''):
