@@ -1479,6 +1479,15 @@
     "excluded_values": "제외: {values}"
   },
   "detail": {
+    "comments": "댓글",
+    "comment_rating": "평점",
+    "comment_post": "댓글 등록",
+    "comment_failed": "댓글을 작성하지 못했습니다.",
+    "comment_exists": "이 작품에 이미 댓글을 작성했습니다.",
+    "comment_invalid": "댓글과 평점을 입력해 주세요.",
+    "comment_author": "작성자",
+    "comment_load_failed": "댓글을 불러오지 못했습니다.",
+    "more_by_author": "이 작가의 다른 도서",
     "restoring": "상세 화면을 복원하는 중입니다.",
     "more_by_author": "이 작가의 다른 도서",
     "volume_list": "단행본 목록",
@@ -3078,6 +3087,7 @@
     }
   },
   "category": {
+    "reading_summary": "내 독서 요약",
     "pin_pinned": "순서 변경 고정됨 (클릭하여 해제)",
     "pin_unpinned": "순서 변경 활성화됨 (클릭하여 고정)",
     "add_new_tooltip": "새 서재 추가",

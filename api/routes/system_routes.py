@@ -17,7 +17,7 @@ import uuid
 import datetime
 from flask import Blueprint, after_this_request, request, jsonify, session
 from api.auth import _refresh_content_rating_session, admin_required, check_adult_permission, login_required, verify_webhook_token, webhook_token_required
-from flask import render_template, current_app, send_from_directory
+from flask import render_template, current_app, send_from_directory, redirect, url_for
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from services.settings_service import DEFAULT_DASHBOARD_THEME, SettingsService
@@ -182,7 +182,11 @@ def favicon():
 @system_bp.route('/media-library', methods=['GET'])
 @login_required
 def index():
-    _refresh_content_rating_session()
+    account_error = _refresh_content_rating_session()
+    if account_error is not None:
+        return account_error
+    if 'user_id' not in session:
+        return redirect(url_for('media_api.auth.login'))
     settings = {
         'DASHBOARD_THEME': SettingsService.get_effective('DASHBOARD_THEME', session['user_id'], DEFAULT_DASHBOARD_THEME),
         'SHOW_DASHBOARD_INSIGHTS': SettingsService.get_effective('SHOW_DASHBOARD_INSIGHTS', session['user_id'], '1'),

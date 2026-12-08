@@ -2,7 +2,7 @@
 from flask import Blueprint, request, jsonify, session
 import math
 from markupsafe import escape
-from builtin_providers import RABBIT_PROVIDER_ID
+from builtin_providers import BUNDLED_READING_PROVIDERS, RABBIT_PROVIDER_ID
 
 from services.metadata_service import MetadataService
 from services.plugin_service import PluginService, SampleUpdateValidationError
@@ -120,7 +120,7 @@ def plugin_update_eligibility():
         data = plugin_json()
         plugin_id = data.get('plugin_id')
         has_plugin_id = plugin_id is not None and (not isinstance(plugin_id, str) or plugin_id.strip())
-        if has_plugin_id and plugin_id_from(plugin_id).casefold() == RABBIT_PROVIDER_ID:
+        if has_plugin_id and plugin_id_from(plugin_id).casefold() in {RABBIT_PROVIDER_ID, *BUNDLED_READING_PROVIDERS}:
             return jsonify(success=True, can_update=False, reason=_t('api.plugin_request.builtin_update'), builtin=True)
 
         version_keys = ('current_version', 'github_version')

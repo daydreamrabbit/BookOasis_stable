@@ -9,7 +9,7 @@ import traceback
 from functools import lru_cache
 from datetime import datetime
 from flask import json
-from builtin_providers import RABBIT_PROVIDER_ID, superseded_feature
+from builtin_providers import BUNDLED_READING_PROVIDERS, RABBIT_PROVIDER_ID, superseded_feature
 from utils.provider_paths import provider_path, validate_provider_id
 from utils.plugin_session_helper import resolve_plugin_sessions
 from plugin_framework.metadata_base import BaseMetadataProvider
@@ -218,6 +218,8 @@ def _catalog_settings(discovered, *, include_builtin=True, searchable_only=False
 
 
 def _provider_enabled(provider_id, settings):
+    if provider_id in BUNDLED_READING_PROVIDERS:
+        return True
     if provider_id == RABBIT_PROVIDER_ID:
         from services.plugin_service import PluginService
         return settings is not None and PluginService.is_rabbit_enabled(settings)
@@ -333,6 +335,10 @@ class MetadataFactory:
         if superseded_feature(provider_name):
             module_name = f'plugins.metadata.{provider_name}'
             raise ModuleNotFoundError(f'{provider_name} is built into the app', name=module_name)
+        if provider_name.casefold() in BUNDLED_READING_PROVIDERS:
+            name = provider_name.casefold()
+            module = importlib.import_module(f'builtin_providers.{name}.{name}')
+            return module, getattr(module, BUNDLED_READING_PROVIDERS[name])
         if provider_name.casefold() == RABBIT_PROVIDER_ID:
             from builtin_providers import rabbit
             return rabbit, rabbit.RabbitPluginsMetadataProvider
@@ -395,6 +401,8 @@ class MetadataFactory:
             return None
         if provider_name.casefold() == RABBIT_PROVIDER_ID:
             plugin_dir = os.path.join(base_dir, 'builtin_providers', 'rabbit')
+        elif provider_name.casefold() in BUNDLED_READING_PROVIDERS:
+            plugin_dir = os.path.join(base_dir, 'builtin_providers', provider_name.casefold())
         else:
             plugin_dir = provider_path(os.path.join(base_dir, 'plugins', 'metadata'), provider_name)
         if not os.path.isdir(plugin_dir):
@@ -493,11 +501,11 @@ class MetadataFactory:
         plugins_dir = os.path.join(base_dir, 'plugins', 'metadata')
         discovered = []
 
-        candidate_provider_names = [RABBIT_PROVIDER_ID]
+        candidate_provider_names = [RABBIT_PROVIDER_ID, *BUNDLED_READING_PROVIDERS]
         entries = os.listdir(plugins_dir) if os.path.isdir(plugins_dir) else ()
         for entry in entries:
             # An existing plugin volume can contain the pre-bundled Rabbit installation.
-            if entry.casefold() in (RABBIT_PROVIDER_ID, RABBIT_PROVIDER_ID + '.py'):
+            if entry.casefold().removesuffix('.py') in {RABBIT_PROVIDER_ID, *BUNDLED_READING_PROVIDERS}:
                 continue
             # Ratings and statistics are built in; an old sample copy must not add a second one.
             if superseded_feature(entry):
@@ -674,7 +682,7 @@ class MetadataFactory:
         for provider_name, target_class in discovered:
             try:
                 p_id = getattr(target_class, 'id', provider_name)
-                if p_id in seen_ids or (not include_builtin and p_id == RABBIT_PROVIDER_ID):
+                if p_id in seen_ids or (not include_builtin and p_id in {RABBIT_PROVIDER_ID, *BUNDLED_READING_PROVIDERS}):
                     continue
                 seen_ids.add(p_id)
 
@@ -708,7 +716,7 @@ class MetadataFactory:
                     'detail_view': p_detail_view,
                     'rating_widget': p_rating_widget,
                     'update_manifest': p_update_manifest,
-                    'builtin': p_id == RABBIT_PROVIDER_ID,
+                    'builtin': p_id in {RABBIT_PROVIDER_ID, *BUNDLED_READING_PROVIDERS},
                     'code_update_supported': p_id != RABBIT_PROVIDER_ID and bool(
                         isinstance(p_update_manifest, dict) and p_update_manifest.get('enabled')),
                     'admin_only': bool(p_admin_only),
@@ -771,7 +779,10 @@ class MetadataFactory:
             provider_id = cls._get_provider_name_from_env()
             
         validate_provider_id(provider_id)
-        if provider_id.casefold() == RABBIT_PROVIDER_ID:
+        if provider_id.casefold() in BUNDLED_READING_PROVIDERS:
+            provider_id = provider_id.casefold()
+            is_enabled = True
+        elif provider_id.casefold() == RABBIT_PROVIDER_ID:
             provider_id = RABBIT_PROVIDER_ID
             # A settings table may also contain thousands of per-series records.
             keys = (f'PLUGIN_ENABLED_{provider_id}', f'PLUGIN_CONFIG_{provider_id}', *_RENDERER_SETTING_KEYS)

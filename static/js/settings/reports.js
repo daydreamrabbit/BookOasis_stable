@@ -383,7 +383,7 @@ export async function loadReportList() {
 function syncReportDeleteButton() {
   const file = document.getElementById('report-file-select')?.selectedOptions[0];
   const button = document.querySelector('[data-role="reports-delete-file"]');
-  if (button) button.disabled = !file?.value || file.dataset.reportKind !== 'errors' || button.dataset.busy === '1';
+  if (button) button.disabled = !file?.value || button.dataset.busy === '1';
 }
 
 async function deleteSelectedReport(button) {

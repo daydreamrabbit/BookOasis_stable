@@ -8,7 +8,7 @@ from pathlib import Path
 import ast
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from builtin_providers import RABBIT_PROVIDER_ID, superseded_feature
+from builtin_providers import BUNDLED_READING_PROVIDERS, RABBIT_PROVIDER_ID, superseded_feature
 from utils import file_lock
 from utils.http_errors import failure_details
 from utils.i18n import _t
@@ -155,7 +155,7 @@ class PluginService:
 
         results = []
         for name in sorted(os.listdir(samples_root)):
-            if name.startswith('__') or name.casefold() == RABBIT_PROVIDER_ID or superseded_feature(name):
+            if name.startswith('__') or name.casefold() in {RABBIT_PROVIDER_ID, *BUNDLED_READING_PROVIDERS} or superseded_feature(name):
                 continue
             try:
                 plugin_dir = cls._get_sample_plugin_dir(name)

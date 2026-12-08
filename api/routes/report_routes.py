@@ -56,8 +56,13 @@ def get_library_reports(library_id):
         if request.method == 'DELETE':
             body = request.get_json(silent=True)
             filename = body.get('file') if isinstance(body, dict) else None
-            if not isinstance(filename, str) or not _SAFE_REPORT_FILENAME_RE.fullmatch(filename) or filename.startswith('task-'):
+            if not isinstance(filename, str) or not _SAFE_REPORT_FILENAME_RE.fullmatch(filename):
                 return request_rejection(400, 'report_filename_invalid', 'api.err_filename_param_invalid')
+            if filename.startswith('task-'):
+                from services.task_failure_reports import hide_task_report
+                if not hide_task_report(db_type, library_id, filename):
+                    return request_rejection(404, 'report_not_found', 'api.err_report_not_found')
+                return jsonify(success=True)
             path, _ = _resolve_report_file_path(filename)
             if os.path.basename(path) != filename or not any(os.path.basename(candidate) == filename for candidate in files):
                 return request_rejection(404, 'report_not_found', 'api.err_report_not_found')

@@ -91,14 +91,14 @@ function showLoadFailure(container, pluginId, { detail = '', reference = '', des
   });
 }
 
-export async function mountCategoryPluginUI(pluginId) {
+export async function mountCategoryPluginUI(pluginId, categoryId = `plugin_${pluginId}`) {
   const container = document.getElementById('library-plugin-custom-view');
   if (!container) return;
   const requestToken = ++pluginViewLoadToken;
 
   // 1. 플러그인 전용 본문으로 전환하되 공통 검색창과 세션 탭은 유지한다.
   switchActiveView('plugin_custom');
-  updateCurrentCategoryIndicator(`plugin_${pluginId}`);
+  updateCurrentCategoryIndicator(categoryId);
 
   if (requestToken !== pluginViewLoadToken) return;
   lastBuiltInView = null;

@@ -162,6 +162,55 @@ def submit_rating(db_type, context, rating):
     return _summary(db_type, prefix, user_id)
 
 
+def series_comments(db_type, context, submission=None):
+    from database import connection
+
+    rating_prefix, user_id = _scope(db_type, context)
+    prefix = 'series_comment:' + rating_prefix.removeprefix(KEY_PREFIXES[db_type])
+    if submission is not None:
+        raw = submission.get('text')
+        text = raw.strip() if isinstance(raw, str) else ''
+        raw_rating = submission.get('rating')
+        rating = None if isinstance(raw_rating, bool) else _rating_value(raw_rating)
+        if not text or len(text) > 2000 or rating is None:
+            raise RatingRefused('invalid_series_comment', 'detail.comment_invalid')
+        key = prefix + str(user_id)
+        value = json.dumps({'text': text, 'rating': rating}, ensure_ascii=False)
+        with connection(db_type) as conn:
+            try:
+                cursor = conn.cursor()
+                cursor.execute('INSERT OR IGNORE INTO settings (`key`, `value`) VALUES (?, ?)', (key, value))
+                if cursor.rowcount != 1:
+                    raise RatingRefused('series_comment_exists', 'detail.comment_exists', 409)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+    entries = []
+    for key, value in store.series_ratings(db_type, prefix):
+        reader = key[len(prefix):]
+        if not reader.isdecimal() or len(reader) > 19:
+            continue
+        try:
+            item = json.loads(value)
+            if not isinstance(item['text'], str) or _rating_value(item['rating']) is None:
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
+        entries.append({'text': item['text'], 'rating': item['rating'], 'user_id': int(reader)})
+    names = {}
+    reader_ids = [item['user_id'] for item in entries]
+    if reader_ids:
+        with connection('general') as conn:
+            cursor = conn.cursor()
+            for offset in range(0, len(reader_ids), 200):
+                batch = reader_ids[offset:offset+200]
+                cursor.execute('SELECT id, username FROM users WHERE id IN (' + ','.join('?' for _ in batch) + ')', tuple(batch))
+                names.update({int(row['id']): row['username'] for row in cursor.fetchall()})
+    return {'success': True, 'comments': [{**item, 'author': names.get(item['user_id'])} for item in entries],
+            'written': user_id in reader_ids}
+
+
 def sort_ratings(db_type, user_id=None):
     """One reader's own ratings for list sorting: {series hash: rating}.
 

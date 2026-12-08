@@ -114,12 +114,36 @@ export function toggleLibraryTypeCollapse() {
   applyLibraryTypeCollapseState(willCollapse);
 }
 
+let mediaAccessCheckedAt = 0;
+let mediaAccessRequest = null;
+
+export function refreshMediaMenuPermissions() {
+  if (document.hidden || mediaAccessRequest || Date.now() - mediaAccessCheckedAt < 30000) return;
+  const user = state.currentUser || window.currentUser;
+  if (!user) return;
+  mediaAccessCheckedAt = Date.now();
+  mediaAccessRequest = fetch('/api/account/media-access', {
+    cache: 'no-store', signal: AbortSignal.timeout(8000),
+  }).then(async response => {
+    if (!response.ok) return;
+    const permissions = await response.json();
+    if (!permissions.success || user !== (state.currentUser || window.currentUser)) return;
+    for (const key of ['has_audiobook_access', 'has_video_access']) {
+      if (typeof permissions[key] === 'boolean') user[key] = permissions[key];
+    }
+    applyLibraryTypeToggleVisibility();
+  }).catch(() => {}).finally(() => { mediaAccessRequest = null; });
+}
+
 export function initLibraryTypeCollapse() {
   const collapseButton = document.getElementById('btn-toggle-library-types');
   if (!collapseButton) return;
 
   if (!libraryTypeCollapseInitialized) {
     libraryTypeCollapseInitialized = true;
+    window.addEventListener('focus', refreshMediaMenuPermissions);
+    document.addEventListener('visibilitychange', refreshMediaMenuPermissions);
+    refreshMediaMenuPermissions();
     libraryTypeCollapseMediaQuery = typeof window.matchMedia === 'function'
       ? window.matchMedia('(max-width: 1200px)')
       : null;

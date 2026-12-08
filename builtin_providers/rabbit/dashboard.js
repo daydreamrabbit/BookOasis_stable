@@ -1,11 +1,12 @@
 (function (pluginId, shadowRoot, items) {
   const dbType = (items || []).find(item => item.db_type)?.db_type || window.currentLibraryType || 'general';
   const coverRatioModule = import('/static/js/series_cover_ratio.js');
-  const tabs = shadowRoot.querySelector('[data-role="library-tabs"]');
   const row = shadowRoot.querySelector('[data-role="book-row"]');
-  const previous = shadowRoot.querySelector('[data-scroll="left"]');
-  const next = shadowRoot.querySelector('[data-scroll="right"]');
-  if (!tabs || !row || !previous || !next) return;
+  if (!row) return;
+  const layouts = new Map([
+    ['row', '기본 줄'], ['shelf', '책장선반'], ['rank', '순위형'],
+    ['timeline', '날짜별 타임라인'], ['book3d', '3D책'], ['mosaic', '모자이크'],
+  ]);
 
   // 빈 상태 안내 (한국어/영어). 표시할 라이브러리는 설정의 ‘작품 정보 › 홈 화면 신규 도서’에서 고른다.
   // 메뉴 이름은 앱 언어팩의 것을 그대로 써서 실제 화면과 어긋나지 않게 하고, 언어팩이 없을 때만 아래 이름을 쓴다.
@@ -117,34 +118,6 @@
       event.stopImmediatePropagation();
     }, true);
   }
-  enableDragScroll(tabs);
-  enableDragScroll(row);
-
-  let activeIndex = 0;
-  let tabScrollPosition = null;
-
-  function captureScrollPosition() {
-    const mainContent = document.querySelector('.library-main-content');
-    return {
-      mainContent,
-      mainTop: mainContent?.scrollTop ?? 0,
-      pageX: window.scrollX,
-      pageY: window.scrollY,
-    };
-  }
-
-  tabs.addEventListener('pointerdown', event => {
-    const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('[data-library-index]')) {
-      tabScrollPosition = captureScrollPosition();
-    }
-  }, true);
-
-  function updateNavigation() {
-    previous.disabled = row.scrollLeft <= 1;
-    next.disabled = row.scrollLeft + row.clientWidth >= row.scrollWidth - 1;
-  }
-
   function fallbackCover(book, title) {
     const params = new URLSearchParams({
       title: title || '제목 없음',
@@ -176,6 +149,7 @@
     const card = document.createElement('article');
     card.className = 'book-card';
     card.tabIndex = 0;
+    card.title = title;
     card.setAttribute('aria-label', `작품 상세 보기: ${title}`);
     card.dataset.seriesName = seriesName;
     card.dataset.libraryId = libraryId;
@@ -220,79 +194,78 @@
 
     cover.append(overlay, image, readButton);
     info.appendChild(heading);
+    if (book.genre) {
+      const genre = document.createElement('div');
+      genre.className = 'rabbit-recent-books__genre';
+      genre.textContent = String(book.genre);
+      info.append(genre);
+    }
     card.append(cover, info);
     return card;
   }
 
-  function selectLibrary(index, focusTab = false, preserveScroll = true) {
-    const scrollPosition = preserveScroll ? (tabScrollPosition || captureScrollPosition()) : null;
-    tabScrollPosition = null;
-    activeIndex = index;
-    const library = libraries[index];
-    tabs.querySelectorAll('[role="tab"]').forEach((tab, tabIndex) => {
-      const selected = tabIndex === index;
-      tab.setAttribute('aria-selected', selected ? 'true' : 'false');
-      tab.tabIndex = selected ? 0 : -1;
-      if (selected && focusTab) tab.focus();
-    });
-
+  function renderLibraries() {
+    const scroll = new Map(Array.from(row.querySelectorAll('[data-shelf-id]'),
+      shelf => [shelf.dataset.shelfId, shelf.scrollLeft]));
     row.replaceChildren();
-    row.scrollLeft = 0;
-    row.setAttribute('aria-labelledby', `rabbit-library-tab-${index}`);
-    const books = Array.isArray(library.books) ? library.books : [];
-    if (!books.length) {
-      row.appendChild(emptyMessage('library'));
-    } else {
-      books.forEach(book => row.appendChild(createCard(book, library)));
+    if (!libraries.length) {
+      row.append(emptyMessage('setup'));
+      return;
     }
-    updateNavigation();
-
-    if (scrollPosition) {
-      requestAnimationFrame(() => {
-        if (scrollPosition.mainContent?.isConnected) {
-          scrollPosition.mainContent.scrollTop = scrollPosition.mainTop;
-        }
-        if (window.scrollX !== scrollPosition.pageX || window.scrollY !== scrollPosition.pageY) {
-          window.scrollTo(scrollPosition.pageX, scrollPosition.pageY);
-        }
+    for (const library of libraries) {
+      const section = document.createElement('section');
+      section.className = 'rabbit-recent-books__section';
+      const header = document.createElement('header');
+      const heading = document.createElement('h4');
+      heading.textContent = library.name;
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.textContent = '서재 열기';
+      open.addEventListener('click', async () => {
+        const {selectCategory} = await import('/static/js/category_navigation.js');
+        if (shadowRoot.host.isConnected) await selectCategory(String(library.library_id));
       });
+      const style = document.createElement('select');
+      style.setAttribute('aria-label', library.name + ' 표시 스타일');
+      for (const [value, label] of layouts) style.add(new Option(label, value));
+      const key = 'kiwiki.home.recent-layout.' + dbType + '.' + library.library_id;
+      try { style.value = localStorage.getItem(key) || 'row'; } catch {}
+      if (!layouts.has(style.value)) style.value = 'row';
+      const shelf = document.createElement('div');
+      shelf.className = 'rabbit-recent-books__row';
+      shelf.dataset.shelfId = String(library.library_id);
+      shelf.tabIndex = 0;
+      function applyLayout() {
+        shelf.dataset.layout = style.value;
+      }
+      style.addEventListener('change', () => {
+        applyLayout();
+        try { localStorage.setItem(key, style.value); } catch {}
+      });
+      applyLayout();
+      header.append(heading, open, style);
+      for (const [direction, label, symbol] of [[-1, '이전 도서', '‹'], [1, '다음 도서', '›']]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = symbol;
+        button.setAttribute('aria-label', label);
+        button.addEventListener('click', () => shelf.scrollBy({left: direction * shelf.clientWidth * .8}));
+        header.append(button);
+      }
+      if (!library.books.length) shelf.append(emptyMessage('library'));
+      library.books.forEach((book, index) => {
+        const card = createCard(book, library);
+        card.dataset.rank = String(index + 1);
+        card.dataset.addedDate = book.pubDate || '';
+        shelf.append(card);
+      });
+      section.append(header, shelf);
+      row.append(section);
+      shelf.scrollLeft = scroll.get(shelf.dataset.shelfId) || 0;
+      enableDragScroll(shelf);
     }
   }
-
-  if (!libraries.length) {
-    row.appendChild(emptyMessage('setup'));
-    previous.disabled = true;
-    next.disabled = true;
-    return;
-  }
-
-  function renderTabs() {
-    tabs.replaceChildren();
-    libraries.forEach((library, index) => {
-      const tab = document.createElement('button');
-      tab.type = 'button';
-      tab.className = 'rabbit-recent-books__tab';
-      tab.id = `rabbit-library-tab-${index}`;
-      tab.setAttribute('role', 'tab');
-      tab.setAttribute('aria-controls', 'rabbit-library-books');
-      tab.setAttribute('aria-selected', index === 0 ? 'true' : 'false');
-      tab.tabIndex = index === 0 ? 0 : -1;
-      tab.dataset.libraryIndex = String(index);
-
-      const name = document.createElement('span');
-      name.textContent = String(library.name || `라이브러리 ${index + 1}`);
-      const count = document.createElement('span');
-      count.className = 'rabbit-recent-books__count';
-      count.textContent = String(Array.isArray(library.books) ? library.books.length : 0);
-      tab.append(name, count);
-      tabs.appendChild(tab);
-    });
-  }
-
-  row.id = 'rabbit-library-books';
-  renderTabs();
-  selectLibrary(0, false, false);
-  row.addEventListener('scroll', updateNavigation, { passive: true });
+  renderLibraries();
 
   // The host refreshes its own new-books row after a scan, but keeps plugin
   // widgets mounted. Requery only when that row receives a new data snapshot.
@@ -331,24 +304,9 @@
           || !data?.success || !Array.isArray(data.items)) return;
       const signature = JSON.stringify(data.items);
       if (signature === itemsSignature) return;
-      const previousLibraryId = String(libraries[activeIndex]?.library_id ?? '');
-      const previousScroll = row.scrollLeft;
       itemsSignature = signature;
       groupItems(data.items);
-      renderTabs();
-      if (!libraries.length) {
-        row.replaceChildren(emptyMessage('setup'));
-        previous.disabled = true;
-        next.disabled = true;
-        return;
-      }
-      const nextIndex = Math.max(0, libraries.findIndex(library =>
-        String(library.library_id) === previousLibraryId));
-      selectLibrary(nextIndex, false, false);
-      if (String(libraries[nextIndex].library_id) === previousLibraryId) {
-        row.scrollLeft = previousScroll;
-        updateNavigation();
-      }
+      renderLibraries();
     } catch (error) {
       if (error.name !== 'AbortError') console.warn('[Rabbit widget] 신규 도서 갱신 실패:', error);
     }
@@ -379,21 +337,6 @@
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
 
-    const tab = target.closest('[data-library-index]');
-    if (tab) {
-      selectLibrary(Number(tab.dataset.libraryIndex));
-      return;
-    }
-
-    const nav = target.closest('[data-scroll]');
-    if (nav) {
-      const direction = nav.dataset.scroll === 'left' ? -1 : 1;
-      // 운영체제의 '동작 줄이기'를 켰으면 부드럽게 넘기지 않고 바로 옮긴다(앱의 static/js/utils/motion.js와 같은 기준).
-      const reduceMotion = !!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
-      row.scrollBy({ left: direction * row.clientWidth * 0.7, behavior: reduceMotion ? 'auto' : 'smooth' });
-      return;
-    }
-
     const card = target.closest('.book-card');
     if (!card) return;
 
@@ -423,14 +366,6 @@
   shadowRoot.addEventListener('keydown', event => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
-
-    const tab = target.closest('[data-library-index]');
-    if (tab && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      event.preventDefault();
-      const offset = event.key === 'ArrowLeft' ? -1 : 1;
-      selectLibrary((activeIndex + offset + libraries.length) % libraries.length, true);
-      return;
-    }
 
     const card = target.closest('.book-card');
     if (card && target === card && (event.key === 'Enter' || event.key === ' ')) {

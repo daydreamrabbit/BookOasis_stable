@@ -284,14 +284,21 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
       let initialDetailData = null;
       if (pluginDetailBundle?.initial_data_mode) {
         const bookId = String(initialDetailBookId || '');
-        const prepared = await preparedPromise;
-        if (requestSerial !== detailRequestSerial) return;
         const seriesIdentity = meta.series_name || safeSeriesName;
         const sameIdentity = !builtinDetail || (
           Number(activeLibId) === Number(actualLibraryId) && (!bookLibrary || seriesIdentity === safeSeriesName)
         );
+        // A different volume within this verified edition can supply the same integrated payload.
+        // If the speculative request is for another edition, start the correct request immediately.
+        const clickedBookId = String(representativeBookId || '');
+        const canReusePrepared = sameIdentity && (
+          clickedBookId === bookId || (builtinDetail && bookLibrary &&
+            books.some(book => String(book.id) === clickedBookId))
+        );
         try {
-          if (prepared?.bookId === bookId && sameIdentity) {
+          const prepared = canReusePrepared ? await preparedPromise : null;
+          if (requestSerial !== detailRequestSerial) return;
+          if (prepared) {
             if (prepared.error) throw prepared.error;
             initialDetailData = prepared.data;
           } else {
@@ -395,6 +402,16 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
       switchActiveView('detail');
       if (!pluginDetailBundle) focusCoreDetailTitleWhenLost(detailView);
       updateCurrentCategoryIndicator(actualLibraryId);
+      if (bookLibrary && initialDetailBookId) {
+        import('./series_comments.js').then(module => {
+          if (requestSerial === detailRequestSerial) {
+            module.mountSeriesComments(detailView, requestType, actualLibraryId, initialDetailBookId);
+          }
+        }).catch(() => {});
+      }
+      if (data.detail_author_key && state.bookRecommendEnabled !== false) {
+        mountAuthorBooks(detailView, requestType, data.detail_author_key, actualLibraryId, safeSeriesName);
+      }
 
       // 도서 상세 사이드바 위젯(플러그인) 로드 - 본문 렌더링을 막지 않도록 논블로킹으로 로드.
       // 예전엔 "이 작가의 다른 도서"가 코어에 하드코딩돼 있었으나, 플러그인 개발자들이
@@ -418,7 +435,7 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
 
           let sectionsRendered = 0;
           res.widgets.forEach((widget) => {
-            if (!Array.isArray(widget.items) || widget.items.length === 0) return;
+            if (widget.id === 'author_other_books' || !Array.isArray(widget.items) || widget.items.length === 0) return;
 
             const section = document.createElement('div');
             section.className = 'detail-sidebar-widget-section';
@@ -723,6 +740,51 @@ function escapeHtml(str) {
 // - item_type: 'metric' -> 도서와 무관한 자유 형식 카드 (예: "이 도서 무드 음악")
 // - link(외부 URL) -> 새 탭으로 여는 단순 링크 카드
 // - book_id/series_name -> 코어 도서로 연결되는 카드(클릭 시 상세 이동, "이어읽기" 지원)
+function mountAuthorBooks(detailView, type, authorKey, libraryId, series) {
+  const anchor = detailView.querySelector('[data-recommendation-section], #meta-recommend-section');
+  if (!anchor) return;
+  const section = document.createElement('section');
+  section.className = 'detail-author-books';
+  section.hidden = true;
+  const title = document.createElement('h2');
+  title.textContent = i18n.t('detail.more_by_author');
+  const cards = document.createElement('div');
+  cards.className = 'ds-books detail-author-books-grid';
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'btn-toggle';
+  more.textContent = i18n.t('detail.summary_more');
+  section.append(title, cards, more);
+  anchor.after(section);
+  let page = 1;
+  let busy = false;
+  async function load() {
+    if (busy) return;
+    busy = true;
+    more.disabled = true;
+    try {
+      const result = await api.fetchBooksList({type, libraryId: 'all', page, limit: 30,
+        sort: 'asc', authorKey, readFilter: '', redirectOnUnauthorized: false});
+      if (!section.isConnected || !result.success) return;
+      for (const item of result.series || []) {
+        if (String(item.library_id) === String(libraryId) && item.series_name === series) continue;
+        cards.append(renderDetailSidebarWidgetItem({...item,
+          book_id: item.representative_book_id || item.id, cover: item.cover_image}, libraryId));
+      }
+      more.hidden = !result.has_more;
+      section.hidden = !cards.childElementCount && !result.has_more;
+      page++;
+    } catch (error) {
+      console.debug('[Detail] 작가 도서 조회 실패', error);
+    } finally {
+      busy = false;
+      more.disabled = false;
+    }
+  }
+  more.addEventListener('click', load);
+  void load();
+}
+
 function renderDetailSidebarWidgetItem(item, fallbackLibraryId) {
   if (item && (item.item_type === 'metric' || item.metric)) {
     const el = document.createElement('div');

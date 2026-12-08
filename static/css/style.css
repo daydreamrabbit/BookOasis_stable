@@ -7016,3 +7016,29 @@ body {
 }
 .trash-result-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .trash-result-dialog form { display: flex; justify-content: flex-end; }
+
+.detail-author-books { margin-block: 1.25rem; }
+.detail-author-books-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 125px), 1fr));
+  gap: .75rem;
+}
+.series-comments { margin-block: 1rem; }
+.series-comments-cards {
+  display: flex; gap: .7rem; overflow-x: auto; scroll-snap-type: x proximity;
+  cursor: grab;
+}
+.series-comments-cards[hidden] { display: none; }
+.series-comments-cards article {
+  flex: 0 0 min(85%, 18rem); scroll-snap-align: start;
+  border: 1px solid var(--app-border); border-radius: 8px; padding: .75rem;
+  background: var(--app-bg-card); overflow-wrap: anywhere;
+}
+.series-comments-cards article span { margin-inline-start: .5rem; }
+.series-comments-cards article p { white-space: pre-wrap; margin-block: .5rem 0; }
+.series-comments form:not([hidden]) { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.series-comments textarea { flex: 1 0 100%; min-height: 4rem; }
+.series-comment-avatar {
+  width: 1.6rem; height: 1.6rem; object-fit: cover; border-radius: 50%;
+  margin-inline-end: .45rem; vertical-align: middle;
+}

@@ -980,7 +980,8 @@ export async function selectCategory(id, skipHistory = false, options = {}) {
     id = 'home';
   }
   // The statistics plugin's old category tab (saved as the last view) opens the built-in view.
-  if (id === 'plugin_stats_dashboard') id = 'stats';
+  if (id === 'plugin_stats_dashboard' || id === 'plugin_statistics') id = 'stats';
+  if (id === 'plugin_my_reading_summary') id = 'reading_summary';
   if (id === 'stats' && state.statsEnabled === false) {
     id = 'home';
   }
@@ -1161,6 +1162,10 @@ export async function selectCategory(id, skipHistory = false, options = {}) {
   } else if (id === 'plugins') {
     switchActiveView('plugins');
     loadDashboardPlugins();
+  } else if (id === 'reading_summary') {
+    mountCategoryPluginUI('my_reading_summary', id);
+  } else if (id === 'stats' && state.currentUser?.role === 'admin') {
+    mountCategoryPluginUI('statistics', id);
   } else if (id === 'stats') {
     import('./stats_view.js').then(async (mod) => {
       statsViewModule = mod;

@@ -845,6 +845,8 @@ export async function loadLibraries() {
       if (isStatsMenuVisible()) {
         html += `<li class="menu-item ${state.currentLibraryId === 'stats' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-stats" data-id="stats" data-category-id="stats"><i aria-hidden="true" class="fa-solid fa-chart-column" style="color: var(--app-accent);"></i> ${escapeHtml(tStats)}</li>`;
       }
+      const summaryTitle = window.i18n?.t?.('category.reading_summary') || '내 독서 요약';
+      html += `<li class="menu-item ${state.currentLibraryId === 'reading_summary' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" data-id="reading_summary" data-category-id="reading_summary"><i aria-hidden="true" class="fa-solid fa-calendar-days"></i> ${escapeHtml(summaryTitle)}</li>`;
       html += `<li class="menu-item ${state.currentLibraryId === 'plugins' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-plugins" data-id="plugins" data-category-id="plugins"><i aria-hidden="true" class="fa-solid fa-puzzle-piece" style="color: #38bdf8;"></i> ${tPlugins}</li>`;
       if (state.showSidebarCategoryAll !== false) {
         html += `<li class="menu-item ${state.currentLibraryId === 'all' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-all" data-id="all" data-category-id="all"><i aria-hidden="true" class="fa-solid fa-layer-group"></i> ${tAll}</li>`;

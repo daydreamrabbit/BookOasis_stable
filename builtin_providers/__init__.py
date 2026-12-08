@@ -1,6 +1,10 @@
 """Providers shipped with the Kiwiki application image."""
 
 RABBIT_PROVIDER_ID = "rabbit_plugins"
+BUNDLED_READING_PROVIDERS = {
+    "statistics": "StatisticsMetadataProvider",
+    "my_reading_summary": "MyReadingSummaryProvider",
+}
 
 # Sample plugins whose function the application now provides itself.  Discovery,
 # sample install and sample update skip them so an upgraded plugin volume never
@@ -8,6 +12,7 @@ RABBIT_PROVIDER_ID = "rabbit_plugins"
 # left in place (removing plugins needs the operator).
 SUPERSEDED_PLUGIN_IDS = {
     "book_rating": "ratings",
+    "author_other_books": "author_books",
     "stats_dashboard": "statistics",
 }
 

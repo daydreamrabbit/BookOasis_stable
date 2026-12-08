@@ -12,6 +12,8 @@ class FailureReports(unittest.TestCase):
     c.cursor().execute('CREATE DATABASE IF NOT EXISTS failure_report_test');c.commit()
   with contextlib.closing(self.connection()) as c:
    cur=c.cursor();cur.execute('DROP TABLE IF EXISTS scan_history');cur.execute('CREATE TABLE scan_history (id INTEGER PRIMARY KEY,task_type VARCHAR(40),status VARCHAR(20),kwargs TEXT,started_at VARCHAR(30),finished_at VARCHAR(30),error_message TEXT)')
+   cur.execute('CREATE TABLE IF NOT EXISTS settings (`key` VARCHAR(255) PRIMARY KEY, `value` TEXT)')
+   cur.execute("DELETE FROM settings WHERE `key` LIKE 'scan_report_hidden:%'")
    rows=[(1,'folder_watch','failed',json.dumps({'db_type':'general','library_id':2}),'2026-11-04 04:40:46','2026-11-04 04:40:52','대기 중 파일이 다시 변경되었습니다. 안정화 후 재시도합니다.\nTraceback (most recent call last):\nSECRET'),(2,'library_scan','failed',json.dumps({'db_type':'adult','library_id':2}),'2026-11-04','2026-11-04','성인 오류'),(3,'folder_watch','completed',json.dumps({'db_type':'general','library_id':2}),'2026-11-04','2026-11-04',None),(4,'folder_watch','failed','broken json','2026-11-04','2026-11-04','bad'),(5,'library_scan','cancelled',json.dumps({'library_id':2}),'2026-11-04','2026-11-04',None)]
    ph='%s' if self.maria else '?';cur.executemany('INSERT INTO scan_history VALUES ('+','.join([ph]*7)+')',rows);c.commit()
   self.patches=[patch.object(service.database,'is_mariadb_mode',return_value=self.maria),patch.object(service.database,'connection',side_effect=lambda db:self.context())]
@@ -56,7 +58,13 @@ class FailureReports(unittest.TestCase):
    self.assertEqual(c.get('/api/media/libraries/2/reports?type=invalid').status_code,400)
    self.assertEqual(c.delete('/api/media/libraries/3/reports', json={'file': file.name}).status_code,404)
    self.assertEqual(c.delete('/api/media/libraries/2/reports', json={'file': '../'+file.name}).status_code,400)
-   self.assertEqual(c.delete('/api/media/libraries/2/reports', json={'file': 'task-general-2-1.json'}).status_code,400)
+   self.assertEqual(c.delete('/api/media/libraries/2/reports?type=adult', json={'file': 'task-general-2-1.json'}).status_code,404)
+   self.assertEqual(c.delete('/api/media/libraries/2/reports', json={'file': 'task-general-2-1.json'}).status_code,200)
+   self.assertEqual(c.get('/api/media/libraries/reports/view?file=task-general-2-1.json').status_code,404)
+   with contextlib.closing(self.connection()) as conn:
+    cur = conn.cursor()
+    cur.execute('SELECT id FROM scan_history WHERE id=1')
+    self.assertIsNotNone(cur.fetchone())
    self.assertEqual(c.delete('/api/media/libraries/2/reports', json={'file': file.name}).status_code,200)
    self.assertFalse(file.exists())
 

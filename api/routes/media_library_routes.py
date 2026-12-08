@@ -322,15 +322,38 @@ def get_media_detail():
             content_rating_max=session.get('content_rating_max', 18),
         )
         response = {**detail, "books": [display_detail_book(book) for book in detail["books"]]}
+        if db_type in ('general', 'adult') and detail['books']:
+            from repositories.series_search_query import normalize_author_key
+            author = (detail.get('meta') or {}).get('author')
+            response['detail_author_key'] = normalize_author_key(author) if author and author != '-' else ''
         return jsonify(success=True, **response)
     except Exception as e:
         return query_failure(e)
+
+@media_library_routes_bp.route('/api/media/detail/comments', methods=['GET', 'POST'])
+@login_required
+def get_or_post_series_comments():
+    from services.rating_service import RatingRefused, series_comments
+
+    db_type = request.args.get('type', 'general')
+    if db_type not in ('general', 'adult') or not check_adult_permission(db_type):
+        return request_rejection(403, 'media_access_forbidden', 'api.err_no_adult_access')
+    submission = request.get_json(silent=True) if request.method == 'POST' else None
+    if request.method == 'POST' and not isinstance(submission, dict):
+        return request_rejection(400, 'invalid_series_comment', 'detail.comment_invalid')
+    try:
+        return jsonify(series_comments(db_type, request.args, submission))
+    except RatingRefused as error:
+        return request_rejection(error.status, error.code, error.message_key)
+    except Exception as error:
+        return query_failure(error)
+
 
 @media_library_routes_bp.after_request
 def private_reader_response(response):
     endpoint = (request.endpoint or '').rsplit('.', 1)[-1]
     if endpoint in (
-        'get_media_detail', 'get_media_card_info', 'get_smart_recommendations',
+        'get_media_detail', 'get_or_post_series_comments', 'get_media_card_info', 'get_smart_recommendations',
         'get_media_list', 'get_media_list_totals', 'get_media_all_list',
         'get_media_selection_range', 'get_media_list_jump_position', 'get_media_history',
     ):

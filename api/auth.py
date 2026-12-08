@@ -531,6 +531,23 @@ def change_password():
     return jsonify({'success': True, 'message': _t('api.password_changed_success')})
 
 
+@auth_bp.route('/api/account/media-access', methods=['GET'])
+@login_required
+def get_account_media_access():
+    error = _refresh_content_rating_session()
+    if error is not None:
+        return error
+    if 'user_id' not in session:
+        return _login_needed()
+    response = jsonify(success=True, **{
+        key: session.get(key) in (1, '1', True)
+        for key in ('has_audiobook_access', 'has_video_access')
+    })
+    response.cache_control.private = True
+    response.cache_control.no_store = True
+    return response
+
+
 def _profile_rejected(code, status=400):
     reference = request_reference()
     response = jsonify(success=False, error=_t(f'api.profile_request.{code}'), error_code=code, error_id=reference)

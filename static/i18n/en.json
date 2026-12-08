@@ -1479,6 +1479,15 @@
     "excluded_values": "Excluded: {values}"
   },
   "detail": {
+    "comments": "Comments",
+    "comment_rating": "Rating",
+    "comment_post": "Post comment",
+    "comment_failed": "Could not post your comment.",
+    "comment_exists": "You have already commented on this series.",
+    "comment_invalid": "Enter a comment and choose a rating.",
+    "comment_author": "Reader",
+    "comment_load_failed": "Could not load comments.",
+    "more_by_author": "More by this author",
     "restoring": "Restoring the details view...",
     "more_by_author": "More by This Author",
     "volume_list": "Volume List",
@@ -3078,6 +3087,7 @@
     }
   },
   "category": {
+    "reading_summary": "My reading summary",
     "pin_pinned": "Order pinned (Click to unpin)",
     "pin_unpinned": "Order changeable (Click to pin)",
     "add_new_tooltip": "Add library",

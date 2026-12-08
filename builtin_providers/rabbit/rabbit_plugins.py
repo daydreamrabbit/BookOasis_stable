@@ -7036,7 +7036,7 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
 
         items = []
         query = (
-            'SELECT id, library_id, title, title_alias, series_name, series_alias, author, publisher, '
+            'SELECT id, library_id, title, title_alias, series_name, series_alias, author, publisher, genre, '
             'cover_image, cover_updated_at, file_format, total_pages, created_at FROM books '
             'WHERE library_id = ? AND COALESCE(is_deleted, 0) = 0 '
             'ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?'
@@ -7078,6 +7078,7 @@ class RabbitPluginsMetadataProvider(BaseMetadataProvider):
                     'series_alias': row.get('series_alias') or '',
                     'author': row.get('author') or '',
                     'publisher': row.get('publisher') or '',
+                    'genre': row.get('genre') or '',
                     'pubDate': str(row.get('created_at') or '')[:10],
                     'cover': cover,
                     'file_format': row.get('file_format') or '',

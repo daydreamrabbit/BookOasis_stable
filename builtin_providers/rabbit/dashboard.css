@@ -311,3 +311,24 @@
   .rabbit-recent-books *, .rabbit-recent-books *::before, .rabbit-recent-books *::after { transition-duration: 0.01ms !important; transition-delay: 0s !important; }
   .rabbit-recent-books__row { scroll-behavior: auto; }
 }
+
+.rabbit-recent-books__section + .rabbit-recent-books__section { margin-top: 1.4rem; }
+.rabbit-recent-books__section header { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin-bottom: .6rem; }
+.rabbit-recent-books__section header h4 { margin: 0 auto 0 0; }
+.rabbit-recent-books__section header :is(button, select) {
+  font: inherit; padding: .35rem .6rem; border-radius: 6px; color: inherit;
+  background: var(--app-bg-card); border: 1px solid var(--app-border);
+}
+.rabbit-recent-books__row:not([data-layout="row"]) .book-card-info { display: none; }
+.rabbit-recent-books__genre { color: var(--app-text-secondary); font-size: .78rem; }
+.rabbit-recent-books__row[data-layout="shelf"] { border-bottom: 6px solid var(--app-border); }
+.rabbit-recent-books__row:is([data-layout="rank"], [data-layout="timeline"]) .book-card::before {
+  display: block; padding: .25rem; color: var(--app-text-secondary); font-size: .78rem;
+}
+.rabbit-recent-books__row[data-layout="rank"] .book-card::before { content: "#" attr(data-rank); }
+.rabbit-recent-books__row[data-layout="timeline"] .book-card::before { content: attr(data-added-date); }
+.rabbit-recent-books__row[data-layout="book3d"] .book-card-cover {
+  transform: perspective(450px) rotateY(-11deg); box-shadow: 5px 4px 0 var(--app-border);
+}
+.rabbit-recent-books__row[data-layout="mosaic"] { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+.rabbit-recent-books__row[data-layout="mosaic"] .book-card { width: auto; max-width: none; }
