@@ -123,7 +123,7 @@ function initReportsDelegation() {
 
   document.addEventListener('click', (event) => {
     const target = event && event.target && typeof event.target.closest === 'function'
-      ? event.target.closest('[data-role="reports-history-refresh"], [data-role="report-page"], [data-role="reports-delete-file"]')
+      ? event.target.closest('[data-role="reports-history-refresh"], [data-role="report-page"], [data-role="reports-delete-file"], [data-role="reports-delete-history"]')
       : null;
     if (!target) return;
 
@@ -131,6 +131,10 @@ function initReportsDelegation() {
     const role = target.getAttribute('data-role');
     if (role === 'reports-delete-file') {
       void deleteSelectedReport(target);
+      return;
+    }
+    if (role === 'reports-delete-history') {
+      void deleteScanHistory(target);
       return;
     }
     if (role === 'reports-history-refresh') {
@@ -278,10 +282,27 @@ function scanHistoryRow(item) {
       <td style="padding: 0.8rem 1rem; text-align: center; color: var(--app-text-muted); font-family: monospace; font-size: 0.8rem;">${startedAt}</td>
       <td style="padding: 0.8rem 1rem; text-align: center; color: var(--app-text-muted); font-family: monospace; font-size: 0.8rem;">${finishedAt}</td>
       <td style="padding: 0.8rem 1rem; text-align: center;">${triggerBadge}</td>
-      <td style="padding: 0.8rem 1rem; text-align: center; font-size: 0.8rem;">${statusBadge}</td>
+      <td style="padding: 0.8rem 1rem; text-align: center; font-size: 0.8rem;">${statusBadge}
+        ${item.finished_at && ['completed', 'failed', 'cancelled'].includes(item.status)
+          ? `<button type="button" class="btn-toggle" data-role="reports-delete-history" data-history-id="${escapeReportText(item.id)}">${escapeReportText(i18n.t('common.delete'))}</button>` : ''}
+      </td>
     </tr>
     ${item.failure_reason ? `<tr class="scan-history-failure-reason"><td colspan="6" style="padding:.5rem 1rem 1rem;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--app-text-secondary)">${historyText('cause', '원인')}: ${escapeReportText(item.failure_reason)}${referenceLine}</td></tr>` : ''}
   `;
+}
+
+async function deleteScanHistory(button) {
+  if (button.disabled || !confirm(reportText('settings.report_delete_confirm', '선택한 스캔 이력을 삭제할까요?'))) return;
+  button.disabled = true;
+  try {
+    const result = await api.requestJson('/api/media/scan-history/' + encodeURIComponent(button.dataset.historyId), {method: 'DELETE'});
+    if (!result.success) throw Object.assign(new Error(), result);
+    await loadScanHistory();
+  } catch (error) {
+    showReportFailure('settings.report_delete_failed', '스캔 이력을 삭제하지 못했습니다.', error);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // scanHistoryView를 지금 언어로 그린다.

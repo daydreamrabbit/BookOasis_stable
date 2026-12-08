@@ -330,7 +330,7 @@ def get_media_detail():
     except Exception as e:
         return query_failure(e)
 
-@media_library_routes_bp.route('/api/media/detail/comments', methods=['GET', 'POST'])
+@media_library_routes_bp.route('/api/media/detail/comments', methods=['GET', 'POST', 'DELETE'])
 @login_required
 def get_or_post_series_comments():
     from services.rating_service import RatingRefused, series_comments
@@ -342,7 +342,7 @@ def get_or_post_series_comments():
     if request.method == 'POST' and not isinstance(submission, dict):
         return request_rejection(400, 'invalid_series_comment', 'detail.comment_invalid')
     try:
-        return jsonify(series_comments(db_type, request.args, submission))
+        return jsonify(series_comments(db_type, request.args, submission, delete=request.method == 'DELETE'))
     except RatingRefused as error:
         return request_rejection(error.status, error.code, error.message_key)
     except Exception as error:

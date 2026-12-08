@@ -94,6 +94,7 @@ export function switchActiveView(viewName) {
   // 2. 요청한 뷰 영역만 선택 활성화 및 정렬 버튼 조율
   switch (viewName) {
     case 'dashboard':
+      syncTableModeUi();
       if (dashboardView) dashboardView.style.display = 'flex';
       if (btnSort) btnSort.style.display = 'none';
       break;

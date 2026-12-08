@@ -492,6 +492,10 @@
     "change_failed": "Could not change the password."
   },
   "settings": {
+    "ui_font_body_label": "Body font",
+    "ui_font_title_label": "Title font",
+    "ui_font_body_size": "Body font size",
+    "ui_font_title_size": "Title font size",
     "ui_typography": "Interface typography on this browser",
     "ui_font_family": "Font",
     "ui_font_default": "Default",
@@ -1479,6 +1483,9 @@
     "excluded_values": "Excluded: {values}"
   },
   "detail": {
+    "comment_placeholder": "Share what you thought of this series.",
+    "comment_delete_confirm": "Delete your comment?",
+    "comment_delete_failed": "Could not delete the comment.",
     "comments": "Comments",
     "comment_rating": "Rating",
     "comment_post": "Post comment",

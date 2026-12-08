@@ -9,7 +9,7 @@ from services.content_rating_service import ContentRatingService
 from api.auth import admin_required, check_adult_permission
 from api.helpers.validation import parse_media_id
 from api.query_errors import database_busy
-from utils.http_errors import failure_response, protect_reference
+from utils.http_errors import failure_response, protect_reference, request_rejection
 from utils.i18n import _t
 from utils.media_types import MEDIA_DB_TYPES
 from utils.request_reference import request_reference
@@ -631,6 +631,20 @@ def trigger_all_libraries_scan():
         )
     except Exception as error:
         return _scan_failed(error, 'scan_all_failed', queued_count=queued, skipped_count=skipped)
+
+
+@scan_bp.route('/api/media/scan-history/<int:history_id>', methods=['DELETE'])
+@admin_required
+def hide_scan_history_api(history_id):
+    from repositories.scan_history import hide_scan_history
+    if not 0 < history_id <= 2**63 - 1:
+        return request_rejection(400, 'invalid_scan_history_id', 'api.err_filename_param_invalid')
+    try:
+        if not hide_scan_history(history_id):
+            return request_rejection(404, 'scan_history_not_found', 'api.err_report_not_found')
+        return jsonify(success=True)
+    except Exception as error:
+        return failure_response(error, 500, 'scan_history_delete_failed', 'settings.report_delete_failed')
 
 
 @scan_bp.route('/api/media/scan-history', methods=['GET'])

@@ -332,3 +332,18 @@
 }
 .rabbit-recent-books__row[data-layout="mosaic"] { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
 .rabbit-recent-books__row[data-layout="mosaic"] .book-card { width: auto; max-width: none; }
+
+.rabbit-recent-books__tooltip {
+  position: fixed; inset: auto; margin: 0; z-index: 2147483647;
+  max-width: min(22rem, calc(100vw - 16px));
+  padding: .35rem .65rem; border: 1px solid var(--app-border);
+  border-radius: 6px; background: var(--app-bg-card); color: var(--app-text-primary);
+  font: inherit; font-size: .82rem; overflow-wrap: anywhere; pointer-events: none;
+}
+.book-card-genres { display: flex; gap: .25rem; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
+.book-card-genre {
+  flex: 0 0 auto; padding: .12rem .32rem; border: 1px solid var(--app-border);
+  border-radius: 4px; background: color-mix(in srgb, var(--app-accent) 14%, transparent);
+  color: var(--app-text-secondary); font-size: .75rem;
+}
+.rabbit-recent-books__section header [hidden] { display: none; }

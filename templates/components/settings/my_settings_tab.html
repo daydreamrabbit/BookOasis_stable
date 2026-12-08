@@ -22,24 +22,20 @@
                         <form id="my-theme-form" hidden></form>
                         <div class="my-settings-group">
                             <h4 data-i18n="settings.ui_typography">이 브라우저의 화면 글꼴</h4>
+                            {% for part, label in [('body', '본문'), ('title', '제목')] %}
                             <div class="library-form-group">
-                                <label for="ui-font-family" data-i18n="settings.ui_font_family">글꼴</label>
-                                <select id="ui-font-family">
+                                <label for="ui-font-{{ part }}" data-i18n="settings.ui_font_{{ part }}_label">{{ label }} 글꼴</label>
+                                <select id="ui-font-{{ part }}">
                                     <option value="default" data-i18n="settings.ui_font_default">기본</option>
-                                    <option value="sans">Noto Sans KR</option>
-                                    <option value="serif">Noto Serif KR</option>
+                                    <option value="pretendard">Pretendard</option>
+                                    <option value="gothic" data-i18n="viewer.settings.font_gothic">나눔고딕</option>
+                                    <option value="batang" data-i18n="viewer.settings.font_batang">바탕체</option>
+                                    <option value="monospace" data-i18n="viewer.settings.font_monospace">고정폭</option>
                                 </select>
-                                <label for="ui-body-font-url">본문 외부 글꼴 URL</label>
-                                <input id="ui-body-font-url" type="url" placeholder="https://…/font.woff2">
-                                <label for="ui-title-font-url">제목 외부 글꼴 URL</label>
-                                <input id="ui-title-font-url" type="url" placeholder="https://…/font.woff2">
-                                <p>HTTPS 글꼴 파일 주소를 입력하세요. 주소를 지우면 기본 글꼴을 사용합니다.</p>
-                                <p id="ui-font-status" role="status" aria-live="polite"></p>
+                                <label for="ui-font-{{ part }}-size" data-i18n="settings.ui_font_{{ part }}_size">{{ label }} 글자 크기</label>
+                                <input id="ui-font-{{ part }}-size" type="number" min="12" max="32" step="1" value="16" inputmode="numeric">
                             </div>
-                            <div class="library-form-group">
-                                <label for="ui-font-size" data-i18n="settings.ui_font_size">글자 크기</label>
-                                <input id="ui-font-size" type="number" min="12" max="32" step="1" value="16" inputmode="numeric">
-                            </div>
+                            {% endfor %}
                         </div>
                         <form id="settings-my-form" style="display: flex; flex-direction: column; gap: 2rem;">
                             <div id="my-settings-load-error" hidden>

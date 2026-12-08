@@ -282,6 +282,7 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
       // Opt-in providers can prepare their authoritative metadata before the
       // detail DOM is replaced, so exclusions and dates never flash old values.
       let initialDetailData = null;
+      let initialDetailDataPromise = null;
       if (pluginDetailBundle?.initial_data_mode) {
         const bookId = String(initialDetailBookId || '');
         const seriesIdentity = meta.series_name || safeSeriesName;
@@ -295,18 +296,20 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
           clickedBookId === bookId || (builtinDetail && bookLibrary &&
             books.some(book => String(book.id) === clickedBookId))
         );
-        try {
+        const loadVerifiedData = async () => {
           const prepared = canReusePrepared ? await preparedPromise : null;
-          if (requestSerial !== detailRequestSerial) return;
-          if (prepared) {
-            if (prepared.error) throw prepared.error;
-            initialDetailData = prepared.data;
-          } else {
-            initialDetailData = await loadInitialData(pluginDetailBundle, bookId, seriesIdentity, actualLibraryId);
-          }
-        } catch (error) {
-          if (!builtinDetail) throw error;
-          // Keep the verified core detail visible. The bundle reports any failure loading extra metadata.
+          if (requestSerial !== detailRequestSerial) return null;
+          if (prepared?.data) return prepared.data;
+          if (prepared?.error) throw prepared.error;
+          return loadInitialData(pluginDetailBundle, bookId, seriesIdentity, actualLibraryId);
+        };
+        if (detailViewPluginId === 'rabbit_plugins') {
+          initialDetailDataPromise = loadVerifiedData().catch(() => null);
+          initialDetailData = await Promise.race([
+            initialDetailDataPromise, new Promise(resolve => setTimeout(() => resolve(null), 120)),
+          ]);
+        } else {
+          initialDetailData = await loadVerifiedData();
         }
         if (requestSerial !== detailRequestSerial) return;
       }
@@ -385,6 +388,7 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
             meta,
             books,
             initialDetailData,
+            initialDetailDataPromise,
             seriesName: safeSeriesName,
             libraryId: actualLibraryId,
             type: requestType,
@@ -744,17 +748,20 @@ function mountAuthorBooks(detailView, type, authorKey, libraryId, series) {
   const anchor = detailView.querySelector('[data-recommendation-section], #meta-recommend-section');
   if (!anchor) return;
   const section = document.createElement('section');
-  section.className = 'detail-author-books';
+  section.className = 'ds-recommendations detail-author-books';
   section.hidden = true;
   const title = document.createElement('h2');
   title.textContent = i18n.t('detail.more_by_author');
   const cards = document.createElement('div');
-  cards.className = 'ds-books detail-author-books-grid';
+  cards.className = detailView.querySelector('.ds') ? 'ds-books' : 'detail-author-books-grid';
   const more = document.createElement('button');
   more.type = 'button';
   more.className = 'btn-toggle';
   more.textContent = i18n.t('detail.summary_more');
-  section.append(title, cards, more);
+  const heading = document.createElement('div');
+  heading.className = 'ds-section-heading';
+  heading.append(title);
+  section.append(heading, cards, more);
   anchor.after(section);
   let page = 1;
   let busy = false;
@@ -766,11 +773,14 @@ function mountAuthorBooks(detailView, type, authorKey, libraryId, series) {
       const result = await api.fetchBooksList({type, libraryId: 'all', page, limit: 30,
         sort: 'asc', authorKey, readFilter: '', redirectOnUnauthorized: false});
       if (!section.isConnected || !result.success) return;
-      for (const item of result.series || []) {
-        if (String(item.library_id) === String(libraryId) && item.series_name === series) continue;
-        cards.append(renderDetailSidebarWidgetItem({...item,
-          book_id: item.representative_book_id || item.id, cover: item.cover_image}, libraryId));
-      }
+      const items = (result.series || [])
+        .filter(item => String(item.library_id) !== String(libraryId) || item.series_name !== series)
+        .map(item => ({...item, display_name: item.series_alias || item.series_name,
+          book_id: item.representative_book_id || item.id, cover: item.cover_image}));
+      const renderer = detailView.querySelector('.ds')?.renderLinkedBooks;
+      cards.append(...(renderer
+        ? renderer(items, cards.childElementCount)
+        : items.map(item => renderDetailSidebarWidgetItem(item, libraryId))));
       more.hidden = !result.has_more;
       section.hidden = !cards.childElementCount && !result.has_more;
       page++;

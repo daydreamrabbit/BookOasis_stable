@@ -162,12 +162,14 @@ def submit_rating(db_type, context, rating):
     return _summary(db_type, prefix, user_id)
 
 
-def series_comments(db_type, context, submission=None):
+def series_comments(db_type, context, submission=None, *, delete=False):
     from database import connection
 
     rating_prefix, user_id = _scope(db_type, context)
     prefix = 'series_comment:' + rating_prefix.removeprefix(KEY_PREFIXES[db_type])
-    if submission is not None:
+    if delete:
+        store.delete_rating(db_type, prefix + str(user_id))
+    elif submission is not None:
         raw = submission.get('text')
         text = raw.strip() if isinstance(raw, str) else ''
         raw_rating = submission.get('rating')
@@ -208,7 +210,7 @@ def series_comments(db_type, context, submission=None):
                 cursor.execute('SELECT id, username FROM users WHERE id IN (' + ','.join('?' for _ in batch) + ')', tuple(batch))
                 names.update({int(row['id']): row['username'] for row in cursor.fetchall()})
     return {'success': True, 'comments': [{**item, 'author': names.get(item['user_id'])} for item in entries],
-            'written': user_id in reader_ids}
+            'own_user_id': user_id, 'written': user_id in reader_ids}
 
 
 def sort_ratings(db_type, user_id=None):

@@ -26,13 +26,7 @@ class MyReadingSummaryProvider(BaseMetadataProvider):
     name = "내 독서 요약"
     is_searchable = False
     config_schema = []
-    dashboard_widget = {
-        "title": "내 독서 요약",
-        "subtitle": "독서 캘린더 · 연간 통계 · 리와인드",
-        "icon": "fa-solid fa-calendar-days",
-        "limit": 2,
-        "all_desk_tab": True,
-    }
+    dashboard_widget = None
     category_tab = None
 
     update_manifest = None

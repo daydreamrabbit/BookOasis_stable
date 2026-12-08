@@ -1668,6 +1668,8 @@
     return card;
   }
 
+  root.renderLinkedBooks = (items, offset) => items.map((book, index) => bookCard(book, offset + index, true));
+
   function volumeCard(group, index) {
     const representative = group.books[0];
     const card = node('article', 'ds-book ds-volume-card');
@@ -5643,7 +5645,10 @@
 
     bindBookMenu($('.ds-cover'), books[0], true);
     // Recommendations must use the same verified work as the detail response.
-    const detailDataPromise = detailDataReady ? Promise.resolve(true) : loadDetailData(false);
+    const detailDataPromise = detailDataReady ? Promise.resolve(true)
+      : context.initialDetailDataPromise
+        ? context.initialDetailDataPromise.then(prepared => root.isConnected && loadDetailData(false, prepared))
+        : loadDetailData(false);
     const detailLoaded = await detailDataPromise;
     if (!root.isConnected) return;
     if (root.dataset.ready !== 'true') renderHeader();

@@ -27,6 +27,10 @@ async function removeHistory(id) {
     feedback.textContent = data.success && response.ok
       ? historyText('deleted', {count: data.deleted})
       : data.error || historyText('delete_error');
+    if (response.ok && data.success && id === runId) {
+      runId = '';
+      statuses();
+    }
     page = 1;
   } catch {
     feedback.textContent = historyText('delete_error');
@@ -72,6 +76,7 @@ function statuses() {
   select.replaceChildren(new Option(historyText('all_statuses'), ''));
   (runId ? entryStatuses : runStatuses).forEach(key => select.add(new Option(historyText(key), key)));
   el('back').hidden = !runId;
+  el('delete-current').hidden = true;
   el('delete-finished').hidden = !!runId;
   for (const key of ['type','library_id']) el('filters').elements[key].disabled = !!runId;
 }
@@ -181,6 +186,7 @@ async function refresh(focusRequest = null) {
     });
     restoreFocus(focusRequest, focusedRun);
     if (data.run) {
+      el('delete-current').hidden = !deletable(data.run.status);
       const {status, processed, total, matched, applied} = data.run;
       const progress = historyText('progress', {status: statusText(status), processed, total, matched, applied});
       el('summary').textContent = data.run.current_title ? `${progress} · ${historyText('current')}: ${data.run.current_title}` : progress;
@@ -202,6 +208,7 @@ export function openMetadataHistory() {
   if (!bound) {
     bound = true; statuses();
     el('delete-finished').addEventListener('click', () => removeHistory());
+    el('delete-current').addEventListener('click', () => { if (runId) void removeHistory(runId); });
     el('filters').elements.type.addEventListener('change', () => { el('filters').elements.library_id.value = ''; page = 1; refresh(); });
     el('filters').addEventListener('submit', event => { event.preventDefault(); page = 1; refresh(); });
     el('rows').addEventListener('click', event => {

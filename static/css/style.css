@@ -798,7 +798,6 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
 
 [data-app-theme="epaper"] .sidebar-menu .menu-item {
     color: #000000 !important;
-    border: 1px solid transparent;
 }
 
 [data-app-theme="epaper"] .sidebar-menu .menu-item:hover {
@@ -809,7 +808,8 @@ html[data-library-type="video"] #sidebar-categories [data-id="plugins"] {
 [data-app-theme="epaper"] .sidebar-menu .menu-item.active {
     background: #d8d8d8 !important;
     color: #000000 !important;
-    border-color: #000000 !important;
+    outline: 1px solid currentColor;
+    outline-offset: -1px;
 }
 
 [data-app-theme="epaper"] .settings-tab-btn {
@@ -5509,6 +5509,12 @@ body:has(.detail-header-panel[data-admin-controls="off"]) #ctx-cover-align-book 
     margin-top: 0.6rem;
 }
 
+[data-widget-kind="plugin"][data-plugin-id="rabbit_plugins"] .plugin-widget-body {
+    max-height: none;
+    overflow: visible;
+    padding-right: 0;
+}
+
 .loading-spinner--widget {
     padding: 1rem 0;
 }
@@ -6989,7 +6995,6 @@ body {
 :is(.menu-item, .settings-tab-btn, .book-card-title, .library-form-group label, .context-menu button) {
     line-height: 1.4;
     letter-spacing: normal;
-    font-size: calc(.875rem * var(--ui-type-scale));
 }
 .sidebar-home-label {
     position: absolute;
@@ -7005,7 +7010,9 @@ body {
     column-gap: .3rem;
 }
 #category-home > div { flex-wrap: nowrap; }
-.context-menu-item { font-family: inherit; line-height: 1.4; font-size: calc(.875rem * var(--ui-type-scale)); }
+.context-menu-item { font-family: inherit; line-height: 1.4; }
+.context-menu-item > i { flex: 0 0 1.25em; text-align: center; }
+.context-menu-item > span { font: inherit; }
 .trash-result-dialog {
     color: var(--app-text-primary);
     background: var(--app-bg-main);
@@ -7042,3 +7049,36 @@ body {
   width: 1.6rem; height: 1.6rem; object-fit: cover; border-radius: 50%;
   margin-inline-end: .45rem; vertical-align: middle;
 }
+
+@font-face {
+    font-family: Pretendard;
+    src: url('../fonts/Pretendard-Regular.woff2') format('woff2');
+    font-display: swap;
+}
+body { font-family: var(--ui-body-family, "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif); }
+:where(.main-wrapper, .context-menu) :is(h1, h2, h3, h4, .book-card-title, .ds-book-title) {
+    font-family: var(--ui-title-family, inherit);
+}
+:root[data-ui-body-size] :is(.sidebar-menu .menu-item, .settings-tab-btn, .library-form-group label, .context-menu-item) {
+    font-size: calc(.875rem * var(--ui-body-scale, 1));
+}
+:root[data-ui-title-size] :is(.book-card-title, .ds-book-title) {
+    font-size: calc(.875rem * var(--ui-title-scale, 1));
+}
+:root[data-ui-title-size] :is(.section-title, .ds-section-heading h2) {
+    font-size: calc(1.2rem * var(--ui-title-scale, 1));
+}
+
+.series-comment-form:not([hidden]) {
+  display: grid; gap: .65rem; padding: .8rem;
+  border: 1px solid var(--app-border); border-radius: 10px;
+  background: var(--app-bg-card);
+}
+.series-comment-form textarea, .series-comment-form select {
+  padding: .55rem .7rem; background: var(--app-bg-main); color: var(--app-text-primary);
+  border: 1px solid var(--app-border); border-radius: 6px; font: inherit;
+}
+.series-comment-form textarea { width: 100%; min-height: 5rem; resize: vertical; }
+.series-comment-actions { display: flex; gap: .55rem; justify-content: flex-end; align-items: center; }
+.series-comments-cards article header { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; }
+.series-comment-delete { margin-inline-start: auto; }

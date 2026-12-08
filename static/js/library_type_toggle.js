@@ -83,7 +83,8 @@ export function applyLibraryTypeCollapseState(collapsed = true) {
   if (!toggleGroup || !collapseButton) return;
 
   // 데스크톱에서는 기존 한 줄 탭을 항상 표시하고, 접힘 상태는 모바일에서만 적용한다.
-  const shouldCollapse = isMobileLibraryLayout() && Boolean(collapsed);
+  const showMediaTabs = canAccessAudiobookLibrary() || canAccessVideoLibrary();
+  const shouldCollapse = isMobileLibraryLayout() && !showMediaTabs && Boolean(collapsed);
   toggleGroup.classList.toggle('library-type-toggle-group--collapsed', shouldCollapse);
   collapseButton.setAttribute('aria-expanded', String(!shouldCollapse));
   collapseButton.setAttribute(
@@ -182,15 +183,20 @@ export function applyLibraryTypeToggleVisibility() {
   const allowAdult = canAccessAdultLibrary();
   const allowAudiobook = canAccessAudiobookLibrary();
   const allowVideo = canAccessVideoLibrary();
+  const pinnedMediaTabs = allowAudiobook || allowVideo;
+  toggleGroup.closest('.library-header')?.classList.toggle('library-header--media-tabs-visible', pinnedMediaTabs);
+  if (pinnedMediaTabs) toggleGroup.classList.remove('library-type-toggle-group--collapsed');
   const btnGeneral = document.getElementById('btn-lib-general');
   const btnAdult = document.getElementById('btn-lib-adult');
   const btnAudiobook = document.getElementById('btn-lib-audiobook');
   const btnVideo = document.getElementById('btn-lib-video');
 
-  if (btnGeneral) btnGeneral.style.display = 'inline-flex';
-  if (btnAdult) btnAdult.style.display = allowAdult ? 'inline-flex' : 'none';
-  if (btnAudiobook) btnAudiobook.style.display = allowAudiobook ? 'inline-flex' : 'none';
-  if (btnVideo) btnVideo.style.display = allowVideo ? 'inline-flex' : 'none';
+  for (const [button, allowed] of [[btnGeneral, true], [btnAdult, allowAdult],
+    [btnAudiobook, allowAudiobook], [btnVideo, allowVideo]]) {
+    if (!button) continue;
+    button.hidden = !allowed;
+    button.style.display = allowed ? 'inline-flex' : 'none';
+  }
 
   const visibleCount = [btnGeneral, btnAdult, btnAudiobook, btnVideo].filter(btn => btn && btn.style.display !== 'none').length;
   toggleGroup.style.display = visibleCount > 1 ? 'inline-flex' : 'none';

@@ -55,6 +55,12 @@ def read_scan_history(limit, placeholder):
             SELECT id, task_type, task_key, status, kwargs, enqueue_at, started_at, finished_at, error_message
             FROM scan_history
             WHERE task_type != 'lazy_scan'
+              AND NOT EXISTS (
+                SELECT 1 FROM settings WHERE `key` = {
+                    "CONCAT('scan_history_hidden:', scan_history.id)" if placeholder == '%s'
+                    else "('scan_history_hidden:' || scan_history.id)"
+                }
+              )
             ORDER BY id DESC
             LIMIT {placeholder}
             """, (int(limit),))
@@ -69,3 +75,21 @@ def read_scan_history(limit, placeholder):
         # The adult database is optional for history from other libraries.
         pass
     return [_history_item(row, names) for row in rows]
+
+
+def hide_scan_history(history_id):
+    with database.connection('general') as conn:
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT OR IGNORE INTO settings (`key`, `value`) "
+                "SELECT ?, '1' FROM scan_history WHERE id=? AND task_type!='lazy_scan' "
+                "AND status IN ('completed','failed','cancelled') AND finished_at IS NOT NULL",
+                (f'scan_history_hidden:{history_id}', history_id),
+            )
+            changed = cursor.rowcount == 1
+            conn.commit()
+            return changed
+        except Exception:
+            conn.rollback()
+            raise

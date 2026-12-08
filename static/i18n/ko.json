@@ -492,6 +492,10 @@
     "change_failed": "비밀번호를 바꾸지 못했습니다."
   },
   "settings": {
+    "ui_font_body_label": "본문 글꼴",
+    "ui_font_title_label": "제목 글꼴",
+    "ui_font_body_size": "본문 글자 크기",
+    "ui_font_title_size": "제목 글자 크기",
     "ui_typography": "이 브라우저의 화면 글꼴",
     "ui_font_family": "글꼴",
     "ui_font_default": "기본",
@@ -1479,6 +1483,9 @@
     "excluded_values": "제외: {values}"
   },
   "detail": {
+    "comment_placeholder": "이 작품에 대한 감상을 남겨 주세요.",
+    "comment_delete_confirm": "내 댓글을 삭제할까요?",
+    "comment_delete_failed": "댓글을 삭제하지 못했습니다.",
     "comments": "댓글",
     "comment_rating": "평점",
     "comment_post": "댓글 등록",

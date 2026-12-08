@@ -11,21 +11,13 @@ export function mountSeriesComments(root, type, libraryId, bookId) {
   cards.className = 'series-comments-cards';
   cards.tabIndex = 0;
   cards.setAttribute('aria-label', t('comments'));
-  const nav = document.createElement('div');
-  for (const [direction, label, text] of [[-1, '이전 댓글', '‹'], [1, '다음 댓글', '›']]) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'btn-toggle';
-    button.textContent = text;
-    button.setAttribute('aria-label', label);
-    button.addEventListener('click', () => cards.scrollBy({left: direction * cards.clientWidth}));
-    nav.append(button);
-  }
   const form = document.createElement('form');
   form.hidden = true;
+  form.className = 'series-comment-form';
   const comment = document.createElement('textarea');
   comment.required = true;
   comment.maxLength = 2000;
+  comment.placeholder = t('comment_placeholder');
   comment.setAttribute('aria-label', t('comments'));
   const rating = document.createElement('select');
   rating.required = true;
@@ -37,8 +29,11 @@ export function mountSeriesComments(root, type, libraryId, bookId) {
   submit.textContent = t('comment_post');
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
-  form.append(comment, rating, submit);
-  section.append(title, cards, nav, form, status);
+  const actions = document.createElement('div');
+  actions.className = 'series-comment-actions';
+  actions.append(rating, submit);
+  form.append(comment, actions);
+  section.append(title, cards, form, status);
   anchor.after(section);
   const url = '/api/media/detail/comments?' + new URLSearchParams({type, library_id: libraryId, book_id: bookId});
 
@@ -59,16 +54,41 @@ export function mountSeriesComments(root, type, libraryId, bookId) {
       avatar.loading = 'lazy';
       avatar.addEventListener('error', () => avatar.remove(), {once: true});
       avatar.src = '/api/account/community/profiles/' + encodeURIComponent(item.user_id) + '/avatar';
-      card.append(avatar, profile, score, text);
+      const header = document.createElement('header');
+      header.append(avatar, profile, score);
+      if (item.user_id === result.own_user_id) {
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'btn-toggle series-comment-delete';
+        remove.textContent = i18n.t('common.delete');
+        remove.addEventListener('click', async () => {
+          if (remove.disabled || !confirm(t('comment_delete_confirm'))) return;
+          remove.disabled = true;
+          status.textContent = '';
+          try {
+            const response = await fetch(url, {method: 'DELETE'});
+            const updated = await response.json();
+            if (!response.ok || !updated.success) throw new Error(updated.error);
+            form.reset();
+            render(updated);
+          } catch (error) {
+            status.textContent = error.message || t('comment_delete_failed');
+          } finally {
+            remove.disabled = false;
+          }
+        });
+        header.append(remove);
+      }
+      card.append(header, text);
       cards.append(card);
     }
-    cards.hidden = nav.hidden = !cards.childElementCount;
+    cards.hidden = !cards.childElementCount;
     form.hidden = result.written;
   }
 
   let drag;
   cards.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || event.pointerType !== 'mouse') return;
+    if (event.button !== 0 || event.pointerType !== 'mouse' || event.target.closest('button') || cards.scrollWidth <= cards.clientWidth) return;
     drag = {id: event.pointerId, x: event.clientX, scroll: cards.scrollLeft};
     cards.setPointerCapture(event.pointerId);
   });

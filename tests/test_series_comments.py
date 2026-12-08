@@ -32,4 +32,8 @@ def test_comment_is_unique_per_user_and_work():
         assert not rating_service.series_comments('general', context)['written']
         with pytest.raises(rating_service.RatingRefused):
             rating_service.series_comments('general', context, {'text': 'Invalid', 'rating': True})
+        assert len(rating_service.series_comments('general', context, delete=True)['comments']) == 1
+        scope.return_value = (prefix, 1)
+        assert not rating_service.series_comments('general', context, delete=True)['comments']
+        assert not rating_service.series_comments('general', context)['written']
     db.close()

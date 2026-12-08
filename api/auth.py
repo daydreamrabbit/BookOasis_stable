@@ -540,7 +540,7 @@ def get_account_media_access():
     if 'user_id' not in session:
         return _login_needed()
     response = jsonify(success=True, **{
-        key: session.get(key) in (1, '1', True)
+        key: str(session.get(key)).strip().lower() in ('1', 'true')
         for key in ('has_audiobook_access', 'has_video_access')
     })
     response.cache_control.private = True

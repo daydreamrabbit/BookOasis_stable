@@ -1391,3 +1391,22 @@ body {
         gap: 0.75rem !important;
     }
 }
+
+@media (max-width: 1200px) {
+    .library-header.library-header--media-tabs-visible #btn-toggle-library-types { display: none; }
+    .library-header.library-header--media-tabs-visible #library-type-toggle-group {
+        position: static;
+        grid-area: 4 / 1 / 5 / -1;
+        width: 100%;
+        display: flex !important;
+        flex-wrap: wrap;
+        padding: 0;
+        background: none;
+        border: 0;
+        box-shadow: none;
+    }
+    .library-header.library-header--media-tabs-visible #library-type-toggle-group .btn-toggle {
+        width: auto;
+        flex: 1 0 auto;
+    }
+}

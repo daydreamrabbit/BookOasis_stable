@@ -3,6 +3,36 @@
   const coverRatioModule = import('/static/js/series_cover_ratio.js');
   const row = shadowRoot.querySelector('[data-role="book-row"]');
   if (!row) return;
+  const genres = import('/static/js/book_card_genres.js');
+  const tooltip = document.createElement('div');
+  tooltip.className = 'rabbit-recent-books__tooltip';
+  tooltip.setAttribute('popover', 'manual');
+  tooltip.setAttribute('role', 'tooltip');
+  tooltip.hidden = true;
+  row.after(tooltip);
+  function hideTooltip() {
+    if (tooltip.matches(':popover-open')) tooltip.hidePopover();
+    tooltip.hidden = true;
+  }
+  row.addEventListener('pointermove', event => {
+    const card = event.target.closest?.('.book-card');
+    const shelf = card?.closest('[data-layout]');
+    if (event.pointerType !== 'mouse' || event.buttons || !card || shelf?.dataset.layout === 'row') {
+      hideTooltip();
+      return;
+    }
+    const title = card.dataset.displayTitle;
+    tooltip.textContent = title;
+    tooltip.hidden = false;
+    if (typeof tooltip.showPopover === 'function' && !tooltip.matches(':popover-open')) tooltip.showPopover();
+    const width = tooltip.offsetWidth;
+    const height = tooltip.offsetHeight;
+    tooltip.style.left = Math.max(8, Math.min(event.clientX - width / 2, window.innerWidth - width - 8)) + 'px';
+    tooltip.style.top = Math.max(8, event.clientY - height - 12) + 'px';
+  });
+  row.addEventListener('pointerleave', hideTooltip);
+  row.addEventListener('pointerdown', hideTooltip);
+  row.addEventListener('scroll', hideTooltip, true);
   const layouts = new Map([
     ['row', '기본 줄'], ['shelf', '책장선반'], ['rank', '순위형'],
     ['timeline', '날짜별 타임라인'], ['book3d', '3D책'], ['mosaic', '모자이크'],
@@ -149,7 +179,6 @@
     const card = document.createElement('article');
     card.className = 'book-card';
     card.tabIndex = 0;
-    card.title = title;
     card.setAttribute('aria-label', `작품 상세 보기: ${title}`);
     card.dataset.seriesName = seriesName;
     card.dataset.libraryId = libraryId;
@@ -195,10 +224,9 @@
     cover.append(overlay, image, readButton);
     info.appendChild(heading);
     if (book.genre) {
-      const genre = document.createElement('div');
-      genre.className = 'rabbit-recent-books__genre';
-      genre.textContent = String(book.genre);
-      info.append(genre);
+      genres.then(module => {
+        if (info.isConnected) info.insertAdjacentHTML('beforeend', module.genreBadgesHtml(book.genre));
+      }).catch(() => {});
     }
     card.append(cover, info);
     return card;
@@ -249,7 +277,17 @@
         button.type = 'button';
         button.textContent = symbol;
         button.setAttribute('aria-label', label);
-        button.addEventListener('click', () => shelf.scrollBy({left: direction * shelf.clientWidth * .8}));
+        function updateButton() {
+          const canScroll = shelf.scrollWidth - shelf.clientWidth > 1;
+          button.hidden = !canScroll;
+          button.disabled = direction < 0 ? shelf.scrollLeft <= 1
+            : shelf.scrollLeft + shelf.clientWidth >= shelf.scrollWidth - 1;
+        }
+        shelf.addEventListener('scroll', updateButton, {passive: true});
+        style.addEventListener('change', () => requestAnimationFrame(updateButton));
+        requestAnimationFrame(updateButton);
+        button.addEventListener('click', () => shelf.scrollBy({left: direction * shelf.clientWidth * .8,
+          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'}));
         header.append(button);
       }
       if (!library.books.length) shelf.append(emptyMessage('library'));
