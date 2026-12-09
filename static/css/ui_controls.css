@@ -106,11 +106,6 @@
     opacity: 1;
     pointer-events: auto;
 }
-.book-card:is(:focus-visible, :has(:focus-visible)) .btn-resume-series {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
-    pointer-events: auto;
-}
 /* 메뉴가 화면보다 길면(작은 화면, 플러그인 항목이 많을 때) 화면 안에서 스크롤한다.
    높이에는 메뉴의 위아래 여백과 테두리가 더해지므로 그만큼 더 뺀다. */
 .context-menu {

@@ -1,0 +1,42 @@
+<dialog id="quick-settings" class="quick-settings" aria-labelledby="quick-settings-title">
+    <div class="quick-settings-body">
+        <header>
+            <h2 id="quick-settings-title" data-i18n="header.quick_settings">간단 설정</h2>
+            <button type="button" data-quick-action="close" class="header-icon" aria-label="닫기" data-i18n-aria-label="common.close">
+                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+        </header>
+        <div class="quick-setting-row">
+            <label for="quick-setting-theme" data-i18n="settings.dashboard_theme_label">화면 테마</label>
+            <select id="quick-setting-theme">
+                <option value="@system" data-i18n="settings.theme_system">시스템 설정</option>
+                <option value="light" data-i18n="settings.theme_light">밝게</option>
+                <option value="purple" data-i18n="settings.theme_purple">키위 다크</option>
+                <option value="sepia" data-i18n="settings.theme_sepia">세피아</option>
+                <option value="epaper" data-i18n="settings.theme_epaper">전자종이</option>
+            </select>
+        </div>
+        <fieldset class="quick-setting-row">
+            <legend data-i18n="header.quick_home_sections">홈 섹션 표시</legend>
+            <label><input type="checkbox" data-quick-preference="recent" checked><span data-i18n="dashboard.recent_title">최근 읽은 도서</span></label>
+            <label><input type="checkbox" data-quick-preference="new" checked><span data-i18n="dashboard.new_books_title">신규 추가 도서</span></label>
+        </fieldset>
+        <label class="quick-setting-row">
+            <span data-i18n="detail.comments">댓글</span><input type="checkbox" data-quick-preference="comments" checked>
+        </label>
+        <div class="quick-setting-row">
+            <span data-i18n="header.quick_content_filters">콘텐츠 필터</span>
+            <button type="button" data-quick-action="filters" class="btn-toggle" data-i18n="header.quick_open_filters">상세 검색에서 열기</button>
+        </div>
+        <div class="quick-setting-row" data-quick-install hidden>
+            <span data-i18n="header.quick_install">앱 설치</span>
+            <button type="button" data-quick-action="install" class="btn-toggle" data-i18n="header.quick_install">앱 설치</button>
+        </div>
+        <p id="quick-setting-status" role="status"></p>
+        <footer>
+            <button type="button" class="btn-toggle" data-quick-action="reset" data-i18n="common.reset">초기화</button>
+            <button type="button" class="btn-toggle" data-quick-action="full-settings" data-i18n="sidebar.settings">환경설정</button>
+            <button type="button" class="btn-toggle active" data-quick-action="close" data-i18n="common.close">닫기</button>
+        </footer>
+    </div>
+</dialog>

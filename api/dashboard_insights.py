@@ -4,7 +4,7 @@ import datetime
 
 from flask import Blueprint, jsonify, request, session
 
-from api.auth import check_adult_permission, login_required
+from api.auth import admin_required, check_adult_permission, login_required
 from repositories.reading_progress_repository import ReadingProgressRepository
 from repositories.settings_repository import SettingsRepository
 from services.home_welcome_service import InvalidActivityYear, get_reading_activity, get_today_reading
@@ -243,3 +243,99 @@ def save_reading_goal():
     except Exception as error:
         return failure_response(error, 503, 'reading_goal_save_failed', 'dashboard.insights_goal_save_fail')
     return jsonify(success=True, target_books=target)
+
+
+@dashboard_insights_bp.route('/api/dashboard/top100', methods=['GET'])
+@login_required
+def get_dashboard_top100_api():
+    """Return daily Ridibooks TOP 100 rankings filtered to libraries accessible by the reader."""
+    from services.content_rating_service import get_user_content_rating_max
+    from services.ridibooks_top100_service import query_top100
+
+    db_type = request.args.get('library_type', 'general')
+    if db_type not in ('general', 'adult'):
+        db_type = 'general'
+    if db_type == 'adult' and not check_adult_permission(db_type):
+        return request_rejection(403, 'media_access_forbidden', 'api.err_no_adult_access')
+
+    category = request.args.get('category', 'comics')
+    period = request.args.get('period', 'weekly')
+    novel_format = request.args.get('format', 'all')
+    if category not in ('comics', 'novel'):
+        return request_rejection(400, 'invalid_top100_category', 'api.invalid_request')
+    if period not in ('weekly', 'monthly', 'steady'):
+        return request_rejection(400, 'invalid_top100_period', 'api.invalid_request')
+    if novel_format not in ('all', 'lightnovel', 'webnovel'):
+        return request_rejection(400, 'invalid_top100_format', 'api.invalid_request')
+
+    try:
+        user_id = session.get('user_id')
+        max_rating = get_user_content_rating_max({'content_rating_max': session.get('content_rating_max', 18)})
+        result = query_top100(
+            user_id,
+            db_type=db_type,
+            content_rating_max=max_rating,
+            category=category,
+            period=period,
+            novel_format=novel_format,
+        )
+        return jsonify(result)
+    except Exception as error:
+        return failure_response(error, 500, 'top100_failed', 'api.err_dashboard_reading_failed')
+
+
+@dashboard_insights_bp.route('/api/dashboard/top100/refresh', methods=['GET'])
+@admin_required
+def get_dashboard_top100_refresh_api():
+    from services.ridibooks_top100_service import collection_progress
+
+    return jsonify(success=True, progress=collection_progress()), 200, {'Cache-Control': 'no-store'}
+
+
+@dashboard_insights_bp.route('/api/dashboard/top100/refresh', methods=['POST'])
+@login_required
+@admin_required
+def refresh_dashboard_top100_api():
+    """Force-refresh daily Ridibooks TOP 100 rankings immediately (admin only)."""
+    from services.content_rating_service import get_user_content_rating_max
+    from services.ridibooks_top100_service import collection_progress, collect_daily_snapshot, query_top100
+
+    payload = request.get_json(silent=True) or {}
+    db_type = str(payload.get('library_type') or request.args.get('library_type') or 'general').strip()
+    if db_type not in ('general', 'adult'):
+        db_type = 'general'
+    if db_type == 'adult' and not check_adult_permission(db_type):
+        return request_rejection(403, 'media_access_forbidden', 'api.err_no_adult_access')
+
+    category = str(payload.get('category') or request.args.get('category') or 'comics').strip()
+    period = str(payload.get('period') or request.args.get('period') or 'weekly').strip()
+    novel_format = str(payload.get('format') or request.args.get('format') or 'all').strip()
+    if category not in ('comics', 'novel'):
+        return request_rejection(400, 'invalid_top100_category', 'api.invalid_request')
+    if period not in ('weekly', 'monthly', 'steady'):
+        return request_rejection(400, 'invalid_top100_period', 'api.invalid_request')
+    if novel_format not in ('all', 'lightnovel', 'webnovel'):
+        return request_rejection(400, 'invalid_top100_format', 'api.invalid_request')
+
+    try:
+        if payload.get('background') is True:
+            collect_daily_snapshot(force=True, background=True)
+            return jsonify(success=True, progress=collection_progress()), 202
+        snapshot = collect_daily_snapshot(force=True)
+        if collection_progress()['status'] == 'running':
+            return jsonify(success=True, progress=collection_progress()), 202
+        user_id = session.get('user_id')
+        max_rating = get_user_content_rating_max({'content_rating_max': session.get('content_rating_max', 18)})
+        result = query_top100(
+            user_id,
+            db_type=db_type,
+            content_rating_max=max_rating,
+            category=category,
+            period=period,
+            novel_format=novel_format,
+            snapshot=snapshot,
+        )
+        result['collected_at'] = snapshot.get('collected_at', '') if isinstance(snapshot, dict) else ''
+        return jsonify(result)
+    except Exception as error:
+        return failure_response(error, 500, 'top100_refresh_failed', 'api.err_dashboard_reading_failed')

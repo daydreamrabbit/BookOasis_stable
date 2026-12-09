@@ -931,6 +931,7 @@ export function goBackToList(triggerBack = true) {
 function getReturnViewName(libraryId) {
   const id = String(libraryId || '');
   if (id === 'home') return 'dashboard';
+  if (id === 'top100_comics' || id === 'top100_novel') return 'top100';
   if (id === 'settings' || id === 'profile' || id === 'plugins' || id === 'stats') return id;
   if (id.startsWith('plugin_')) return 'plugin_custom';
   return 'grid';

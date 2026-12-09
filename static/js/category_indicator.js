@@ -7,6 +7,8 @@ function getSystemCategoryLabel(id) {
   if (id === 'all') return window.i18n.t('category.all') || '전체 도서 목록';
   if (id === 'settings') return window.i18n.t('sidebar.settings') || '환경설정';
   if (id === 'stats') return window.i18n.t('sidebar.statistics') || '통계';
+  if (id === 'top100_comics') return window.i18n.t('top100.comics_title', {}, '만화 TOP 100') || '만화 TOP 100';
+  if (id === 'top100_novel') return window.i18n.t('top100.novel_title', {}, '소설 TOP 100') || '소설 TOP 100';
   return String(id || '');
 }
 
@@ -27,7 +29,7 @@ export function updateCurrentCategoryIndicator(id, activeItem = null) {
   if (resolvedItem && (resolvedItem.dataset.name || resolvedItem.getAttribute('data-name'))) {
     label = String(resolvedItem.dataset.name || resolvedItem.getAttribute('data-name') || '').trim();
   }
-  if (!label && ['home', 'history', 'favorite', 'plugins', 'all', 'settings', 'stats'].includes(targetId)) {
+  if (!label && ['home', 'history', 'favorite', 'plugins', 'all', 'settings', 'stats', 'top100_comics', 'top100_novel'].includes(targetId)) {
     label = getSystemCategoryLabel(targetId);
   }
   if (!label && resolvedItem) {

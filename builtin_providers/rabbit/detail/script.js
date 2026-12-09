@@ -1969,7 +1969,7 @@
     const selected = metadataSources;
     target.replaceChildren(...Object.entries(labels).filter(([key]) => {
       const rawKind = String(contentKind || '').trim().toLocaleLowerCase();
-      const kind = ({'소설':'novel','라노벨':'novel','라이트노벨':'novel','웹소설':'novel','webnovel':'novel','web_novel':'novel','web novel':'novel','웹툰':'manhwa'})[rawKind] || rawKind;
+      const kind = ({'소설':'novel','라노벨':'novel','라이트노벨':'novel','lightnovel':'novel','웹소설':'novel','webnovel':'novel','web_novel':'novel','web novel':'novel','웹툰':'manhwa'})[rawKind] || rawKind;
       return ['naver_webtoon','kakao_webtoon'].includes(key) ? kind === 'manhwa'
         : key === 'kakaopage' ? ['novel', 'manhwa'].includes(kind)
         : ['munpia','novelpia'].includes(key) ? kind === 'novel' : true;

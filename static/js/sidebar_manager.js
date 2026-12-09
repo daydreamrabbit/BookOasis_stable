@@ -56,7 +56,7 @@ function syncDrawerFocusTrap(isOpen, initialFocus = null) {
   focusManager.activate(content, {
     label: translateSidebarLabel('sidebar.menu_title', '메뉴'),
     initialFocus: initialFocus || '#btn-mobile-sidebar-close',
-    returnFocus: mobileHeaderBtn,
+    returnFocus: document.querySelector('#header-navigation > summary') || mobileHeaderBtn,
     keepInteractive: [mobileBackdrop],
     onEscape: () => setSidebarMenuOpen(false),
     // 서랍 안의 버튼이 대화상자를 열면 대화상자가 서랍 밑에 깔리므로 서랍을 먼저 닫는다.
@@ -105,7 +105,7 @@ export function syncSidebarResponsiveControls() {
     infoBtnMobile.style.setProperty('display', mobile ? 'inline-flex' : 'none', 'important');
   }
   if (infoBtnDesktop) {
-    infoBtnDesktop.style.setProperty('display', mobile ? 'none' : 'inline-flex', 'important');
+    infoBtnDesktop.style.setProperty('display', mobile && infoBtnMobile ? 'none' : 'inline-flex', 'important');
   }
   if (brandHome) {
     brandHome.setAttribute('role', 'button');

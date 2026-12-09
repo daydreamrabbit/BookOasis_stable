@@ -88,10 +88,21 @@ export function applyProfileToHeader(profile) {
   applyActivityColor(profile.activity_color);
   initActivityColors();
   document.querySelectorAll('[data-role="account-avatar"]').forEach((el) => applyAvatar(el, profile.avatar, profile.avatar_url));
-  const triggerName = document.getElementById('account-display-name');
+  const menuAvatar = document.querySelector('#btn-account-menu [data-role="account-avatar"]');
+  if (menuAvatar && (profile.avatar !== 'custom' || !profile.avatar_url)) {
+    const name = (profile.display_name || profile.username || '').trim();
+    const parts = name.split(/\s+/);
+    menuAvatar.textContent = (parts.length > 1
+      ? parts.slice(0, 2).map(part => Array.from(part)[0]).join('')
+      : Array.from(name).slice(0, 2).join('')).toLocaleUpperCase();
+  }
+  const tooltip = document.getElementById('header-account-tooltip');
+  if (tooltip) {
+    tooltip.textContent = profile.username ? `@${profile.username}` : '';
+    tooltip.hidden = !profile.username;
+  }
   const popoverName = document.getElementById('account-popover-display-name');
   const username = document.getElementById('session-username-display');
-  if (triggerName) triggerName.textContent = profile.display_name || profile.username || '-';
   if (popoverName) popoverName.textContent = profile.display_name || profile.username || '-';
   if (username) username.textContent = profile.username ? `@${profile.username}` : '-';
 }

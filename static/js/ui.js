@@ -292,6 +292,8 @@ export function createBookCard(item, options = {}) {
   // 1. 공통 카드 클릭 핸들러 (아이콘 및 별 클릭 분기, Swiper/가로 스크롤 드래그 삼킴 안전대책)
   let lastClickTime = 0;
   const handlePrimaryClick = (e) => {
+    if (e.target.closest('.book-card-genres')) return;
+    if (isBookCard && !item.is_author_group && e.target !== card && !e.target.closest('.book-card-cover')) return;
     const now = Date.now();
     if (now - lastClickTime < 200) return; // 중복 호출 방지
     lastClickTime = now;
@@ -313,12 +315,12 @@ export function createBookCard(item, options = {}) {
   let pointerStartX = 0;
   let pointerStartY = 0;
   card._onPointerDown = (e) => {
-    if (e.button !== 0 || e.target.closest('.book-card-select-toggle') || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.pointerType === 'touch' || e.button !== 0 || e.target.closest('.book-card-select-toggle, .book-card-genres, .btn-resume-series') || e.ctrlKey || e.metaKey || e.shiftKey) return;
     pointerStartX = e.clientX;
     pointerStartY = e.clientY;
   };
   card._onPointerUp = (e) => {
-    if (e.button !== 0 || e.target.closest('.book-card-select-toggle') || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.pointerType === 'touch' || e.button !== 0 || e.target.closest('.book-card-select-toggle, .book-card-genres, .btn-resume-series') || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const diffX = Math.abs(e.clientX - pointerStartX);
     const diffY = Math.abs(e.clientY - pointerStartY);
     if (diffX < 8 && diffY < 8) {
@@ -405,14 +407,13 @@ export function createBookCard(item, options = {}) {
     : '';
   const resumeLabel = escapeHtml(options.actionTitle || i18n.t('book_list.card_read'));
   const resumeButtonHtml = showResumeAction
-    ? `<button type="button" class="btn-resume-series" title="${resumeLabel}" aria-label="${resumeLabel}"><i class="fa-solid fa-book-open" aria-hidden="true"></i></button>`
+    ? `<button type="button" class="btn-resume-series" title="${resumeLabel}" aria-label="${resumeLabel}"><span aria-hidden="true">›</span></button>`
     : '';
 
   // 제목·별칭·표지 주소는 서버에 저장된 문자열이다. HTML로 해석되지 않도록 이스케이프해서 넣는다.
   const safeTitle = escapeHtml(displayTitle);
   card.innerHTML = `
     <div class="book-card-cover">
-      <div class="book-card-overlay"></div>
       <img draggable="false" src="${escapeHtml(imgSrc)}" ${imgDataSrcAttr} alt="${safeTitle}" decoding="async" loading="lazy"${fetchPriorityAttr}${coverObjectPositionStyle}>
       ${selectionToggleHtml}
       ${badgeHtml}
@@ -521,6 +522,7 @@ export function createBookCard(item, options = {}) {
 
   // 모바일 터치 대응 (롱 프레스 감지) — 작가별 모음 카드는 전용 축소 메뉴로 분기
   card._onTouchStart = (e) => {
+    if (e.target.closest('.book-card-genres, .btn-resume-series')) return;
     if (item.is_author_group) {
       if (typeof window.handleLongPressTouchStart === 'function') {
         window.handleLongPressTouchStart(e, (x, y) => {

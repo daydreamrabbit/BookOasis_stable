@@ -6,12 +6,14 @@
 <link rel="stylesheet" href="{{ static_asset_url('css/sidebar_home_sub.css') }}">
 <link rel="stylesheet" href="{{ custom_themes_css_url() }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/dashboard_welcome.css') }}">
+<link rel="stylesheet" href="{{ static_asset_url('css/dashboard_top100.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/app_state.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/reading_activity.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/profile_customization.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/library_controls.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/ui_controls.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/settings_narrow.css') }}">
+<link rel="stylesheet" href="{{ static_asset_url('css/app_header.css') }}">
 <script>
     window.__BO_LIB_URLS = {{ {
       'marked': static_asset_url('lib/marked/marked.min.js'),
@@ -22,21 +24,10 @@
 </script>
 {% include "components/plugin_webview_urls.html" %}
 
-<div class="media-library-container">
+<div class="main-wrapper media-library-container app-library-shell">
+    {% include "components/global_header.html" %}
     <!-- 좌측 카테고리 사이드바 -->
     <div class="library-sidebar">
-        <div class="sidebar-header-wrapper">
-            <h3 class="sidebar-title" data-role="mobile-brand-home" aria-label="Kiwiki"><img class="sidebar-brand-logo" src="{{ static_asset_url('images/logo-small.svg') }}" alt="" aria-hidden="true"> <span class="sidebar-wordmark">{% include "components/kiwiki_wordmark.svg" %}</span></h3>
-            <button id="btn-sidebar-toggle" class="btn-sidebar-toggle" type="button" aria-expanded="false" data-i18n-title="sidebar.menu_title" title="메뉴">
-                <i class="fa-solid fa-bars" aria-hidden="true"></i>
-            </button>
-            <!-- 모바일용 카테고리 정보 팝오버 트리거 (데스크톱 버전은 global_header.html 참고) -->
-            <button id="btn-category-info-mobile" class="btn-category-info" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="category-info-popover" data-i18n-title="header.category_info" title="현재 카테고리 정보">
-                <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
-                <span class="sr-only" data-i18n="header.category_info">현재 카테고리 정보</span>
-            </button>
-        </div>
-        
         <div class="sidebar-collapsible-content" id="sidebar-collapsible-content">
             <div class="mobile-sidebar-drawer-header">
                 <span class="mobile-sidebar-drawer-brand"><img class="sidebar-brand-logo" src="{{ static_asset_url('images/logo-small.svg') }}" alt="" aria-hidden="true"><span class="sidebar-wordmark">{% include "components/kiwiki_wordmark.svg" %}</span></span>
@@ -46,8 +37,6 @@
             </div>
             <div class="sidebar-menu-wrapper">
                 <ul class="sidebar-menu" id="sidebar-categories">
-                        <li class="menu-item active" id="category-home" data-role="sidebar-category-static" data-category-id="home"><i aria-hidden="true"
-                            class="fa-solid fa-house"></i> <span data-i18n="sidebar.home">Home</span></li>
                         <li class="menu-item" id="category-history" data-role="sidebar-category-static" data-category-id="history"><i aria-hidden="true"
                             class="fa-solid fa-clock-rotate-left"></i> <span data-i18n="sidebar.recent_books">최근 읽은 도서</span></li>
                         <li class="menu-item" id="category-favorite" data-role="sidebar-category-static" data-category-id="favorite"><i aria-hidden="true"
@@ -60,6 +49,12 @@
                         <li class="menu-item" id="category-stats" data-role="sidebar-category-static" data-category-id="stats"><i aria-hidden="true"
                             class="fa-solid fa-chart-column"></i> <span data-i18n="sidebar.statistics">통계</span></li>
                         {% endif %}
+                        <li class="menu-item" id="category-reading_summary" data-role="sidebar-category-static" data-category-id="reading_summary"><i aria-hidden="true"
+                            class="fa-solid fa-calendar-days"></i> <span data-i18n="category.reading_summary">내 독서 요약</span></li>
+                        <li class="menu-item" id="category-top100-comics" data-role="sidebar-category-static" data-category-id="top100_comics"><i aria-hidden="true"
+                            class="fa-solid fa-trophy"></i> <span data-i18n="top100.comics_title">만화 TOP 100</span></li>
+                        <li class="menu-item" id="category-top100-novel" data-role="sidebar-category-static" data-category-id="top100_novel"><i aria-hidden="true"
+                            class="fa-solid fa-crown"></i> <span data-i18n="top100.novel_title">소설 TOP 100</span></li>
                         <li class="menu-item" id="category-plugins" data-role="sidebar-category-static" data-category-id="plugins"><i aria-hidden="true"
                             class="fa-solid fa-puzzle-piece"></i> <span data-i18n="sidebar.plugins">플러그인</span></li>
                         <li class="menu-item" id="category-all" data-role="sidebar-category-static" data-category-id="all"><i aria-hidden="true"
@@ -75,13 +70,12 @@
 
     <!-- 우측 메인 콘텐츠 영역 -->
     <div class="library-main-content">
-        <!-- 
+        <!--
             [유지보수 지침]
             향후 '메타데이터 상세 에디터'나 '도서 통계 분석 그래프 뷰' 등 추가적인 대형 UI 기능이 도입될 경우,
-            이 파일에 직접 마크업을 추가하지 마시고 'templates/components/' 디렉토리에 별도 서브 템플릿 파일로 분리한 후 
+            이 파일에 직접 마크업을 추가하지 마시고 'templates/components/' 디렉토리에 별도 서브 템플릿 파일로 분리한 후
             Jinja2 include 구문(예: include \"components/파일명.html\")을 사용하여 조립할 것
         -->
-        {% include "components/global_header.html" %}
 
         <!-- 필터 활성 알림 바 (초기 숨김) -->
         <div id="active-filter-bar" class="active-filter-bar" style="display: none;">
@@ -118,6 +112,9 @@
         <!-- ===== 통계 뷰 (사이드바 '통계') ===== -->
         {% include "components/views/library_stats.html" %}
 
+        <!-- ===== 리디북스 기준 만화 / 소설 TOP 100 뷰 ===== -->
+        <div id="library-top100-view" class="library-view-container" style="display: none;"></div>
+
         <!-- ===== 카테고리 레벨 플러그인 전용 풀페이지 뷰 ===== -->
         <div id="library-plugin-custom-view" class="library-view-container" style="display: none;"></div>
     </div>
@@ -146,7 +143,7 @@
             <div class="selected-chips-container" id="selected-chips-container" style="display: none;">
                 <!-- 동적 칩 렌더링 -->
             </div>
-            
+
             <!-- 실시간 검색 인풋창 -->
             <div class="filter-search-wrap">
                 <i aria-hidden="true" class="fa-solid fa-magnifying-glass search-icon"></i>

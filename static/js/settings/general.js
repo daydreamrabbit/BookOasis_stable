@@ -557,7 +557,7 @@ async function savePersonalFields(form, onlyKey) {
 
 // 미리 본 화면 테마를 내 계정에 저장한다. 실패하면 던진다(문의 번호는 응답 본문이나 연결 오류에 있다).
 // 성공하면 다른 저장처럼 이 값이 늦게 도착한 설정 응답보다 앞서게 반영한다 → changeDashboardTheme이 미리보기를 끝낸다.
-async function savePersonalTheme(value) {
+export async function savePersonalTheme(value) {
   const response = await api.updateUserSetting('DASHBOARD_THEME', value);
   if (!response?.success) {
     throw Object.assign(new Error(response?.error || i18n.t('settings.general_server_error')), { data: response });

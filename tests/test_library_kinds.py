@@ -95,15 +95,16 @@ def test_schema_definitions_cover_both_engines():
         assert f"('{database_name}', 'libraries', 'content_kind'" in safety_net
 
 
-def test_book_sessions_get_the_four_builtin_kinds_and_other_sessions_start_empty():
+def test_book_and_audiobook_sessions_get_their_builtin_kinds():
     general = _new_database('general')
     audiobook = _new_database('audiobook')
 
     rows = general.execute('SELECT code, name, is_builtin FROM library_kinds ORDER BY sort_order').fetchall()
     assert [(r['code'], r['name'], r['is_builtin']) for r in rows] == [
-        ('manga', '만화', 1), ('novel', '소설', 1), ('book', '도서', 1), ('manhwa', '웹툰', 1),
+        ('manga', '만화', 1), ('novel', '소설', 1), ('lightnovel', '라이트노벨', 1),
+        ('webnovel', '웹소설', 1), ('book', '도서', 1), ('manhwa', '웹툰', 1),
     ]
-    assert audiobook.execute('SELECT COUNT(*) FROM library_kinds').fetchone()[0] == 0
+    assert [row['code'] for row in audiobook.execute('SELECT code FROM library_kinds')] == ['music']
 
 
 def test_seeding_is_idempotent_and_keeps_names_the_admin_changed():
@@ -113,7 +114,7 @@ def test_seeding_is_idempotent_and_keeps_names_the_admin_changed():
 
     _seed_library_kinds(connection, connection.cursor(), 'general')
 
-    assert connection.execute('SELECT COUNT(*) FROM library_kinds').fetchone()[0] == 4
+    assert connection.execute('SELECT COUNT(*) FROM library_kinds').fetchone()[0] == 6
     assert connection.execute("SELECT name FROM library_kinds WHERE code = 'manga'").fetchone()[0] == '코믹스'
 
 
@@ -407,7 +408,7 @@ def test_libraries_response_includes_kinds_for_plugins(db):
     body = _client().get('/api/media/libraries?type=general').get_json()
 
     assert body['success'] is True
-    assert [k['code'] for k in body['kinds']] == ['manga', 'novel', 'book', 'manhwa']
+    assert [k['code'] for k in body['kinds']] == ['manga', 'novel', 'lightnovel', 'webnovel', 'book', 'manhwa']
     assert body['libraries'][0]['content_kind'] == 'manga'
 
 
@@ -461,3 +462,51 @@ def test_editing_without_the_kind_field_keeps_it_and_with_the_field_changes_it(d
     assert kept.status_code == 200, kept.get_json()
     assert changed.status_code == 200, changed.get_json()
     assert _kind_of(db, library_id) == 'manhwa'
+
+
+def test_same_isbn_and_title_can_only_match_the_ranked_format(db, monkeypatch):
+    from services import ridibooks_top100_service as top100
+    monkeypatch.setattr(top100, 'excluded_terms', lambda _type: {'genre': set(), 'tags': set()})
+    monkeypatch.setattr(top100.ContentRatingService, 'get_adult_keywords', lambda: [])
+    isbn = '9780306406157'
+    expected = {}
+    for kind in ('novel', 'manga', 'manhwa', 'lightnovel', 'webnovel'):
+        library = db.execute(
+            'INSERT INTO libraries (name, physical_path, content_kind) VALUES (?, ?, ?)',
+            (kind, '/test/' + kind, kind),
+        ).lastrowid
+        db.execute('INSERT INTO user_category_permissions (user_id, library_id) VALUES (1, ?)', (library,))
+        expected[kind] = db.execute(
+            'INSERT INTO books (library_id, title, series_name, file_path, file_format, total_pages, isbn, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            (library, '같은 제목', '같은 제목', '/test/' + kind + '/1.epub', 'epub', 10, isbn,
+             '첫 문단<br>&lt;img src="&gt;둘째 문단'),
+        ).lastrowid
+
+    datasets = {}
+    for format_type in ('comics', 'lightnovel', 'webnovel'):
+        datasets[f'{format_type}:weekly'] = [
+            {'isbn': isbn, 'series_title': '같은 제목', 'format_type': format_type, 'source_rank': 1},
+        ]
+    snapshot = {'datasets': datasets}
+    for category, selected, kinds in (
+        ('comics', 'all', ['manga']),
+        ('novel', 'all', ['lightnovel', 'webnovel']),
+        ('novel', 'lightnovel', ['lightnovel']),
+        ('novel', 'webnovel', ['webnovel']),
+    ):
+        result = top100.query_top100(1, category=category, novel_format=selected, snapshot=snapshot)
+        assert [item['id'] for item in result['items']] == [expected[kind] for kind in kinds]
+        assert all(item['description'] == '첫 문단\n둘째 문단' for item in result['items'])
+
+    for rows in datasets.values():
+        rows[0].pop('isbn')
+    result = top100.query_top100(1, category='novel', snapshot=snapshot)
+    assert [item['id'] for item in result['items']] == [expected['lightnovel'], expected['webnovel']]
+    db.execute("UPDATE libraries SET pending_delete = 1 WHERE content_kind = 'webnovel'")
+    db.execute("DELETE FROM user_category_permissions WHERE library_id = (SELECT id FROM libraries WHERE content_kind = 'lightnovel')")
+    assert not top100.query_top100(1, category='novel', snapshot=snapshot)['items']
+
+
+def test_description_removes_unclosed_image_markup():
+    from services import ridibooks_top100_service as top100
+    assert top100._plain_description('설명\n<img src="') == '설명'

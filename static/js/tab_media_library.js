@@ -13,7 +13,7 @@ import {
 import { updateCurrentCategoryIndicator } from './category_indicator.js';
 import { openReader, closeMediaViewer, toggleFullscreenViewer, setComicFitMode, changeFontSize, toggleReaderTheme, initKeyboardListener, nextComicPage, prevComicPage, nextPdfPage, prevPdfPage, epubPrevPage, epubNextPage, prevTxtPage, nextTxtPage, flushProgress } from './reader_loader.js';
 import { switchActiveView } from './view_manager.js';
-import './header_scroll_behavior.js';
+import './app_header.js';
 import './utils/focus_trap.js';
 import './utils/card_keyboard.js';
 
@@ -97,6 +97,7 @@ function initLibraryShellDelegation() {
 
     const role = target.getAttribute('data-role');
     if (role === 'mobile-brand-home') {
+      if (event.detail === 0 && !mayLeaveVisibleDetail()) return;
       return runAfterMobileSidebarClose(() => selectCategory('home'));
     }
     if (role === 'sidebar-category-static') {
@@ -132,7 +133,7 @@ function initLibraryShellDelegation() {
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     const target = event.target?.closest?.('[data-role="mobile-brand-home"]');
-    if (!target) return;
+    if (!target || target.tagName === 'BUTTON') return;
     event.preventDefault();
     // 마우스 클릭은 내장 상세가 묻는다. 키보드도 저장하지 않은 편집이 있으면 먼저 묻는다.
     if (!mayLeaveVisibleDetail()) return;
@@ -173,7 +174,13 @@ function recoverTopCategoryUiAfterBack() {
   if (libraryHeader) libraryHeader.style.display = 'grid';
   if (searchCenter) searchCenter.style.display = 'block';
   if (libraryControls) libraryControls.style.display = 'flex';
-  if (groupModeToggle) groupModeToggle.style.display = 'flex';
+  if (groupModeToggle) {
+    if (state.activeView === 'dashboard' || state.currentLibraryId === 'home') {
+      groupModeToggle.style.display = 'none';
+    } else {
+      groupModeToggle.style.display = 'flex';
+    }
+  }
   if (libraryTypeToggle) libraryTypeToggle.style.display = 'flex';
 
   applyLibraryTypeToggleVisibility();
@@ -654,6 +661,7 @@ async function initTabMediaLibrary() {
         if (
           typeChanged
           || String(state.currentLibraryId) !== String(event.state.libraryId)
+          || ['top100_comics', 'top100_novel'].includes(String(event.state.libraryId))
           || !!state.searchQuery
         ) {
           await selectCategory(event.state.libraryId, true);
@@ -802,6 +810,8 @@ function restoreNavigationScroll(scrollTop, libraryId = state.currentLibraryId) 
     const dashboardView = document.getElementById('library-dashboard-view');
     if (gridView) gridView.scrollTop = mainContent ? 0 : value;
     if (dashboardView) dashboardView.scrollTop = mainContent ? 0 : value;
+    const top100View = document.getElementById('library-top100-view');
+    if (top100View && !mainContent) top100View.scrollTop = value;
     const documentTop = window.matchMedia('(max-width: 1200px)').matches ? 0 : value;
     window.scrollTo(0, documentTop);
     document.documentElement.scrollTop = documentTop;
@@ -828,6 +838,7 @@ function saveNavigationScrollState() {
       scrollUseDocument: !mainContent || (mainTop === 0 && documentTop > 0),
       firstLoadedPage: pages.firstPage,
       lastLoadedPage: pages.lastPage,
+      loadedOffset: pages.firstPage === 1 ? (state.loadedOffset || 0) : 0,
     }, '', window.location.href);
   } catch (error) {
     console.warn('[Navigation-Scroll] 스크롤 위치 저장 실패:', error);
@@ -1164,6 +1175,15 @@ export async function selectCategory(id, skipHistory = false, options = {}) {
     loadDashboardPlugins();
   } else if (id === 'reading_summary') {
     mountCategoryPluginUI('my_reading_summary', id);
+  } else if (id === 'top100_comics' || id === 'top100_novel') {
+    if (!['general', 'adult'].includes(state.currentLibraryType || 'general')) {
+      return selectCategory('home', true);
+    }
+    switchActiveView('top100');
+    const { openTop100Page } = await import('./dashboard_top100.js');
+    if (navigationSerial === categoryNavigationSerial) {
+      await openTop100Page(id === 'top100_novel' ? 'novel' : 'comics', state.currentLibraryType || 'general');
+    }
   } else if (id === 'stats' && state.currentUser?.role === 'admin') {
     mountCategoryPluginUI('statistics', id);
   } else if (id === 'stats') {

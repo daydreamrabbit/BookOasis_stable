@@ -2,7 +2,7 @@
 
 MEDIA_DB_TYPES = ('general', 'adult', 'audiobook', 'video')
 UNSPECIFIED_LIBRARY_KIND = 'unspecified'
-DEFAULT_LIBRARY_KINDS = frozenset(('manga', 'novel', 'webnovel', 'book', 'manhwa'))
+DEFAULT_LIBRARY_KINDS = frozenset(('manga', 'novel', 'lightnovel', 'webnovel', 'book', 'manhwa'))
 
 
 def validate_media_db_type(value):

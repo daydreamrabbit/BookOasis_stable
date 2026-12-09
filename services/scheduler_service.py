@@ -315,6 +315,29 @@ class SchedulerService:
             except Exception as e:
                 print(f"[Scheduler] {db_type} Error loading library: {e}")
 
+        try:
+            def _run_ridibooks_top100_daily():
+                from services.ridibooks_top100_service import collect_daily_snapshot
+                try:
+                    collect_daily_snapshot(force=True)
+                except Exception as top100_err:
+                    print(f"[Scheduler ERROR] Ridibooks TOP 100 daily collection failed: {top100_err}")
+
+            with _scheduler_lifecycle:
+                if _scheduler_closing:
+                    return
+                scheduler.add_job(
+                    _run_ridibooks_top100_daily,
+                    CronTrigger(hour=0, minute=0, timezone=scheduler.timezone),
+                    id='ridibooks_top100_daily_job',
+                    replace_existing=True,
+                    max_instances=1,
+                    coalesce=True,
+                )
+            print("[Scheduler] Ridibooks TOP 100 daily 00:00 job registered successfully.")
+        except Exception as err:
+            print(f"[Scheduler ERROR] Failed to register Ridibooks TOP 100 job: {err}")
+
     @staticmethod
     def register_job(db_type, db_path, library_id, physical_path, cron_expression):
         """특정 라이브러리의 스케줄러 Job 등록"""

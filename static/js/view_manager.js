@@ -24,6 +24,7 @@ export function switchActiveView(viewName) {
   const pluginsView = document.getElementById('library-plugins-view');
   const customPluginView = document.getElementById('library-plugin-custom-view');
   const statsView = document.getElementById('library-stats-view');
+  const top100View = document.getElementById('library-top100-view');
   const btnSort = document.getElementById('btn-lib-sort');
   const btnFilter = document.getElementById('btn-open-filter');
   const scanActivityWrap = document.querySelector('.scan-activity-wrap');
@@ -56,12 +57,13 @@ export function switchActiveView(viewName) {
   if (pluginsView) pluginsView.style.display = 'none';
   if (customPluginView) customPluginView.style.display = 'none';
   if (statsView) statsView.style.display = 'none';
+  if (top100View) top100View.style.display = 'none';
   
   unmountIndexScrollbar();
 
   // 설정/플러그인/개별 플러그인 화면에서도 전역 도서 검색을 사용할 수 있게 검색창은 유지한다.
   const hideLibrarySearch = false;
-  const hideListOnlyControls = viewName === 'plugin_custom' || viewName === 'settings' || viewName === 'plugins' || viewName === 'profile' || viewName === 'stats';
+  const hideListOnlyControls = viewName === 'plugin_custom' || viewName === 'settings' || viewName === 'plugins' || viewName === 'profile' || viewName === 'stats' || viewName === 'top100';
   if (hideLibrarySearch) {
     if (searchCenter) searchCenter.style.display = 'none';
   } else if (searchCenter) {
@@ -97,6 +99,7 @@ export function switchActiveView(viewName) {
       syncTableModeUi();
       if (dashboardView) dashboardView.style.display = 'flex';
       if (btnSort) btnSort.style.display = 'none';
+      if (groupModeToggle) groupModeToggle.style.display = 'none';
       break;
 
     case 'plugin_custom':
@@ -144,6 +147,11 @@ export function switchActiveView(viewName) {
 
     case 'stats':
       if (statsView) statsView.style.display = 'flex';
+      if (btnSort) btnSort.style.display = 'none';
+      break;
+
+    case 'top100':
+      if (top100View) top100View.style.display = 'flex';
       if (btnSort) btnSort.style.display = 'none';
       break;
       

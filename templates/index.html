@@ -122,10 +122,8 @@
 </head>
 <body>
 
-<div class="main-wrapper">
-    {% include "components/tab_media_library.html" %}
-    {% include "components/modals/audio_player_modal.html" %}
-</div>
+{% include "components/tab_media_library.html" %}
+{% include "components/modals/audio_player_modal.html" %}
 
 <script type="module" src="{{ static_asset_url('js/dashboard_insights.js') }}"></script>
 <script src="{{ static_asset_url('js/easter_egg_boss_key.js') }}"></script>

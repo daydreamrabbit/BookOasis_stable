@@ -33,6 +33,7 @@ SERIES_TYPES_BY_LIBRARY = {
     'manga': {'manga', 'manhwa', 'manhua', 'oel'},
     'manhwa': {'manga', 'manhwa', 'manhua', 'oel'},
     'novel': {'novel'},
+    'lightnovel': {'novel'},
     'webnovel': {'novel'},
     'book': {'other'},
 }
@@ -526,7 +527,7 @@ def _metadata_source_supports_kind(source, content_kind):
 def _metadata_content_kind(value):
     """Normalize core/custom library labels before choosing provider tabs."""
     text = str(value or '').strip().casefold()
-    if text in ('novel', '소설', '라노벨', '라이트노벨', '웹소설', 'webnovel', 'web_novel', 'web novel'):
+    if text in ('novel', '소설', '라노벨', '라이트노벨', '웹소설', 'lightnovel', 'webnovel', 'web_novel', 'web novel'):
         return 'novel'
     if text in ('manga', '만화', 'comic', 'comics'):
         return 'manga'
@@ -685,7 +686,7 @@ def _metadata_candidate_author(candidate):
 def _metadata_book_type_value(value):
     """Normalize a media type supplied by an older core/detail bundle."""
     text = str(value or '').strip().casefold()
-    if text in ('novel', '소설', '라노벨', '라이트노벨', '웹소설', 'webnovel', 'web_novel', 'web novel'):
+    if text in ('novel', '소설', '라노벨', '라이트노벨', '웹소설', 'lightnovel', 'webnovel', 'web_novel', 'web novel'):
         return 'novel'
     if text in ('webtoon', '웹툰'):
         return 'webtoon'
@@ -3509,7 +3510,7 @@ def _remote_source_url(source, query, content_kind, book_type='',
         suffix = f'&child_tab={child_tab}' if child_tab else ''
         return f'https://ridibooks.com/search?q={encoded}&tab={tab}&page=1{suffix}'
     if source == 'naver':
-        query_type = {'novel': 'novel', 'book': 'ebook', 'manhwa': 'comic'}.get(str(content_kind or '').casefold(), 'comic')
+        query_type = {'novel': 'novel', 'book': 'ebook', 'manhwa': 'comic'}.get(_metadata_content_kind(content_kind), 'comic')
         return f'https://series.naver.com/search/search.series?t={query_type}&q={encoded}'
     if source == 'kyobo':
         return f'https://search.kyobobook.co.kr/search?keyword={encoded}&gbCode=EBK&target=all'

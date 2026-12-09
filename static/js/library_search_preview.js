@@ -46,8 +46,11 @@ function renderPreview(query, rows) {
   const target = panel();
   if (!target) return;
   syncPreviewLabel(target);
+  const heading = `<div class="library-search-preview-head">
+    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><strong>${escapeText(query)}</strong>
+  </div>`;
   if (!rows.length) {
-    target.innerHTML = `<div class="library-search-preview-empty">${escapeText(translate('search.preview_empty'))}</div>`;
+    target.innerHTML = `${heading}<div class="library-search-preview-empty">${escapeText(translate('search.preview_empty'))}</div>`;
     target.hidden = false;
     return;
   }
@@ -56,6 +59,9 @@ function renderPreview(query, rows) {
     const seriesName = item.series_name || item.title || '';
     const displayTitle = item.series_alias || item.title_alias || seriesName;
     const bookId = item.representative_book_id || item.id || '';
+    const count = Number(item.book_count);
+    const countText = count > 1 ? translate('search.preview_volume_count', { count }) : '';
+    const metadata = [item.author, countText].filter(Boolean).join(' · ');
     const cover = getBookCoverSrc({
       coverImage: item.cover_image,
       title: displayTitle,
@@ -70,12 +76,13 @@ function renderPreview(query, rows) {
             data-format="${escapeText(item.file_format)}">
         <span class="library-search-preview-text">
           <span class="library-search-preview-title">${escapeText(displayTitle)}</span>
-          <span class="library-search-preview-author">${escapeText(item.author || '')}</span>
+          <span class="library-search-preview-author">${escapeText(metadata)}</span>
         </span>
+        <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
       </button>`;
   }).join('');
 
-  target.innerHTML = `${items}<button type="button" class="library-search-preview-more" data-search-preview-more>${escapeText(translate('search.preview_more', { query }))}</button>`;
+  target.innerHTML = `${heading}${items}<button type="button" class="library-search-preview-more" data-search-preview-more>${escapeText(translate('search.preview_more', { query }))}</button>`;
   for (const image of target.querySelectorAll('.library-search-preview-cover')) {
     const title = image.closest('[data-search-preview-result]').dataset.displayTitle;
     const showCoverFallback = () => handleCoverError(image, title, image.dataset.format);
@@ -194,5 +201,25 @@ export function initLibrarySearchPreview(onCommit) {
       closeLibrarySearchPreview();
     }
   }, true);
+  document.addEventListener('keydown', event => {
+    const target = panel();
+    if (!target || target.hidden || event.isComposing) return;
+    const input = document.getElementById('library-search');
+    const controls = Array.from(target.querySelectorAll('button'));
+    if (event.target !== input && !controls.includes(event.target)) return;
+    if (event.key === 'Escape' && event.target !== input) {
+      event.preventDefault();
+      closeLibrarySearchPreview();
+      input?.focus();
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const offset = event.key === 'ArrowDown' ? 1 : -1;
+    const index = event.target === input && offset === -1 ? controls.length : controls.indexOf(event.target);
+    const next = controls[index + offset] || input;
+    if (!next || next === event.target) return;
+    event.preventDefault();
+    next.focus();
+    if (next !== input) next.scrollIntoView({ block: 'nearest' });
+  });
   window.__librarySearchPreviewBound = true;
 }

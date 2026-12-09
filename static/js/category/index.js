@@ -823,7 +823,7 @@ export async function loadLibraries() {
       const tHomeSubToggle = (window.i18n && typeof window.i18n.t === 'function') ? window.i18n.t('category.home_sub_toggle', '하위 메뉴 펼치기/접기') : '하위 메뉴 펼치기/접기';
 
       let html = `<li class="menu-item ${state.currentLibraryId === 'home' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-home" data-id="home" data-category-id="home" style="display: flex; justify-content: space-between; align-items: center; box-sizing: border-box;">
-        <span style="display: inline-flex; align-items: center; gap: 0.6rem;"><i aria-hidden="true" class="fa-solid fa-house"></i><span class="sidebar-home-label">${tHome}</span></span>
+        <span style="display: inline-flex; align-items: center; gap: 0.6rem;"><span class="sidebar-home-label">${tHome}</span></span>
         <div style="display: inline-flex; align-items: center; gap: 0.4rem;">
           <button id="btn-pin-categories" data-role="sidebar-pin-categories" style="background: none; border: none; cursor: pointer; padding: 0.2rem 0.4rem; font-size: 0.9rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; ${pinBtnStyle}" title="${pinTitle}">
             <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
@@ -847,6 +847,10 @@ export async function loadLibraries() {
       }
       const summaryTitle = window.i18n?.t?.('category.reading_summary') || '내 독서 요약';
       html += `<li class="menu-item ${state.currentLibraryId === 'reading_summary' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" data-id="reading_summary" data-category-id="reading_summary"><i aria-hidden="true" class="fa-solid fa-calendar-days"></i> ${escapeHtml(summaryTitle)}</li>`;
+      const tTop100Comics = window.i18n?.t?.('top100.comics_title') || '만화 TOP 100';
+      const tTop100Novel = window.i18n?.t?.('top100.novel_title') || '소설 TOP 100';
+      html += `<li class="menu-item ${state.currentLibraryId === 'top100_comics' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-top100-comics" data-id="top100_comics" data-category-id="top100_comics"><i aria-hidden="true" class="fa-solid fa-trophy" style="color: #f59e0b;"></i> ${escapeHtml(tTop100Comics)}</li>`;
+      html += `<li class="menu-item ${state.currentLibraryId === 'top100_novel' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-top100-novel" data-id="top100_novel" data-category-id="top100_novel"><i aria-hidden="true" class="fa-solid fa-crown" style="color: #c084fc;"></i> ${escapeHtml(tTop100Novel)}</li>`;
       html += `<li class="menu-item ${state.currentLibraryId === 'plugins' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-plugins" data-id="plugins" data-category-id="plugins"><i aria-hidden="true" class="fa-solid fa-puzzle-piece" style="color: #38bdf8;"></i> ${tPlugins}</li>`;
       if (state.showSidebarCategoryAll !== false) {
         html += `<li class="menu-item ${state.currentLibraryId === 'all' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-all" data-id="all" data-category-id="all"><i aria-hidden="true" class="fa-solid fa-layer-group"></i> ${tAll}</li>`;

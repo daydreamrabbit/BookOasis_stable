@@ -3471,58 +3471,26 @@ textarea {
     font-size: 1rem;
 }
 
-/* 카드 커버 호버 시 딤 처리 오버레이 */
-.book-card-overlay {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    background: rgba(9, 13, 22, 0.7);
-    opacity: 0;
-    transition: opacity 0.3s ease;
-    z-index: 2;
-    pointer-events: none;
-}
-
-.book-card:hover .book-card-overlay {
-    opacity: 1;
-}
-
-/* 이어읽기 책 아이콘 버튼 */
 .btn-resume-series {
     position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%) scale(0.8);
-    background: var(--app-accent);
-    border: none;
-    color: var(--app-accent-contrast);
-    width: 48px;
-    height: 48px;
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 1.25rem;
+    inset: auto 4px 5px auto;
+    min-width: 2.1rem;
+    min-height: 2.1rem;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--app-border);
+    border-radius: .55rem;
+    background: var(--app-bg-card);
+    color: var(--app-text-primary);
+    font-size: 1.35rem;
+    line-height: 1;
     cursor: pointer;
-    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4);
-    opacity: 0;
-    pointer-events: none;
-    transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
     z-index: 3;
 }
 
-.book-card:hover .btn-resume-series:hover {
-    transform: translate(-50%, -50%) scale(1.15);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
-    background: var(--app-accent-hover);
-}
-
-.book-card:hover .btn-resume-series {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
-    pointer-events: auto;
+.btn-resume-series:is(:hover, :focus-visible) {
+    border-color: var(--app-accent);
+    color: var(--app-accent-text);
 }
 
 /* 대시보드(Home) 레이아웃 & 카루셀(가로 스크롤) 스타일 */

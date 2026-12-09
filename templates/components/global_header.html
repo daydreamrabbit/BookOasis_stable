@@ -1,22 +1,50 @@
-<!-- 상단 헤더 및 필터 영역
-     view_manager.js의 switchActiveView()가 뷰 전환 시 일부 항목(검색/그룹모드/필터 등)을 숨기지만,
-     이 헤더 자체와 세션탭(#library-type-toggle-group)/환경설정·계정(.library-controls-persistent)은
-     플러그인 화면을 포함한 모든 뷰에서 항상 보이도록 절대 숨기지 않는다. -->
-<div class="library-header">
-    <!-- 데스크톱 전용 사이드바 토글 버튼 -->
-    <button id="btn-sidebar-toggle-desktop" class="btn-sidebar-toggle-desktop" data-role="desktop-sidebar-toggle" data-i18n-title="header.sidebar_toggle" title="사이드바 접기/펼치기" style="background: transparent; border: none; color: var(--app-text-muted); font-size: 1.1rem; cursor: pointer; padding: 0.4rem; display: flex; align-items: center; justify-content: center; transition: all 0.2s ease; flex-shrink: 0;">
-        <i class="fa-solid fa-bars" aria-hidden="true"></i>
-        <span class="sr-only" data-i18n="header.sidebar_toggle">사이드바 접기/펼치기</span>
-    </button>
-    <button id="btn-mobile-sidebar-toggle" class="btn-mobile-sidebar-toggle" type="button" aria-label="메뉴 열기" aria-expanded="false" aria-controls="sidebar-collapsible-content" title="메뉴 열기">
-        <i class="fa-solid fa-bars" aria-hidden="true"></i>
-    </button>
-
-    <!-- 현재 선택된 카테고리 정보(ID/경로/시리즈·도서 수) 팝오버 트리거: 마우스 오버 또는 클릭 -->
-    <button id="btn-category-info" class="btn-category-info" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="category-info-popover" data-i18n-title="header.category_info" title="현재 카테고리 정보">
-        <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
-        <span class="sr-only" data-i18n="header.category_info">현재 카테고리 정보</span>
-    </button>
+<header class="library-header app-global-header">
+    <div class="app-header-start">
+        <details id="header-navigation" class="header-navigation">
+            <summary class="header-icon" aria-label="탐색 메뉴" data-i18n-aria-label="header.quick_navigation">
+                <i class="fa-solid fa-bars" aria-hidden="true"></i>
+            </summary>
+            <nav class="header-dropdown" aria-label="탐색 메뉴" data-i18n-aria-label="header.quick_navigation">
+                <button type="button" id="btn-mobile-sidebar-toggle" class="header-nav-mobile-sidebar" aria-expanded="false" aria-controls="sidebar-collapsible-content">
+                    <i class="fa-solid fa-bars-staggered" aria-hidden="true"></i><span data-i18n="header.quick_libraries">서재 목록</span>
+                </button>
+                <button type="button" id="btn-sidebar-toggle-desktop" data-role="desktop-sidebar-toggle">
+                    <i class="fa-solid fa-table-columns" aria-hidden="true"></i><span data-i18n="header.sidebar_toggle">사이드바 접기/펼치기</span>
+                </button>
+                <button type="button" data-role="sidebar-category-static" data-category-id="all">
+                    <i class="fa-solid fa-grip" aria-hidden="true"></i><span data-i18n="sidebar.view_all">전체보기</span>
+                </button>
+                <button type="button" data-role="sidebar-category-static" data-category-id="top100_comics" data-quick-book-nav>
+                    <i class="fa-solid fa-trophy" aria-hidden="true"></i><span data-i18n="top100.comics_title">만화 TOP 100</span>
+                </button>
+                <button type="button" data-role="sidebar-category-static" data-category-id="top100_novel" data-quick-book-nav>
+                    <i class="fa-solid fa-book-open" aria-hidden="true"></i><span data-i18n="top100.novel_title">소설 TOP 100</span>
+                </button>
+                <button type="button" data-quick-action="new">
+                    <i class="fa-regular fa-clock" aria-hidden="true"></i><span data-i18n="dashboard.new_books_title">신규 추가 도서</span>
+                </button>
+                <button type="button" data-role="sidebar-category-static" data-category-id="collection">
+                    <i class="fa-regular fa-bookmark" aria-hidden="true"></i><span data-i18n="category.collection">컬렉션</span>
+                </button>
+                <button type="button" data-quick-action="random">
+                    <i class="fa-solid fa-shuffle" aria-hidden="true"></i><span data-i18n="header.quick_random">무작위 작품</span>
+                </button>
+                <div id="library-type-toggle-group" class="header-nav-media-options">
+                    <button type="button" class="btn-toggle active" id="btn-lib-general" data-role="library-type-toggle" data-library-type="general"><i class="fa-solid fa-book" aria-hidden="true"></i><span data-i18n="header.general_books">일반 도서</span></button>
+                    <button type="button" class="btn-toggle" id="btn-lib-adult" data-role="library-type-toggle" data-library-type="adult"><i class="fa-solid fa-lock" aria-hidden="true"></i><span data-i18n="header.adult_books">성인 도서</span></button>
+                    <button type="button" class="btn-toggle" id="btn-lib-audiobook" data-role="library-type-toggle" data-library-type="audiobook"><i class="fa-solid fa-headphones" aria-hidden="true"></i><span data-i18n="header.audiobooks">오디오북</span></button>
+                    <button type="button" class="btn-toggle" id="btn-lib-video" data-role="library-type-toggle" data-library-type="video"><i class="fa-solid fa-circle-play" aria-hidden="true"></i><span data-i18n="header.videos">영상 강좌</span></button>
+                </div>
+                <button type="button" data-quick-action="settings" aria-haspopup="dialog">
+                    <i class="fa-solid fa-sliders" aria-hidden="true"></i><span data-i18n="header.quick_settings">간단 설정</span>
+                </button>
+            </nav>
+        </details>
+        <button type="button" class="header-brand" data-role="mobile-brand-home" aria-label="Kiwiki 홈">
+            <img src="{{ static_asset_url('images/logo-small.svg') }}" alt="" aria-hidden="true">
+            <span>{% include "components/kiwiki_wordmark.svg" %}</span>
+        </button>
+    </div>
 
     <!-- 페이지 타이틀/건수: 사이드바 active 항목과 중복돼 화면에는 숨기지만, 다른 뷰(그리드/컬렉션/스마트추천/검색결과)에서
          JS가 검색결과 건수·컬렉션명 등을 이 위치에 계속 채워 넣으므로 DOM 자체는 유지 -->
@@ -27,7 +55,7 @@
     </h2>
 
     <div class="library-search-box library-search-center">
-        <button type="button" id="btn-advanced-search" aria-expanded="false" aria-controls="advanced-search-panel">상세검색</button>
+        <button type="button" id="btn-advanced-search" aria-expanded="false" aria-controls="advanced-search-panel"><i class="fa-solid fa-sliders" aria-hidden="true"></i><span class="sr-only" data-i18n="header.quick_content_filters">콘텐츠 필터</span></button>
         <input type="text" id="library-search" data-role="library-search-input" class="form-control input-sm" placeholder="제목, 시리즈, 작가 검색...">
         <button id="btn-library-search-action" data-role="library-search-action" class="btn-search-icon"
             data-i18n-title="common.search" title="검색">
@@ -46,28 +74,17 @@
         <button class="btn-toggle" id="btn-view-table" data-role="grouping-mode-toggle" data-group-mode="table" hidden data-i18n="header.table_view" data-i18n-title="header.table_view_title" title="관리자 표 보기">표</button>
     </div>
 
-    <button id="btn-toggle-library-types" data-role="library-type-collapse" class="btn-toggle library-type-collapse-toggle"
-        type="button" aria-expanded="false" aria-controls="library-type-toggle-group"
-        data-i18n-title="header.library_types_expand" title="미디어 종류 펼치기">
-        <span id="mobile-library-type-label" class="mobile-library-type-label" data-i18n="header.general_books">일반 도서</span>
-        <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
-        <span data-i18n="header.library_types_expand" class="sr-only">미디어 종류 펼치기</span>
-    </button>
-
-    <!-- 라이브러리 타입(세션) 탭: 페이지의 1차 내비게이션이자 "지금 어느 세션인지" 보여주는 유일한 지표라
-         플러그인 화면을 포함해 어떤 뷰에서도 숨기지 않는다 (view_manager.js 참고) -->
-    <div id="library-type-toggle-group" class="library-toggle-group">
-        <button class="btn-toggle active" id="btn-lib-general" data-role="library-type-toggle" data-library-type="general" data-i18n="header.general_books">일반 도서</button>
-        <button class="btn-toggle" id="btn-lib-adult" data-role="library-type-toggle" data-library-type="adult" data-i18n="header.adult_books">성인 도서</button>
-        <button class="btn-toggle" id="btn-lib-audiobook" data-role="library-type-toggle" data-library-type="audiobook" data-i18n="header.audiobooks">오디오북</button>
-        <button class="btn-toggle" id="btn-lib-video" data-role="library-type-toggle" data-library-type="video" data-i18n="header.videos">영상 강좌</button>
-    </div>
-
     <!-- 오른쪽 끝 액션 묶음: 상황별(필터/스캔활동)과 상시(환경설정/계정) 그룹이 서로 떨어지지 않도록
          하나의 컨테이너로 감싸서 이 컨테이너 자체만 오른쪽 끝으로 민다(margin-left:auto는 여기 한 곳에만) -->
     <div class="library-header-actions">
     <!-- 필터/스캔활동/정렬: 도서 목록 화면에서만 의미가 있어 뷰에 따라 숨김(view_manager.js) -->
     <div class="library-controls">
+    <!-- 현재 선택된 카테고리 정보(ID/경로/시리즈·도서 수) 팝오버 트리거: 마우스 오버 또는 클릭 -->
+    <button id="btn-category-info" class="btn-category-info" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="category-info-popover" data-i18n-title="header.category_info" title="현재 카테고리 정보">
+        <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+        <span class="sr-only" data-i18n="header.category_info">현재 카테고리 정보</span>
+    </button>
+
         <button id="btn-open-filter" data-role="library-open-filter" class="btn-toggle"
             style="display: flex; align-items: center; gap: 0.3rem;"
             data-i18n-title="header.filter_title" title="장르/태그 필터 열기">
@@ -122,12 +139,11 @@
             <div class="account-menu-wrap">
                 <!-- 이름은 숨긴 '계정 메뉴' 글자와 화면에 보이는 표시 이름을 합친 것이다(보이는 글자가 이름에 들어간다). -->
                 <button id="btn-account-menu" class="btn-header-icon account-menu-trigger" type="button"
-                    aria-expanded="false" aria-controls="account-menu-popover" data-i18n-title="header.account" title="계정">
+                    aria-expanded="false" aria-controls="account-menu-popover" aria-describedby="header-account-tooltip">
                     <span class="sr-only" data-i18n="header.account_menu">계정 메뉴</span>
                     <span class="user-avatar user-avatar--header" data-role="account-avatar" data-avatar="oasis" aria-hidden="true"><i aria-hidden="true" class="fa-solid fa-book-open"></i></span>
-                    <span id="account-display-name" class="account-menu-trigger-name">-</span>
-                    <i class="fa-solid fa-chevron-down account-menu-trigger-chevron" aria-hidden="true"></i>
                 </button>
+                <span id="header-account-tooltip" class="header-account-tooltip" role="tooltip" hidden></span>
                 <section id="account-menu-popover" class="account-menu-popover" hidden aria-live="polite">
                     <div class="account-menu-user">
                         <span class="user-avatar user-avatar--menu" data-role="account-avatar" data-avatar="oasis" aria-hidden="true"><i aria-hidden="true" class="fa-solid fa-book-open"></i></span>
@@ -169,4 +185,5 @@
             </div>
         </div>
     </div>
-</div>
+</header>
+{% include "components/quick_settings.html" %}
