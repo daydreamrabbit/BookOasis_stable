@@ -3,6 +3,8 @@ from werkzeug.exceptions import BadRequest, HTTPException, UnsupportedMediaType
 
 from api.auth import ACCOUNT_DB_TYPES, admin_required
 from services.trash_service import TrashService
+from utils.db_engine import is_postgresql_mode
+from utils.http_errors import failure_response
 
 
 trash_bp = Blueprint('admin_trash', __name__)
@@ -17,6 +19,8 @@ def trash_request_error(error):
 
 @trash_bp.errorhandler(Exception)
 def trash_service_error(_error):
+    if is_postgresql_mode():
+        return failure_response(_error, 500, 'trash_service_failed', 'api.err_internal')
     current_app.logger.exception('Trash service failed')
     return jsonify(success=False, error='휴지통 요청을 처리하지 못했습니다.'), 500
 
@@ -112,9 +116,12 @@ def restore_trash_books():
     if 'book_ids' not in fields:
         raise BadRequest('복구할 도서가 선택되지 않았습니다.')
     book_ids = fields['book_ids']
-    if not TrashService.restore_books(fields.get('db_type', 'general'), book_ids):
+    restored = TrashService.restore_books(fields.get('db_type', 'general'), book_ids)
+    if restored is False:
         return jsonify(success=False, error='도서 복구 처리에 실패했습니다.'), 500
-    return jsonify(success=True, message=f'{len(book_ids)}권의 도서가 성공적으로 복구되었습니다.')
+    if restored is True:
+        return jsonify(success=True, message=f'{len(book_ids)}권의 도서가 성공적으로 복구되었습니다.')
+    return jsonify(success=True, message=f'{restored}권의 도서가 성공적으로 복구되었습니다.', restored_count=restored)
 
 
 @trash_bp.route('/api/admin/trash/empty', methods=['POST'])
@@ -127,7 +134,10 @@ def empty_trash_books():
     if 'library_id' in fields and 'book_ids' in fields:
         raise BadRequest('카테고리와 도서 목록은 함께 지정할 수 없습니다.')
     book_ids = fields.get('book_ids')
-    if not TrashService.empty_trash(fields.get('db_type', 'general'), library_id=fields.get('library_id'), book_ids=book_ids):
+    deleted = TrashService.empty_trash(fields.get('db_type', 'general'), library_id=fields.get('library_id'), book_ids=book_ids)
+    if deleted is False:
         return jsonify(success=False, error='휴지통 비우기 처리에 실패했습니다.'), 500
-    count = len(book_ids) if book_ids else '선택한 모든'
-    return jsonify(success=True, message=f'휴지통에서 {count} 도서가 영구 삭제되었습니다.')
+    if deleted is True:
+        count = len(book_ids) if book_ids else '선택한 모든'
+        return jsonify(success=True, message=f'휴지통에서 {count} 도서가 영구 삭제되었습니다.')
+    return jsonify(success=True, message=f'휴지통에서 {deleted} 도서가 영구 삭제되었습니다.', deleted_count=deleted)

@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="{{ static_asset_url('css/ui_controls.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/settings_narrow.css') }}">
 <link rel="stylesheet" href="{{ static_asset_url('css/app_header.css') }}">
+<link rel="stylesheet" href="{{ static_asset_url('css/kiwiki_logo.css') }}">
 <script>
     window.__BO_LIB_URLS = {{ {
       'marked': static_asset_url('lib/marked/marked.min.js'),
@@ -30,7 +31,7 @@
     <div class="library-sidebar">
         <div class="sidebar-collapsible-content" id="sidebar-collapsible-content">
             <div class="mobile-sidebar-drawer-header">
-                <span class="mobile-sidebar-drawer-brand"><img class="sidebar-brand-logo" src="{{ static_asset_url('images/logo-small.svg') }}" alt="" aria-hidden="true"><span class="sidebar-wordmark">{% include "components/kiwiki_wordmark.svg" %}</span></span>
+                <span class="mobile-sidebar-drawer-brand">{% include "components/kiwiki_logo.svg" %}</span>
                 <button id="btn-mobile-sidebar-close" type="button" aria-label="메뉴 닫기" title="메뉴 닫기">
                     <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                 </button>
@@ -49,12 +50,14 @@
                         <li class="menu-item" id="category-stats" data-role="sidebar-category-static" data-category-id="stats"><i aria-hidden="true"
                             class="fa-solid fa-chart-column"></i> <span data-i18n="sidebar.statistics">통계</span></li>
                         {% endif %}
+                        {% if not library_sections_enabled %}
                         <li class="menu-item" id="category-reading_summary" data-role="sidebar-category-static" data-category-id="reading_summary"><i aria-hidden="true"
                             class="fa-solid fa-calendar-days"></i> <span data-i18n="category.reading_summary">내 독서 요약</span></li>
                         <li class="menu-item" id="category-top100-comics" data-role="sidebar-category-static" data-category-id="top100_comics"><i aria-hidden="true"
                             class="fa-solid fa-trophy"></i> <span data-i18n="top100.comics_title">만화 TOP 100</span></li>
                         <li class="menu-item" id="category-top100-novel" data-role="sidebar-category-static" data-category-id="top100_novel"><i aria-hidden="true"
                             class="fa-solid fa-crown"></i> <span data-i18n="top100.novel_title">소설 TOP 100</span></li>
+                        {% endif %}
                         <li class="menu-item" id="category-plugins" data-role="sidebar-category-static" data-category-id="plugins"><i aria-hidden="true"
                             class="fa-solid fa-puzzle-piece"></i> <span data-i18n="sidebar.plugins">플러그인</span></li>
                         <li class="menu-item" id="category-all" data-role="sidebar-category-static" data-category-id="all"><i aria-hidden="true"

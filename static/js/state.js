@@ -2,6 +2,8 @@
 export const state = {
   // 라이브러리/타입
   currentLibraryType: 'general',
+  currentLibrarySectionId: null,
+  librarySectionsEnabled: false,
   currentLibraryId: 'home', // 기본값: 홈 화면 (Kavita 대시보드)
   currentLibraryHideCovers: false,
   currentLibraryAspectRatio: '4:3',

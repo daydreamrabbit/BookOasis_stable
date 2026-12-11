@@ -2,10 +2,12 @@
 from flask import Blueprint, g, jsonify, request, session
 
 from api.auth import check_adult_permission, check_book_rating_permission
+from api.helpers.reader_notes import native_reader_note_target
 from api.query_errors import query_failure
 from repositories.book_transfer_map import BookGone
 from repositories.opds_visibility import book_file, progress_target
 from services.image_drawing_service import DrawingInputError, ImageDrawingService
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import failure_response, request_rejection
 
 
@@ -34,8 +36,11 @@ def _authorize_drawing_book():
     if not check_adult_permission(kind):
         return request_rejection(403, 'drawing_library_forbidden', 'api.err_no_adult_access')
     book_id = request.view_args['book_id']
+    postgresql = is_postgresql_mode()
     try:
-        if request.method in ('GET', 'HEAD'):
+        if postgresql:
+            target = native_reader_note_target(kind, book_id, user_id)
+        elif request.method in ('GET', 'HEAD'):
             target = (kind, book_id) if book_file(kind, book_id, user_id) else None
         else:
             # A drawing follows its book like a progress save: through a category move,
@@ -45,7 +50,7 @@ def _authorize_drawing_book():
             return _drawing_book_gone()
         if not check_adult_permission(target[0]):
             return request_rejection(403, 'drawing_library_forbidden', 'api.err_no_adult_access')
-        if not check_book_rating_permission(*target):
+        if not postgresql and not check_book_rating_permission(*target):
             return request_rejection(403, 'drawing_rating_forbidden', 'api.err_no_rating_access')
     except Exception as error:
         return query_failure(error)

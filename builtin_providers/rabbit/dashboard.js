@@ -286,8 +286,10 @@
         shelf.addEventListener('scroll', updateButton, {passive: true});
         style.addEventListener('change', () => requestAnimationFrame(updateButton));
         requestAnimationFrame(updateButton);
-        button.addEventListener('click', () => shelf.scrollBy({left: direction * shelf.clientWidth * .8,
-          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'}));
+        button.addEventListener('click', () => {
+          const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+          shelf.scrollBy({left: direction * shelf.clientWidth * .8, behavior: reduceMotion ? 'auto' : 'smooth'});
+        });
         header.append(button);
       }
       if (!library.books.length) shelf.append(emptyMessage('library'));

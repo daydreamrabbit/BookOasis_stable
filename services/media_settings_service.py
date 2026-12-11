@@ -8,6 +8,7 @@ import time
 
 import database
 from builtin_providers import RABBIT_PROVIDER_ID
+from utils.db_engine import is_postgresql_mode
 from utils.media_types import MEDIA_DB_TYPES, validate_media_db_type
 from utils.provider_paths import provider_path
 
@@ -281,6 +282,10 @@ def _select(cur, kind, lock=False):
 
 
 def _read(kind):
+    if is_postgresql_mode():
+        from repositories.catalog.settings_repository import SettingsRepository
+
+        return SettingsRepository.get_values(_GLOBAL_KEYS) if kind == 'general' else {}
     with database.connection(kind) as conn:
         return _select(conn.cursor(), kind)
 
@@ -488,6 +493,45 @@ def _transient(error):
     return bool(error.args) and error.args[0] in (1205, 1213)
 
 
+_POSTGRESQL_SEARCH_SETTINGS = frozenset({'exclude_genres', 'exclude_tags'})
+
+
+def _postgresql_metadata_settings(kind, shared):
+    response = _public(kind, shared, shared if kind == 'general' else {})
+    return {**response, 'enabled': False,
+            'writable_settings': sorted(_POSTGRESQL_SEARCH_SETTINGS) if kind == 'general' else []}
+
+
+def _patch_postgresql_metadata_settings(kind, updates, inherit, enabled, renderers):
+    from psycopg.types.json import Jsonb
+    from repositories.catalog.connection import connection
+
+    if (kind != 'general' or enabled is not None or renderers
+            or set(updates).union(inherit) - _POSTGRESQL_SEARCH_SETTINGS):
+        raise InvalidMediaSettings('postgresql_unavailable', 'This metadata operation is unavailable on PostgreSQL.')
+    with connection() as conn:
+        # Lock even before the first definition exists, to merge concurrent partial updates.
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (int.from_bytes(b"KiwikiMS", "big"),))
+        rows = conn.execute("""
+            SELECT setting_key, value #>> '{}' AS value FROM settings WHERE setting_key = ANY(%s)
+        """, (list(_GLOBAL_KEYS),)).fetchall()
+        stored = {row['setting_key']: row['value'] for row in rows}
+        previous = _config(stored)
+        revised = {**previous, **updates}
+        for key in inherit:
+            revised.pop(key, None)
+        if revised != previous:
+            encoded = json.dumps(revised, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+            if len(encoded.encode('utf-8')) > 65535:
+                raise InvalidMediaSettings('stored_size_exceeded', '설정이 저장 가능한 크기를 넘었습니다.')
+            conn.execute("""
+                INSERT INTO settings (setting_key, value) VALUES (%s, %s)
+                ON CONFLICT (setting_key) DO UPDATE SET value = EXCLUDED.value, updated_at = clock_timestamp()
+            """, (_CONFIG, Jsonb(encoded)))
+            stored[_CONFIG] = encoded
+        return _postgresql_metadata_settings(kind, stored)
+
+
 class MediaSettingsService:
     @staticmethod
     def is_enabled():
@@ -503,6 +547,8 @@ class MediaSettingsService:
     def get(kind):
         _validate_settings_kind(kind)
         shared = _read('general')
+        if is_postgresql_mode():
+            return _postgresql_metadata_settings(kind, shared)
         return _public(kind, shared, shared if kind == 'general' else _read(kind))
 
     @classmethod
@@ -545,6 +591,8 @@ class MediaSettingsService:
             }
         else:
             updates = {key: _value(key, value) for key, value in updates.items()}
+        if is_postgresql_mode():
+            return _patch_postgresql_metadata_settings(kind, updates, inherit, body.get('enabled'), renderers)
         return cls._write_with_retry(kind, updates, inherit, body.get('enabled'), renderers)
 
     @classmethod

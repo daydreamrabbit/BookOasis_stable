@@ -10,6 +10,7 @@ from repositories.series_repository import SeriesRepository
 from repositories.series_table_query import COLUMNS, EDITABLE_KEYS
 from services import series_metadata_patch
 from utils.cover_helper import get_cover_image_with_t
+from utils.db_engine import is_postgresql_mode
 
 SUPPORTED_DB_TYPES = ('general', 'adult')
 MAX_PAGE_SIZE = 200
@@ -73,6 +74,16 @@ def _shape_row(row):
     }
 
 
+def _fetch_series_table(db_type, **options):
+    if is_postgresql_mode():
+        from flask import session
+        from repositories.catalog.series_table_repository import fetch_table
+
+        options.setdefault('library_id', None)
+        return fetch_table(session['user_id'], db_type, **options)
+    return SeriesRepository.fetch_series_table(db_type, **options)
+
+
 class SeriesTableService:
     @staticmethod
     def list_rows(db_type, library_id=None, page=1, limit=100, sort=None, direction=None, missing=None,
@@ -81,7 +92,7 @@ class SeriesTableService:
         db_type = validate_db_type(db_type)
         page = max(1, int(page or 1))
         limit = max(1, min(MAX_PAGE_SIZE, int(limit or 100)))
-        result = SeriesRepository.fetch_series_table(
+        result = _fetch_series_table(
             db_type, library_id=library_id, sort=sort, direction=direction, missing=missing, search=search,
             genres=genres, tags=tags, filter_mode=filter_mode,
             limit=limit + 1, offset=(page - 1) * limit,
@@ -114,6 +125,13 @@ class SeriesTableService:
         value = _clean_value(field, value)
         fields = {field: value}
         series_metadata_patch.validate_fields(fields, strict_values=True)
+        if is_postgresql_mode():
+            from flask import session
+            from repositories.catalog.series_table_repository import save_field
+
+            changed = save_field(session['user_id'], db_type, series_name, library_id,
+                                 representative_book_id, field, value)
+            return {'changed': changed, 'value': value}
         changed = series_metadata_patch.apply_fields(
             db_type, series_name, library_id, fields, representative_book_id=representative_book_id,
         )
@@ -135,7 +153,7 @@ class SeriesTableService:
         db_type = validate_db_type(db_type)
         columns = SeriesTableService.normalize_export_columns(columns)
         # 스트리밍 응답은 첫 조각을 꺼내기 전까지 예외가 안 나므로, 요약 준비 여부는 여기서 먼저 확인한다
-        first = SeriesRepository.fetch_series_table(db_type, limit=EXPORT_CHUNK, offset=0, with_total=False, **filters)
+        first = _fetch_series_table(db_type, limit=EXPORT_CHUNK, offset=0, with_total=False, **filters)
         if first is None:
             raise SummaryNotReady()
 
@@ -149,7 +167,7 @@ class SeriesTableService:
                 if len(chunk) < EXPORT_CHUNK:
                     break
                 offset += EXPORT_CHUNK
-                result = SeriesRepository.fetch_series_table(
+                result = _fetch_series_table(
                     db_type, limit=EXPORT_CHUNK, offset=offset, with_total=False, **filters)
                 chunk = result['rows'] if result else []
 

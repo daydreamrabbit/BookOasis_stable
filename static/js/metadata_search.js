@@ -95,8 +95,9 @@ async function openMetadataSearchTarget(bookId, defaultQuery, seriesMode = false
     pluginsController = controller;
     try {
       const data = await api.fetchMetadataPlugins({ signal: controller?.signal });
-      if (data?.success && data.plugins && data.plugins.length > 0) {
-        cachedPlugins = data.plugins;
+      if (openSerial === metadataOpenSerial && data?.success) {
+        if (data.supported === false) cachedPlugins = [];
+        else if (Array.isArray(data.plugins) && data.plugins.length > 0) cachedPlugins = data.plugins;
       }
     } catch (err) {
       if (err?.name !== 'AbortError') console.error('메타데이터 플러그인 목록 로드 실패:', err);
@@ -104,6 +105,23 @@ async function openMetadataSearchTarget(bookId, defaultQuery, seriesMode = false
     if (pluginsController === controller) pluginsController = null;
     // 목록을 받는 사이 다른 책으로 다시 열었으면 그쪽이 화면을 채운다.
     if (openSerial !== metadataOpenSerial) return;
+  }
+
+  const unavailable = cachedPlugins?.length === 0;
+  const submitSearch = modal.querySelector('[data-role="metadata-search-submit"]');
+  input.disabled = unavailable;
+  sourceSelect.disabled = unavailable;
+  if (submitSearch) submitSearch.disabled = unavailable;
+  if (unavailable) {
+    const message = document.createElement('p');
+    message.setAttribute('role', 'status');
+    message.dataset.i18n = 'metadata_search.unavailable';
+    message.textContent = i18n.t('metadata_search.unavailable');
+    container.replaceChildren(message);
+    sourceSelect.replaceChildren();
+    input.value = defaultQuery || '';
+    modal.style.display = 'flex';
+    return;
   }
 
   // 드롭다운 채우기 (플러그인 이름과 id도 글자로만 넣는다)
@@ -188,6 +206,7 @@ export function closeMetadataSearchModal() {
  * 백엔드 공통 API를 때려 선택된 검색 소스로 메타데이터를 검색합니다.
  */
 export async function performMetadataSearch() {
+  if (cachedPlugins?.length === 0) return;
   const input = document.getElementById('metadata-search-input');
   const container = document.getElementById('metadata-results-container');
   const sourceSelect = document.getElementById('metadata-search-source');

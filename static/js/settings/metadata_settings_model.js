@@ -429,6 +429,7 @@ export function normalizeSettingsResponse(data, requestedType) {
   return {
     type: safeType(data?.type || requestedType),
     enabled: toBool(data?.enabled, true),
+    writableSettings: Array.isArray(data?.writable_settings) ? new Set(data.writable_settings) : null,
     renderers: normalizeRenderers(data?.detail_renderers),
     settings,
     overrides: overrideKeys(data?.overrides),

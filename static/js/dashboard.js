@@ -14,7 +14,7 @@ import { bindImageFallback, safeImageUrl, safeLinkUrl, sanitizeHtml } from './ut
 
 let dashboardLoadToken = 0;
 let pluginsLoadToken = 0;
-let dashboardRowLastType = null;
+let dashboardRowLastScope = null;
 const dashboardDataCacheByType = new Map();
 const dashboardInFlightByType = new Map();
 const homeLayoutModeByType = new Map();
@@ -34,9 +34,13 @@ function hasDashboardContent(row) {
   return !!row && ((row.__dashboardReady === true && row.childElementCount > 0) || !!row.querySelector('.book-card'));
 }
 
-function renderDashboardRowIfChanged(row, targetType, books, render) {
+function dashboardScope(type, sectionId) {
+  return sectionId == null ? type : `${type}:${sectionId}`;
+}
+
+function renderDashboardRowIfChanged(row, scope, books, render) {
   if (!row) return;
-  const signature = `${targetType}:${JSON.stringify(books)}`;
+  const signature = `${scope}:${JSON.stringify(books)}`;
   if (hasDashboardContent(row) && row.__dashboardSignature === signature) return;
   render(books);
   row.__dashboardSignature = signature;
@@ -67,7 +71,9 @@ function renderRecentlyAddedRow(books) {
 window.addEventListener(NO_LIBRARIES_CHANGED_EVENT, (event) => {
   const row = document.getElementById('dashboard-new-row');
   const type = String(state.currentLibraryType || 'general');
-  if (!row || event.detail?.type !== type || row.__dashboardSignature !== `${type}:[]`) return;
+  const scope = dashboardScope(type, state.currentLibrarySectionId);
+  const changedScope = dashboardScope(event.detail?.type, event.detail?.sectionId);
+  if (!row || changedScope !== scope || row.__dashboardSignature !== `${scope}:[]`) return;
   renderRecentlyAddedRow([]);
 });
 
@@ -108,11 +114,13 @@ function updateDashboardSectionLabels(targetType) {
 
 export function loadDashboardData(options = {}) {
   const targetType = state.currentLibraryType || 'general';
+  const sectionId = state.currentLibrarySectionId;
+  const scope = dashboardScope(targetType, sectionId);
   const forceRefresh = options && options.force === true;
-  const context = `${state.hideCompletedInHistory ? 'hide-completed' : 'show-completed'}:${state.homeDashboardPluginMode ? 'plugin-layout' : 'classic-layout'}`;
+  const context = `${scope}:${state.hideCompletedInHistory ? 'hide-completed' : 'show-completed'}:${state.homeDashboardPluginMode ? 'plugin-layout' : 'classic-layout'}`;
   const historyRow = document.getElementById('dashboard-history-row');
   const newRow = document.getElementById('dashboard-new-row');
-  const isTypeSwitched = dashboardRowLastType !== targetType;
+  const isScopeSwitched = dashboardRowLastScope !== scope;
   const cached = dashboardDataCacheByType.get(targetType);
 
   // 강제 갱신 요청이 실패했을 때 이전 스냅샷을 새 데이터인 것처럼 재사용하지 않는다.
@@ -122,7 +130,7 @@ export function loadDashboardData(options = {}) {
   resumeHomeWidgetData(targetType);
   if (isDashboardDataReusable({
     forceRefresh,
-    typeSwitched: isTypeSwitched,
+    typeSwitched: isScopeSwitched,
     historyReady: hasDashboardContent(historyRow),
     recentlyAddedReady: hasDashboardContent(newRow),
     cached,
@@ -135,11 +143,11 @@ export function loadDashboardData(options = {}) {
   }
 
   const inFlight = dashboardInFlightByType.get(targetType);
-  if (!forceRefresh && inFlight && inFlight.token === dashboardLoadToken) {
+  if (!forceRefresh && inFlight && inFlight.token === dashboardLoadToken && inFlight.context === context) {
     return inFlight.promise;
   }
 
-  const request = refreshDashboardData(targetType, context);
+  const request = refreshDashboardData(targetType, sectionId, context);
   const token = dashboardLoadToken;
   let trackedRequest;
   trackedRequest = request.finally(() => {
@@ -147,37 +155,41 @@ export function loadDashboardData(options = {}) {
       dashboardInFlightByType.delete(targetType);
     }
   });
-  dashboardInFlightByType.set(targetType, { token, promise: trackedRequest });
+  dashboardInFlightByType.set(targetType, { token, context, promise: trackedRequest });
   return trackedRequest;
 }
 window.loadDashboardData = loadDashboardData;
 window.invalidateDashboardData = invalidateDashboardData;
 
-async function refreshDashboardData(targetType, context) {
+async function refreshDashboardData(targetType, sectionId, context) {
   const requestToken = ++dashboardLoadToken;
+  const scope = dashboardScope(targetType, sectionId);
+  const isCurrentDashboard = () => requestToken === dashboardLoadToken
+    && state.currentLibraryId === 'home'
+    && dashboardScope(state.currentLibraryType || 'general', state.currentLibrarySectionId) === scope;
 
   updateDashboardSectionLabels(targetType);
 
   const historyRow = document.getElementById('dashboard-history-row');
   const newRow = document.getElementById('dashboard-new-row');
   const countSpan = document.getElementById('library-total-count');
-  const isTypeSwitched = dashboardRowLastType !== targetType;
+  const isScopeSwitched = dashboardRowLastScope !== scope;
   const hasExistingRows = hasDashboardContent(historyRow) || hasDashboardContent(newRow);
-  if (countSpan && (isTypeSwitched || (!dashboardDataCacheByType.has(targetType) && !hasExistingRows))) {
+  if (countSpan && (isScopeSwitched || (!dashboardDataCacheByType.has(targetType) && !hasExistingRows))) {
     countSpan.innerText = '';
   }
 
-  dashboardRowLastType = targetType;
+  dashboardRowLastScope = scope;
 
   // 탭 타입 전환 시 이전 탭의 카드를 즉시 지우고 로딩 스피너로 초기화 (1~2초 잔상 현상 방지)
-  if (isTypeSwitched || !hasDashboardContent(historyRow)) {
+  if (isScopeSwitched || !hasDashboardContent(historyRow)) {
     if (historyRow) {
       historyRow.__dashboardReady = false;
       historyRow.__dashboardSignature = '';
     }
     if (historyRow) historyRow.innerHTML = `<div class="loading-spinner"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> ${i18nSpan('dashboard.loading_recent', '최근 항목을 불러오는 중...')}</div>`;
   }
-  if (isTypeSwitched || !hasDashboardContent(newRow)) {
+  if (isScopeSwitched || !hasDashboardContent(newRow)) {
     if (newRow) {
       newRow.__dashboardReady = false;
       newRow.__dashboardSignature = '';
@@ -217,11 +229,7 @@ async function refreshDashboardData(targetType, context) {
 
     // 1. 세 요청은 병렬로 시작하고, 각 영역은 자기 응답이 도착하는 즉시 그린다.
     // Promise.all로 묶어두면 느린 한 요청이 최근 읽은 도서와 신규 도서 표시까지 지연시킨다.
-    const isCurrentDashboard = () => requestToken === dashboardLoadToken
-      && state.currentLibraryId === 'home'
-      && state.currentLibraryType === targetType;
-
-    const totalsPromise = api.fetchBooksTotals({type: targetType, libraryId: 'all'})
+    const totalsPromise = api.fetchBooksTotals({type: targetType, libraryId: 'all', readFilter: ''})
       .then((data) => {
         if (!data || !data.success) {
           allCoreDataLoaded = false;
@@ -249,7 +257,7 @@ async function refreshDashboardData(targetType, context) {
         let books = data.books || [];
         // 서재의 이력 목록과 같은 규칙이다(history_completion.js: 오디오북·영상은 완료 상태만, 덜 읽은 권이 남은 시리즈는 남긴다).
         if (state.hideCompletedInHistory) books = books.filter(keepInHistory);
-        renderDashboardRowIfChanged(historyRow, targetType, books, renderDashboardHistory);
+        renderDashboardRowIfChanged(historyRow, scope, books, renderDashboardHistory);
       })
       .catch((err) => {
         allCoreDataLoaded = false;
@@ -258,12 +266,14 @@ async function refreshDashboardData(targetType, context) {
         showDashboardErrorIfEmpty(historyRow, 'dashboard.history_load_fail', '히스토리를 불러오지 못했습니다.');
       });
 
-    const recentlyAddedPromise = fetch(`/api/media/recently-added?type=${targetType}&_=${Date.now()}`, {cache: 'no-store'})
+    const params = new URLSearchParams({ type: targetType, _: Date.now() });
+    if (sectionId != null) params.set('section_id', sectionId);
+    const recentlyAddedPromise = fetch(`/api/media/recently-added?${params}`, {cache: 'no-store'})
       .then(res => res.json())
       .then((data) => {
         if (!isCurrentDashboard()) return;
         if (data && data.success) {
-          renderDashboardRowIfChanged(newRow, targetType, data.books || [], renderRecentlyAddedRow);
+          renderDashboardRowIfChanged(newRow, scope, data.books || [], renderRecentlyAddedRow);
         } else {
           allCoreDataLoaded = false;
           if (data && data.error) console.error('[Dashboard] 신규 도서 로드 실패:', data.error);
@@ -283,7 +293,7 @@ async function refreshDashboardData(targetType, context) {
     }
 
   } catch (e) {
-    if (requestToken !== dashboardLoadToken) return;
+    if (!isCurrentDashboard()) return;
     console.error('대시보드 데이터 로드 오류:', e);
     showDashboardErrorIfEmpty(historyRow, 'dashboard.server_error', '서버 연결 오류');
     showDashboardErrorIfEmpty(newRow, 'dashboard.server_error', '서버 연결 오류');

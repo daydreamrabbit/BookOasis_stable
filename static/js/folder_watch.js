@@ -53,17 +53,22 @@ function label(key, fallback) {
   return `<span data-i18n="${key}">${escape(watchText(key, fallback))}</span>`;
 }
 
-function formMarkup(c) {
+function formMarkup(c, availableModes) {
+  const modes = availableModes ? MODES.filter(([value]) => availableModes.includes(value)) : MODES;
+  const remoteFields = modes.some(([value]) => value === 'rclone');
   return `<form class="folder-watch-form" novalidate>
       <h3 id="folder-watch-title" data-i18n="scheduler.watch_title">${escape(watchText('scheduler.watch_title', '폴더 감시'))}</h3>
       <label class="folder-watch-check"><input name="enabled" type="checkbox" ${c.enabled ? 'checked' : ''}> ${label('scheduler.watch_enabled', '이 서재 감시')}</label>
       <label>${label('scheduler.watch_mode', '감지 방식')} <select name="mode">
-        ${MODES.map(([value, key, fallback]) => `<option value="${value}" data-i18n="${key}">${escape(watchText(key, fallback))}</option>`).join('')}
+        ${modes.map(([value, key, fallback]) => {
+          const textKey = availableModes && value === 'auto' ? 'scheduler.watch_postgresql_auto' : key;
+          return `<option value="${value}" data-i18n="${textKey}">${escape(watchText(textKey, fallback))}</option>`;
+        }).join('')}
       </select></label>
       <label>${label('scheduler.watch_interval', '확인 주기(초)')} <input name="interval" type="number" inputmode="numeric" min="10" max="86400" required value="${Number(c.interval)}"></label>
       <label>${label('scheduler.watch_settle', '변경 후 안정화 대기(초)')} <input name="settle" type="number" inputmode="numeric" min="10" max="3600" required value="${Number(c.settle)}"></label>
-      <label>${label('scheduler.watch_remote', 'rclone 원격 경로')} <textarea name="rclone_remote" rows="2" placeholder="remote:books" aria-describedby="folder-watch-remote-help" translate="no">${escape(c.rclone_remote)}</textarea></label>
-      <small id="folder-watch-remote-help" data-i18n="scheduler.watch_remote_help">${escape(watchText('scheduler.watch_remote_help', '자동 방식은 rclone 마운트의 여러 경로도 자동으로 연결합니다. 수동 rclone 방식은 서재 경로 순서대로 원격 경로를 한 줄에 하나씩 입력하세요. 공개 Drive 폴더는 서버의 API 키를 사용합니다.'))}</small>
+      ${remoteFields ? `<label>${label('scheduler.watch_remote', 'rclone 원격 경로')} <textarea name="rclone_remote" rows="2" placeholder="remote:books" aria-describedby="folder-watch-remote-help" translate="no">${escape(c.rclone_remote)}</textarea></label>
+      <small id="folder-watch-remote-help" data-i18n="scheduler.watch_remote_help">${escape(watchText('scheduler.watch_remote_help', '자동 방식은 rclone 마운트의 여러 경로도 자동으로 연결합니다. 수동 rclone 방식은 서재 경로 순서대로 원격 경로를 한 줄에 하나씩 입력하세요. 공개 Drive 폴더는 서버의 API 키를 사용합니다.'))}</small>` : ''}
       <label class="folder-watch-check"><input name="reflect_deletions" type="checkbox" aria-describedby="folder-watch-deletions-help" ${c.reflect_deletions ? 'checked' : ''}> ${label('scheduler.watch_deletions', '사라진 도서를 서재 휴지통으로 이동')}</label>
       <small id="folder-watch-deletions-help" data-i18n="scheduler.watch_deletions_help">${escape(watchText('scheduler.watch_deletions_help', '원본 파일은 삭제하지 않습니다. 전체 또는 대량 누락은 연결 장애로 보고 보류합니다. 처음 켤 때는 기준 목록만 저장합니다.'))}</small>
       <p class="folder-watch-status" data-role="folder-watch-status" role="status"></p>
@@ -142,7 +147,7 @@ export async function openFolderWatch(libraryId, type, onSaved) {
   if (!dialog.isConnected) return;
   watchState = data.watch;
   const hadFocus = dialog.contains(document.activeElement);
-  dialog.innerHTML = formMarkup(data.watch.config);
+  dialog.innerHTML = formMarkup(data.watch.config, data.watch.available_modes);
   const form = dialog.querySelector('form');
   form.elements.mode.value = data.watch.config.mode;
   renderStatus(form, data.watch);
@@ -167,7 +172,7 @@ export async function openFolderWatch(libraryId, type, onSaved) {
     try {
       const body = {enabled: form.elements.enabled.checked, mode: form.elements.mode.value,
         interval: Number(form.elements.interval.value), settle: Number(form.elements.settle.value),
-        reflect_deletions: form.elements.reflect_deletions.checked, rclone_remote: form.elements.rclone_remote.value};
+        reflect_deletions: form.elements.reflect_deletions.checked, rclone_remote: form.elements.rclone_remote?.value || ''};
       const res = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
       const result = await res.json().catch(() => ({}));
       if (!res.ok || !result.success) {

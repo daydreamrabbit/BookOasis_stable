@@ -53,23 +53,37 @@ def coverage(rows, publication_status=''):
                 missing_ranges=missing[:100], coverage_basis='volume' if volumes else 'chapter')
 
 
-def coverage_sql(alias='m', mariadb=False):
+def coverage_sql(alias='m', mariadb=False, *, postgresql=False, array_counts=False):
     cast = 'SIGNED' if mariadb else 'INTEGER'
     label = f"LOWER(TRIM(REPLACE(COALESCE(NULLIF({alias}.metadata_title,''),{alias}.title,''),COALESCE({alias}.series_name,''),'')))"
+
     def contains(markers):
+        if postgresql:
+            pattern = '|'.join(re.escape(marker) for marker in markers).replace("'", "''")
+            return f"({label} ~ '{pattern}')"
         return '('+' OR '.join(f"INSTR({label},'{marker}')>0" for marker in markers)+')'
     extra = contains(EXTRA_MARKERS)
     ambiguous = contains(AMBIGUOUS_MARKERS)
     def number(field):
         expr = f'{alias}.{field}'
         upper = MAX_VOLUME_ORDINAL if field == 'document_volume_index' else MAX_ORDINAL
-        return f'CASE WHEN NOT {extra} AND {expr} BETWEEN 1 AND {upper} AND {expr}=CAST({expr} AS {cast}) THEN {expr} END'
+        integer = f'trunc({expr})' if postgresql else f'CAST({expr} AS {cast})'
+        if postgresql:
+            return (
+                f'CASE WHEN {expr} BETWEEN 1 AND {upper} AND {expr}={integer} '
+                f'THEN CASE WHEN NOT {extra} THEN {expr} END END'
+            )
+        return f'CASE WHEN NOT {extra} AND {expr} BETWEEN 1 AND {upper} AND {expr}={integer} THEN {expr} END'
     volume, chapter, expected = (number(k) for k in ('document_volume_index','document_number','document_volume_count'))
+    volumes, chapters = f"COUNT(DISTINCT {volume}) AS volumes", f"COUNT(DISTINCT {chapter}) AS chapters"
+    if array_counts:
+        volumes = f"ARRAY_AGG({volume}) FILTER (WHERE {alias}.document_volume_index IS NOT NULL) AS volume_numbers"
+        chapters = f"ARRAY_AGG({chapter}) FILTER (WHERE {alias}.document_number IS NOT NULL) AS chapter_numbers"
     return f'''MAX(COALESCE({expected},0)) AS expected,
                MAX(COALESCE({volume},0)) AS last_volume,
                COUNT(*) AS files,
-               COUNT(DISTINCT {volume}) AS volumes,
-               COUNT(DISTINCT {chapter}) AS chapters,
+               {volumes},
+               {chapters},
                MAX(COALESCE({chapter},0)) AS last_chapter,
                MAX(CASE WHEN NOT {extra} AND {ambiguous} THEN 1 ELSE 0 END) AS ambiguous'''
 

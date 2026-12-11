@@ -5,6 +5,7 @@ from api.helpers.validation import parse_media_id
 from api.query_errors import query_failure
 from services.collection_service import CollectionService, collection_account
 from utils.collection_errors import CollectionError
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import request_rejection
 
 collection_bp = Blueprint('collections', __name__)
@@ -14,6 +15,14 @@ def _get_current_user_id():
     if not user_id and isinstance(session.get('user'), dict):
         user_id = session['user'].get('id')
     return user_id
+
+
+def _collection_service():
+    if is_postgresql_mode():
+        from services.catalog.collection_service import NativeCollectionService
+
+        return NativeCollectionService
+    return CollectionService
 
 
 def _get_target_db():
@@ -64,7 +73,7 @@ def get_collections():
     user_id = _get_current_user_id()
     
     db_type = _get_target_db()
-    colls = CollectionService.get_user_collections(db_type, user_id)
+    colls = _collection_service().get_user_collections(db_type, user_id)
     return jsonify({'success': True, 'collections': colls})
 
 @collection_bp.route('/api/v1/collections', methods=['POST'])
@@ -77,7 +86,7 @@ def create_collection():
     description = data.get('description')
     color = data.get('color', '#7c3aed')
 
-    coll_id = CollectionService.create_collection(db_type, user_id, name, description, color)
+    coll_id = _collection_service().create_collection(db_type, user_id, name, description, color)
     return jsonify({'success': True, 'collection_id': coll_id})
 
 @collection_bp.route('/api/v1/collections/<int:collection_id>', methods=['GET'])
@@ -85,7 +94,7 @@ def get_collection_detail(collection_id):
     user_id = _get_current_user_id()
     
     db_type = _get_target_db()
-    detail = CollectionService.get_collection_detail(db_type, collection_id, user_id)
+    detail = _collection_service().get_collection_detail(db_type, collection_id, user_id)
     return jsonify({'success': True, 'collection': detail})
 
 @collection_bp.route('/api/v1/collections/<int:collection_id>', methods=['PUT'])
@@ -98,7 +107,7 @@ def update_collection(collection_id):
     description = data.get('description')
     color = data.get('color', '#7c3aed')
 
-    success = CollectionService.update_collection(db_type, collection_id, user_id, name, description, color)
+    success = _collection_service().update_collection(db_type, collection_id, user_id, name, description, color)
     return jsonify({'success': success})
 
 @collection_bp.route('/api/v1/collections/<int:collection_id>', methods=['DELETE'])
@@ -106,7 +115,7 @@ def delete_collection(collection_id):
     user_id = _get_current_user_id()
     
     db_type = _get_target_db()
-    success = CollectionService.delete_collection(db_type, collection_id, user_id)
+    success = _collection_service().delete_collection(db_type, collection_id, user_id)
     return jsonify({'success': success})
 
 @collection_bp.route('/api/v1/collections/<int:collection_id>/items', methods=['POST'])
@@ -120,7 +129,7 @@ def add_collection_item(collection_id):
     audiobook_id = data.get('audiobook_id')
     video_id = data.get('video_id')
 
-    item_id = CollectionService.add_item(db_type, collection_id, user_id, book_id, series_name, audiobook_id, video_id)
+    item_id = _collection_service().add_item(db_type, collection_id, user_id, book_id, series_name, audiobook_id, video_id)
     return jsonify({'success': True, 'item_id': item_id})
 
 @collection_bp.route('/api/v1/collections/<int:collection_id>/items/by-author', methods=['POST'])
@@ -130,7 +139,7 @@ def add_collection_items_by_author(collection_id):
 
     db_type = _get_target_db()
     data = _json_body()
-    result = CollectionService.add_items_by_author(db_type, collection_id, user_id, data.get('author_key'))
+    result = _collection_service().add_items_by_author(db_type, collection_id, user_id, data.get('author_key'))
     return jsonify({'success': True, 'added_count': result['added'], 'skipped_count': result['skipped']})
 
 @collection_bp.route('/api/v1/collections/<int:collection_id>/items/<int:item_id>', methods=['DELETE'])
@@ -138,5 +147,5 @@ def remove_collection_item(collection_id, item_id):
     user_id = _get_current_user_id()
     
     db_type = _get_target_db()
-    success = CollectionService.remove_item(db_type, collection_id, user_id, item_id)
+    success = _collection_service().remove_item(db_type, collection_id, user_id, item_id)
     return jsonify({'success': success})

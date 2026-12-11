@@ -15,11 +15,14 @@ KOReader에서 읽은 위치를 저장하고 기기 사이에 주고받는다.
   KOReader 기기끼리만 동기화한다 - 웹 뷰어의 위치를 퍼센트로 덮어쓰지 않기 위함.
 """
 import hashlib
+import math
 import threading
 import time
 from datetime import datetime
 
 from werkzeug.security import check_password_hash, generate_password_hash
+
+from utils.db_engine import is_postgresql_mode
 
 PAGED_FORMATS = ('zip', 'cbz', 'imgdir', 'pdf')
 WEB_DEVICE_NAME = 'Kiwiki'
@@ -88,12 +91,12 @@ def has_sync_password(user_id):
 
 def authenticate(username, auth_key):
     """x-auth-user / x-auth-key(동기화 비밀번호의 MD5) → 사용자 dict 또는 None."""
-    if not username or not auth_key:
+    if not username or not auth_key or len(username) > 256 or len(auth_key) != 32:
         return None
     from repositories.kosync_repository import KosyncRepository
     from repositories.user_repository import UserRepository
     user = UserRepository.find_by_username('general', str(username))
-    if not user:
+    if not user or (is_postgresql_mode() and user.get('is_default_password')):
         return None
     user = dict(user)
     key_hash = KosyncRepository.get_credential(user['id'])
@@ -104,7 +107,39 @@ def authenticate(username, auth_key):
 
 # ---- 진행 ----
 
-def _book_for_document(document):
+def _native_book_for_document(document, user_id):
+    from repositories.catalog.browsing_repository import BrowsingRepository
+    from repositories.catalog.kosync_repository import KosyncRepository
+
+    for candidate in KosyncRepository.document_candidates(document):
+        book = BrowsingRepository.get_local_book_file(
+            user_id, candidate['db_type'], candidate['book_id'], allow_mounted_remote=True,
+        )
+        if book:
+            return dict(candidate, format=book['file_format'].lower(), total_pages=book['total_pages'])
+    return None
+
+
+def _save_native_page(user_id, book_id, page, total):
+    from repositories.catalog.reading_progress_repository import BookPosition, ReadingProgressRepository
+
+    now = datetime.now().astimezone()
+    pages = min(page, total)
+    position = BookPosition(pages_read=pages, progress_percent=100 * pages / total,
+                            is_completed=pages * 100 >= total * 95, last_activity_at=now)
+    ReadingProgressRepository.save_direct(user_id, book_id, position, activity_date=now.date())
+
+
+def _native_page_state(user_id, book_id):
+    from repositories.catalog.reading_progress_repository import ReadingProgressRepository
+
+    state = ReadingProgressRepository.get(user_id, book_id)
+    return dict(state, last_read_at=state['last_activity_at']) if state else None
+
+
+def _book_for_document(document, user_id):
+    if is_postgresql_mode():
+        return _native_book_for_document(document, user_id)
     from repositories.kosync_repository import KosyncRepository
     from repositories.reading_progress_repository import ReadingProgressRepository
     mapped = KosyncRepository.get_document(document)
@@ -128,18 +163,20 @@ def _book_for_document(document):
 
 
 def _clip(value, limit=MAX_FIELD_LENGTH):
-    return None if value is None else str(value)[:limit]
+    return None if value is None else str(value).replace('\x00', '')[:limit]
 
 
 def push_progress(user_id, payload):
     """KOReader PUT /syncs/progress. 돌려주는 값: {'document', 'timestamp'}."""
     from repositories.kosync_repository import KosyncRepository
     document = str(payload.get('document') or '').strip()
-    if not document or len(document) > 64:
+    if not document or len(document) > 64 or '\x00' in document:
         raise ValueError('document가 필요합니다.')
     try:
         percentage = float(payload.get('percentage'))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        percentage = None
+    if percentage is not None and not math.isfinite(percentage):
         percentage = None
     progress = _clip(payload.get('progress'))
     timestamp = int(time.time())
@@ -152,7 +189,7 @@ def push_progress(user_id, payload):
 def _mirror_to_kiwiki(user_id, document, progress, percentage):
     """페이지 기반 형식이면 Kiwiki 읽은 위치에도 반영한다."""
     try:
-        book = _book_for_document(document)
+        book = _book_for_document(document, user_id)
         if not book or book['format'] not in PAGED_FORMATS or not str(progress or '').isdigit():
             return
         page = int(progress)
@@ -161,8 +198,12 @@ def _mirror_to_kiwiki(user_id, document, progress, percentage):
             total = max(page, int(round(page / percentage)))
         if page <= 0 or total <= 0:
             return
-        from services.reading_progress_service import ReadingProgressService
-        ReadingProgressService.record_progress(book['db_type'], book['book_id'], page - 1, total, user_id=user_id)
+        if is_postgresql_mode():
+            _save_native_page(user_id, book['book_id'], page, total)
+        else:
+            from services.reading_progress_service import ReadingProgressService
+
+            ReadingProgressService.record_progress(book['db_type'], book['book_id'], page - 1, total, user_id=user_id)
     except Exception as e:
         print(f"[Kosync] mirror to Kiwiki failed (document={document}): {e}")
 
@@ -189,10 +230,14 @@ def pull_progress(user_id, document):
 
     # 페이지 기반 형식: 웹 뷰어(또는 OPDS 페이지 스트리밍)에서 더 나중에 읽었으면 그 위치를 준다
     try:
-        book = _book_for_document(document)
+        book = _book_for_document(document, user_id)
         if book and book['format'] in PAGED_FORMATS:
-            from services.reading_progress_service import ReadingProgressService
-            state = ReadingProgressService.get_progress_state(book['db_type'], book['book_id'], user_id=user_id)
+            if is_postgresql_mode():
+                state = _native_page_state(user_id, book['book_id'])
+            else:
+                from services.reading_progress_service import ReadingProgressService
+
+                state = ReadingProgressService.get_progress_state(book['db_type'], book['book_id'], user_id=user_id)
             pages_read = int((state or {}).get('pages_read') or 0)
             total = int((state or {}).get('total_pages') or 0) or book['total_pages']
             web_ts = _to_epoch((state or {}).get('last_read_at'))

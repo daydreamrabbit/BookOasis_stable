@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import os
+from utils.db_engine import require_application_backend
 from utils.media_types import MEDIA_DB_TYPES, validate_media_db_type
 import sqlite3
 import threading
@@ -286,6 +287,7 @@ def is_mariadb_mode():
 
 def get_db_path(db_type='general'):
     """db_type에 따른 데이터베이스 파일 경로(SQLite) 또는 MariaDB 식별자 문자열 반환"""
+    require_application_backend()
     validate_media_db_type(db_type)
     # MariaDB 모드이면 파일 경로 대신 식별자 문자열 반환 (로그/큐 등에서 SQLite 경로 혼선 방지)
     if is_mariadb_mode():
@@ -805,6 +807,7 @@ def init_databases(*, boot_receipt=None, require_all_databases=False):
 
     유지보수 도구는 require_all_databases=True로 초기화 오류를 식별한다.
     """
+    require_application_backend()
     if boot_receipt:
         from services.schema_startup import matches_boot_receipt
 

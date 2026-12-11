@@ -11,6 +11,7 @@ from api.helpers.plugin_requests import (
     PluginRequestError, plugin_action_from, plugin_context, plugin_id_from, plugin_json, plugin_media_type, plugin_provider,
 )
 from api.reader_requests import ReaderInput, integer
+from utils.db_engine import is_postgresql_mode
 from utils.i18n import _t
 from utils.http_errors import failure_details, failure_response, protect_reference, provider_action_failure, request_rejection
 from utils.legacy_settings_http import legacy_settings_storage_error, protect_legacy_settings_response
@@ -22,6 +23,20 @@ plugin_routes_bp = Blueprint('media_plugin_routes', __name__)
 plugin_routes_bp.after_request(protect_legacy_settings_response)
 
 
+def _private_plugin_data(payload):
+    response = jsonify(payload)
+    response.cache_control.private = True
+    response.cache_control.no_store = True
+    response.vary.add('Cookie')
+    return response
+
+
+def _native_extension_slots(key):
+    # Native statistics and related books are served as first-class features.
+    # The PostgreSQL runtime has no registered providers for these legacy extension slots.
+    return _private_plugin_data({'success': True, 'supported': False, key: []})
+
+
 def _plugin_operation_failed(error):
     return failure_response(error, 500, 'plugin_operation_failed', 'api.err_internal')
 
@@ -31,6 +46,8 @@ def _plugin_operation_failed(error):
 def get_metadata_plugins_api():
     """수동 검색 모달에 사용 가능한 메타데이터 플러그인 목록 조회"""
     try:
+        if is_postgresql_mode():
+            return _native_extension_slots('plugins')
         plugins = MetadataService.get_searchable_plugins()
         return jsonify({'success': True, 'plugins': plugins})
     except Exception as error:
@@ -64,6 +81,10 @@ def _build_plugin_load_status_payload(*, include_builtin=True):
 def get_plugin_load_status_api():
     """관리자 대시보드용 플러그인 로드 성공/실패 현황 및 최근 이력 조회"""
     try:
+        if is_postgresql_mode():
+            from repositories.catalog.plugin_status_repository import load_status
+
+            return _private_plugin_data(load_status())
         return jsonify(_build_plugin_load_status_payload(include_builtin=False))
     except Exception as error:
         return _plugin_operation_failed(error)
@@ -105,6 +126,12 @@ def check_add_plugin_api():
 def get_metadata_plugins_manage_api():
     """환경설정 > 플러그인 관리에 표시할 전체 메타데이터 플러그인 목록 조회"""
     try:
+        if is_postgresql_mode():
+            from repositories.catalog.plugin_status_repository import registered_plugins
+
+            return _private_plugin_data(dict(
+                success=True, read_only=True, supported=False, plugins=registered_plugins(),
+            ))
         from services.metadata_factory import MetadataFactory
         # 이 화면은 플러그인별 커스텀 설정 패널(settings_ui)만 렌더링하고 카테고리
         # 뷰 번들(view ui)은 안 쓰므로 view는 뺀다.
@@ -290,6 +317,12 @@ def _sample_operation_response(success, payload):
 def get_dashboard_widgets_api():
     """대시보드에 표시할 활성화된 위젯(플러그인) 목록을 반환합니다."""
     db_type = request.args.get('type', 'general').strip()
+    if is_postgresql_mode():
+        if db_type not in MEDIA_DB_TYPES:
+            return request_rejection(400, 'invalid_media_type', 'api.err_invalid_media_type')
+        if not check_adult_permission(db_type):
+            return request_rejection(403, 'media_access_denied', 'api.err_no_adult_access')
+        return _native_extension_slots('widgets')
     try:
         from services.metadata_factory import MetadataFactory
         providers = MetadataFactory.get_available_providers(include_view_ui=False, include_settings_ui=False)
@@ -381,6 +414,11 @@ def get_detail_sidebar_widgets_api():
     db_type = request.args.get('type', 'general').strip()
     if not check_adult_permission(db_type):
         return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
+
+    if is_postgresql_mode():
+        if db_type not in MEDIA_DB_TYPES:
+            return request_rejection(400, 'invalid_media_type', 'api.err_invalid_media_type')
+        return _native_extension_slots('widgets')
 
     context = {
         'series_name': request.args.get('series_name', ''),
@@ -629,6 +667,10 @@ def get_category_plugins_api():
 
     if db_type not in PLUGIN_SESSION_TYPES:
         return jsonify({'success': True, 'category_plugins': []}), 200
+    if is_postgresql_mode():
+        if not check_adult_permission(db_type):
+            return request_rejection(403, 'media_access_denied', 'api.err_no_adult_access')
+        return _native_extension_slots('category_plugins')
 
     try:
         from services.metadata_factory import MetadataFactory

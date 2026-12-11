@@ -4,12 +4,10 @@
     <meta charset="UTF-8">
     <script>
         document.documentElement.dataset.appThemePreference = {{ settings['DASHBOARD_THEME'] | tojson }};
+        document.documentElement.dataset.showDashboardInsights = {{ settings.get('SHOW_DASHBOARD_INSIGHTS', '1') | tojson }};
     </script>
     {% include "components/dashboard_theme_boot.html" %}
     <script defer src="{{ static_asset_url('js/ui_typography.js') }}"></script>
-    <script>
-        document.documentElement.dataset.showDashboardInsights = {{ settings.get('SHOW_DASHBOARD_INSIGHTS', '1') | tojson }};
-    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">

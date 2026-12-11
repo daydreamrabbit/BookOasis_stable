@@ -14,6 +14,7 @@ from api.helpers.media_detail import display_detail_book
 from api.helpers.validation import parse_media_id
 import database
 from api.media_poster_access import current_media_poster
+from utils.db_engine import is_postgresql_mode
 from utils.drive_helper import path_for_display
 from utils.http_errors import failure_details, failure_response, protect_reference, request_rejection
 from utils.i18n import _t
@@ -232,6 +233,20 @@ def _has_video_library_access(vid, row=_COVER_ROW_UNSET):
 
 
 def _video_episode_or_rejection(vid, eid):
+    if is_postgresql_mode():
+        from api.catalog.playable_media import playback_rejection
+        from repositories.catalog.playable_media_repository import get_local_part, get_title
+
+        user_id = session['user_id']
+        try:
+            if parse_media_id(vid) is None or not get_title(user_id, 'video', item_id=vid):
+                return None, playback_rejection('video')
+            row = get_local_part(user_id, 'video', vid, eid) if parse_media_id(eid) is not None else None
+        except Exception as error:
+            return None, query_failure(error)
+        if not row:
+            return None, request_rejection(404, 'video_episode_not_found', 'api.err_file_not_found')
+        return row, None
     from repositories.video_repository import VideoRepository
 
     try:
@@ -285,6 +300,19 @@ def list_videos_api():
     if library_id is None:
         return request_rejection(400, 'video_library_invalid', 'api.err_library_id_invalid')
 
+    if is_postgresql_mode():
+        from api.catalog.playable_media import playback_rejection, series_metadata
+        from repositories.catalog.playable_media_repository import allows_library, list_titles
+
+        user_id = session['user_id']
+        try:
+            if not allows_library(user_id, 'video', library_id):
+                return playback_rejection('video')
+            rows, _ = list_titles(user_id, 'video', library_id, limit=None)
+            return jsonify(success=True, videos=[series_metadata(row) for row in rows])
+        except Exception as error:
+            return query_failure(error)
+
     from repositories.category_repository import CategoryRepository
     from repositories.video_repository import VideoRepository
 
@@ -301,6 +329,20 @@ def list_videos_api():
 @login_required
 def get_video_detail_api(vid):
     """강좌 상세(메타 + 에피소드 목록) 조회"""
+    if is_postgresql_mode():
+        from api.catalog.playable_media import playback_rejection, series_metadata, series_parts
+        from repositories.catalog.playable_media_repository import get_parts, get_title
+
+        user_id = session['user_id']
+        try:
+            row = get_title(user_id, 'video', item_id=vid) if parse_media_id(vid) is not None else None
+            if row is None:
+                return playback_rejection('video')
+            return jsonify(success=True, meta=series_metadata(row),
+                           episodes=series_parts(row, get_parts(user_id, 'video', vid)))
+        except Exception as error:
+            return query_failure(error)
+
     from repositories.video_repository import VideoRepository
 
     try:
@@ -318,6 +360,13 @@ def get_video_detail_api(vid):
 @video_bp.route('/api/media/videos/<int:vid>/cover', methods=['GET'])
 def get_video_cover(vid):
     """강좌 대표 포스터 이미지 서빙"""
+    if is_postgresql_mode():
+        from api.catalog.playable_media import cover_response
+
+        try:
+            return cover_response('video', vid)
+        except Exception as error:
+            return query_failure(error)
     row = current_media_poster('video', vid)
     if not row:
         return jsonify({'success': False, 'error': '영상 강좌 접근 권한이 없습니다.'}), 403
@@ -352,6 +401,8 @@ def stream_video_episode(vid, eid):
         return rejection
     if not row.get('file_path'):
         return request_rejection(404, 'video_file_not_found', 'api.err_file_not_found')
+    if is_postgresql_mode() and os.path.splitext(row['file_path'])[1].lower()[1:] not in VIDEO_MIMETYPE_MAP:
+        return request_rejection(404, 'video_file_not_found', 'api.err_file_not_found')
 
     # Lazy 백필이 아직 처리 전(duration<=0)이라 needs_transcode가 미확정인 경우, "일단 원본
     # 그대로 내보내고 본다"고 낙관하면 EAC3/AC3 등 브라우저 비호환 오디오 파일이 무음으로
@@ -363,7 +414,7 @@ def stream_video_episode(vid, eid):
         duration, width, height, vcodec, acodec, format_name = _probe_video_info(row['file_path'])
         if duration > 0:
             computed_needs_transcode = 0 if is_browser_compatible(row['file_path'], vcodec, acodec, format_name) else 1
-            if request.method == 'GET':
+            if request.method == 'GET' and not is_postgresql_mode():
                 try:
                     VideoRepository.update_episode_probe_result(eid, vid, duration, width, height, computed_needs_transcode)
                 except Exception as e:
@@ -466,13 +517,22 @@ def get_video_episode_subtitle(vid, eid):
     if vtt_text is None:
         return request_rejection(500, 'video_subtitle_conversion_failed', 'api.err_internal')
 
-    return Response(vtt_text, mimetype='text/vtt', content_type='text/vtt; charset=utf-8')
+    response = Response(vtt_text, mimetype='text/vtt', content_type='text/vtt; charset=utf-8')
+    if is_postgresql_mode():
+        from api.catalog.playable_media import private
+
+        return private(response)
+    return response
 
 
 @video_bp.route('/api/media/videos/<int:vid>/progress', methods=['GET', 'POST'])
 @private_progress
 @login_required
 def video_progress_api(vid):
+    if is_postgresql_mode():
+        from api.catalog.playable_media import playback_progress
+
+        return playback_progress('video', vid)
     from repositories.video_repository import VideoRepository
     from repositories.book_transfer_map import BookGone
 

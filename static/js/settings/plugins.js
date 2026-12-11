@@ -134,6 +134,35 @@ function initPluginSettingsCardSorting(container) {
   });
 }
 
+function setPluginControlsAvailable(container, available) {
+  const actions = container.closest('#plugin-settings-management-section')
+    ?.querySelector('.plugin-settings-header-actions');
+  const providerSettings = document.getElementById('settings-detail-view-provider-section');
+  for (const element of [actions, providerSettings]) {
+    if (element) element.style.display = available ? '' : 'none';
+  }
+}
+
+function renderReadOnlyPluginRegistry(container, plugins) {
+  const message = document.createElement('p');
+  message.setAttribute('role', 'status');
+  message.dataset.i18n = 'settings.plugins_read_only';
+  message.textContent = tr('settings.plugins_read_only',
+    '현재 PostgreSQL 모드에서는 외부 플러그인 설정, 실행 및 설치를 사용할 수 없습니다. 저장된 등록 기록만 표시합니다.');
+  const entries = externalPlugins(plugins);
+  if (entries.length === 0) {
+    container.replaceChildren(message);
+    return;
+  }
+  const records = document.createElement('ul');
+  for (const entry of entries) {
+    const item = document.createElement('li');
+    item.textContent = entry.name && entry.name !== entry.id ? entry.name + ' (' + entry.id + ')' : entry.id;
+    records.append(item);
+  }
+  container.replaceChildren(message, records);
+}
+
 // 플러그인 목록 조회 및 동적 UI 생성
 export async function loadPluginsSettings() {
   console.log('[Plugins-Settings] loadPluginsSettings() 함수 진입');
@@ -148,11 +177,15 @@ export async function loadPluginsSettings() {
 
   try {
     console.log('[Plugins-Settings] api.fetchMetadataPluginsForManagement() API 호출 시작');
-    const [data, savedOrder] = await Promise.all([
-      api.fetchMetadataPluginsForManagement(),
-      loadSyncedPluginSettingsOrder(),
-    ]);
+    const data = await api.fetchMetadataPluginsForManagement();
     console.log('[Plugins-Settings] API 응답 데이터 수신 완료:', data);
+    if (data.success && data.read_only === true) {
+      setPluginControlsAvailable(container, false);
+      renderReadOnlyPluginRegistry(container, data.plugins);
+      return;
+    }
+    setPluginControlsAvailable(container, true);
+    const savedOrder = await loadSyncedPluginSettingsOrder();
     const plugins = data.success ? externalPlugins(data.plugins) : [];
     if (plugins.length > 0) {
       container.innerHTML = '';

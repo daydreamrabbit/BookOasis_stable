@@ -7,6 +7,8 @@ import json
 import re
 from flask import Blueprint, request, jsonify
 from api.auth import admin_required
+from api.helpers.validation import parse_media_id
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import failure_response, request_rejection
 from utils.media_types import MEDIA_DB_TYPES
 
@@ -51,6 +53,23 @@ def get_library_reports(library_id):
     if not 0 < library_id <= 2**63 - 1:
         return request_rejection(400, 'invalid_library_id', 'api.scan_request.invalid_library_id')
     try:
+        if is_postgresql_mode():
+            from services.catalog.scan_admin import hide_scan_failure_report, library_exists, scan_failure_reports
+
+            if db_type not in ('general', 'adult'):
+                return request_rejection(400, 'invalid_library_store', 'api.scan_request.invalid_library_store')
+            if not library_exists(db_type, library_id):
+                return request_rejection(404, 'library_not_found', 'api.err_library_not_found')
+            if request.method != 'DELETE':
+                return jsonify(success=True, reports=scan_failure_reports(db_type, library_id))
+            body = request.get_json(silent=True)
+            name = body.get('file') if isinstance(body, dict) else None
+            scope = _native_report_scope(name)
+            if scope is None:
+                raise ReportFilenameError()
+            if scope[:2] != (db_type, library_id) or not hide_scan_failure_report(*scope):
+                raise FileNotFoundError()
+            return jsonify(success=True)
         from utils.report_helper import list_report_files
         files = list_report_files(library_id, db_type)
         if request.method == 'DELETE':
@@ -93,6 +112,21 @@ def get_library_reports(library_id):
     except Exception as error:
         return failure_response(error, 500, 'reports_load_failed', 'api.report_request.list_failed')
 
+def _native_report_scope(filename):
+    from services.task_failure_reports import REPORT_NAME
+
+    if not isinstance(filename, str) or len(filename) > 80:
+        return None
+    match = REPORT_NAME.fullmatch(filename)
+    if not match:
+        return None
+    tab, raw_library, raw_job = match.groups()
+    library_id, job_id = parse_media_id(raw_library), parse_media_id(raw_job)
+    if tab in ('general', 'adult') and library_id is not None and job_id is not None:
+        return tab, library_id, job_id
+    return None
+
+
 @report_bp.route('/api/media/libraries/reports/view', methods=['GET'])
 @admin_required
 def view_report_detail():
@@ -100,6 +134,16 @@ def view_report_detail():
     user_file = request.args.get('file', '').strip()
     
     try:
+        if is_postgresql_mode():
+            from services.catalog.scan_admin import scan_failure_reports
+
+            scope = _native_report_scope(user_file)
+            if scope is None:
+                raise ReportFilenameError()
+            reports = scan_failure_reports(*scope)
+            if not reports:
+                raise FileNotFoundError()
+            return jsonify(success=True, report=reports[0])
         if user_file.startswith('task-'):
             from services.task_failure_reports import task_report
             report = task_report(user_file)

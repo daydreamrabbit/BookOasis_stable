@@ -41,11 +41,12 @@ export function renderRecommendList(recommends, seriesName) {
   let recHtml = '';
   recommends.forEach(rec => {
     const recDisplaySeries = stripLeadingBracketTags(rec.series_name);
+    const applyButton = rec.can_apply === false ? '' : `<button class="btn-apply-meta" data-source-id="${escapeHtml(rec.id)}" style="padding: 0.2rem 0.6rem; font-size: 0.72rem; font-weight: 700; color: var(--app-accent-contrast); background: var(--app-accent-deep); border: none; border-radius: 4px; cursor: pointer; transition: background 0.2s;">${i18n.t('detail.btn_apply_meta')}</button>`;
     recHtml += `
       <div class="recommend-card" style="display: flex; flex-direction: column; gap: 0.3rem; padding: 0.6rem; background: rgba(var(--app-panel-rgb), 0.4); border: 1px solid rgba(var(--app-panel-border-rgb), 0.05); border-radius: 6px;">
         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
           <strong style="font-size: 0.85rem; color: var(--app-text-primary);">${escapeHtml(recDisplaySeries)}</strong>
-          <button class="btn-apply-meta" data-source-id="${escapeHtml(rec.id)}" style="padding: 0.2rem 0.6rem; font-size: 0.72rem; font-weight: 700; color: var(--app-accent-contrast); background: var(--app-accent-deep); border: none; border-radius: 4px; cursor: pointer; transition: background 0.2s;">${i18n.t('detail.btn_apply_meta')}</button>
+          ${applyButton}
         </div>
         <div style="font-size: 0.72rem; color: var(--app-text-muted);">
           <span>${i18n.t('detail.text_author', { author: escapeHtml(rec.author) })}</span> | <span>${i18n.t('detail.text_publisher', { publisher: escapeHtml(rec.publisher) })}</span>

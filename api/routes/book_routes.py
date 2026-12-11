@@ -11,6 +11,7 @@ from services.series_delete_service import SeriesDeleteBusy, SeriesDeleteInputEr
 from api.auth import login_required, check_adult_permission, check_download_permission, check_book_rating_permission, admin_required
 from api.helpers.validation import parse_media_id
 from api.query_errors import database_busy, query_failure
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import failure_response, protect_reference, request_rejection
 from repositories.book_transfer_map import BookGone
 from repositories.category_repository import CategoryRepository
@@ -41,6 +42,8 @@ def series_cover_ratios():
         return request_rejection(403, 'media_access_forbidden', 'api.err_no_adult_access')
     user_id = session['user_id']
     prefix = f'series-cover-ratio:{int(user_id)}:'
+    if is_postgresql_mode():
+        return _native_series_cover_ratios(db_type, user_id, reading, payload)
     if reading:
         try:
             with database.connection(db_type) as conn:
@@ -98,6 +101,56 @@ def series_cover_ratios():
     except Exception as error:
         return query_failure(error)
     return jsonify(success=True, key=digest, ratio=ratio)
+
+
+def _native_series_cover_ratios(db_type, user_id, reading, payload):
+    from hashlib import sha256
+    from api.catalog.playable_media import private, title_name
+    from repositories.catalog.category_repository import CategoryRepository as NativeCategoryRepository
+    from repositories.catalog.settings_repository import SettingsRepository
+
+    prefix = f'series-cover-ratio:{db_type}:'
+    try:
+        if reading:
+            values = SettingsRepository.get_all_user_settings(user_id)
+            data = {'success': True, 'ratios': {
+                key[len(prefix):]: value for key, value in values.items() if key.startswith(prefix)
+            }}
+            if request.args.get('include_library_defaults') == '1':
+                data['library_defaults'] = [
+                    {'id': library['id'], 'cover_aspect_ratio': library.get('cover_aspect_ratio') or '4:3',
+                     'content_kind': library.get('content_kind') or 'unspecified'}
+                    for library in NativeCategoryRepository.get_libraries_by_user_permissions(db_type, user_id)
+                ]
+            return private(jsonify(data))
+        ratio = payload.get('ratio')
+        if ratio not in ('inherit', '16:9'):
+            return request_rejection(400, 'series_cover_ratio_invalid', 'api.series_cover_ratio_invalid')
+        book_id = parse_media_id(payload.get('book_id'))
+        if book_id is None:
+            return request_rejection(400, 'series_cover_book_invalid', 'api.card_book_invalid')
+        if db_type in ('general', 'adult'):
+            from repositories.catalog.browsing_repository import BrowsingRepository
+
+            row = BrowsingRepository.get_book(user_id, db_type, book_id)
+            name = row['series_name'] if row else ''
+        else:
+            from repositories.catalog.playable_media_repository import get_title
+
+            row = get_title(user_id, db_type, item_id=book_id)
+            name = title_name(row) if row else ''
+        if row is None:
+            return request_rejection(403, 'series_cover_forbidden', 'api.series_cover_forbidden')
+        identity = str(row['library_id']) + '\n' + (name.strip() or f'book:{book_id}')
+        digest = sha256(identity.encode()).hexdigest()
+        key = prefix + digest
+        if ratio == 'inherit':
+            SettingsRepository.delete_user_value(user_id, key)
+        else:
+            SettingsRepository.set_user_value(user_id, key, ratio)
+        return private(jsonify(success=True, key=digest, ratio=ratio))
+    except Exception as error:
+        return query_failure(error)
 
 
 def _series_delete_rejection(code, status=400):
@@ -307,7 +360,14 @@ def get_media_meta_recommend():
         
     try:
         account = {'id': session['user_id'], 'content_rating_max': session.get('content_rating_max', 18)}
-        recommends = MetadataService.get_meta_recommend(db_type, series_name, account)
+        if is_postgresql_mode():
+            from services.catalog.metadata_previews import get_previews
+
+            if len(series_name) > 1024 or '\x00' in series_name:
+                return request_rejection(400, 'invalid_series_name', 'api.err_series_name_required')
+            recommends = get_previews(account['id'], db_type, series_name)
+        else:
+            recommends = MetadataService.get_meta_recommend(db_type, series_name, account)
         return jsonify({'success': True, 'recommends': recommends})
     except Exception as error:
         return failure_response(error, 500, 'library_query_failed', 'api.err_internal')
@@ -331,7 +391,16 @@ def copy_media_metadata():
         return request_rejection(400, 'invalid_book_id', 'api.err_book_id_required', invalid_field='source_book_id')
 
     try:
-        missing = MetadataService.copy_metadata(db_type, target_series, target_lib_id, source_book_id)
+        if is_postgresql_mode():
+            from services.catalog.metadata_previews import copy_metadata
+
+            if not check_adult_permission(db_type):
+                return request_rejection(403, 'media_access_denied', 'api.err_no_adult_access')
+            if len(target_series) > 1024 or '\x00' in target_series:
+                return request_rejection(400, 'invalid_series_name', 'api.err_series_name_required')
+            missing = copy_metadata(session['user_id'], db_type, target_series, target_lib_id, source_book_id)
+        else:
+            missing = MetadataService.copy_metadata(db_type, target_series, target_lib_id, source_book_id)
         if missing:
             code = f'metadata_copy_{missing}_missing'
             return request_rejection(404, code, f'api.book_mutation_request.{code}')
@@ -367,6 +436,15 @@ def _lookup_reader_book(db_type, book_id, *, download=False, reader_info=False):
         return None, request_rejection(403, 'media_access_denied', 'api.err_no_adult_access')
     if download and not check_download_permission():
         return None, request_rejection(403, 'book_download_forbidden', 'api.err_no_download_access')
+    if download and is_postgresql_mode():
+        from repositories.catalog.browsing_repository import BrowsingRepository
+        from services.catalog.book_files import resolve_local_book_path
+
+        book = BrowsingRepository.get_local_book_file(
+            session['user_id'], db_type, book_id, allow_mounted_remote=True,
+        )
+        path = resolve_local_book_path(book) if book else None
+        return ({**book, 'file_path': path}, None) if path else (None, None)
     book = book_file(db_type, book_id, session['user_id'], reader_info=reader_info)
     if book and not check_book_rating_permission(db_type, book_id):
         return None, request_rejection(403, 'book_rating_forbidden', 'api.err_no_rating_access')
@@ -382,6 +460,20 @@ def get_next_book_api():
     if not book_id:
         return request_rejection(400, 'invalid_book_id', 'api.err_book_id_missing', invalid_field='book_id')
     try:
+        if is_postgresql_mode() and db_type in ('general', 'adult') and check_adult_permission(db_type):
+            from repositories.catalog.browsing_repository import BrowsingRepository
+
+            identifier = parse_media_id(book_id)
+            if identifier is None:
+                return request_rejection(400, 'invalid_book_id', 'api.err_book_id_required', invalid_field='book_id')
+            detail = BrowsingRepository.get_series_detail(
+                session['user_id'], db_type, representative_book_id=identifier,
+            )
+            books = detail['books'] if detail else []
+            position = next((index for index, book in enumerate(books) if book['id'] == identifier), None)
+            following = books[position + 1] if position is not None and position + 1 < len(books) else None
+            return jsonify(success=True, next_book=following)
+
         current, error = _lookup_reader_book(db_type, book_id)
         if error:
             return error
@@ -399,12 +491,26 @@ def get_next_book_api():
         return query_failure(error)
 
 
+def _postgresql_reader_summary(db_type, book_id):
+    from repositories.catalog.browsing_repository import BrowsingRepository
+
+    if db_type not in ('general', 'adult') or not check_adult_permission(db_type):
+        return None
+    identifier = parse_media_id(book_id)
+    return BrowsingRepository.get_book(session['user_id'], db_type, identifier) if identifier is not None else None
+
+
 @book_routes_bp.route('/api/media/books/<int:book_id>/info', methods=['GET'])
 @login_required
 def get_book_info(book_id):
     """단일 도서의 메타정보 조회 (Viewer에서 total_pages=0일 때 동적 계산용)"""
     db_type = request.args.get('type', 'general')
     try:
+        if is_postgresql_mode():
+            book = _postgresql_reader_summary(db_type, book_id)
+            if book is None:
+                return request_rejection(404, 'book_not_found', 'api.err_book_not_found')
+            return jsonify(success=True, total_pages=book['total_pages'], cover_image=book['cover_image'])
         book, error = _lookup_reader_book(db_type, book_id, reader_info=True)
         if error:
             return error
@@ -422,6 +528,12 @@ def get_book_reader_info(book_id):
     """book_id만으로 openReader()를 즉시 호출할 수 있도록 제목/포맷/읽기 진척도를 반환 (킷오스크 모드 등 외부 딥링크용)"""
     db_type = request.args.get('type', 'general')
     try:
+        if is_postgresql_mode():
+            book = _postgresql_reader_summary(db_type, book_id)
+            if book is None:
+                return request_rejection(404, 'book_not_found', 'api.err_book_not_found')
+            public_fields = ('id', 'title', 'file_format', 'total_pages', 'pages_read')
+            return jsonify(success=True, book={key: book[key] for key in public_fields})
         book, error = _lookup_reader_book(db_type, book_id, reader_info=True)
         if error:
             return error
@@ -460,6 +572,14 @@ def _save_favorite(update, message_key, *, book_id=None, name_field=None, name_e
     if type(flag) not in (bool, int, str) or flag not in (0, 1, '0', '1'):
         return jsonify(success=False, error_code='invalid_favorite_state',
                        error=_t('api.favorite_state_required')), 400
+
+    if is_postgresql_mode():
+        if name_field is None and parse_media_id(book_id) is None:
+            return request_rejection(400, 'invalid_book_id', 'api.err_book_id_required')
+        if name_field and (len(target) > 1024 or '\x00' in target):
+            return request_rejection(400, 'invalid_favorite_target', name_error_key)
+        from repositories.catalog import favorites_repository
+        update = getattr(favorites_repository, update.__name__)
 
     try:
         update(db_type, target, int(flag), user_id=session['user_id'])
@@ -566,10 +686,12 @@ def download_book(book_id):
         return send_file(
             file_path,
             as_attachment=True,
-            download_name=filename,
+            download_name=f'book_{book_id}{os.path.splitext(filename)[1]}' if row.get('hide_title') else filename,
             mimetype=mime_type,
             conditional=True,
         )
+    except FileNotFoundError:
+        return request_rejection(404, 'book_file_not_found', 'api.err_file_not_found')
     except RequestedRangeNotSatisfiable as error:
         response = request_rejection(416, 'book_range_invalid', 'api.err_pdf_range')
         if error.length is not None:

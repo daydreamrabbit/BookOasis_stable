@@ -221,6 +221,7 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
     // Load the renderer in parallel with the book query, not one network
     // round-trip later. Handle rejection immediately on abandoned navigation.
     const requestType = state.currentLibraryType || 'general';
+    const requestSectionId = state.librarySectionsEnabled ? (state.currentLibrarySectionId ?? null) : null;
     const detailViewPluginId = state.detailViewProviders?.[requestType] || 'core';
     const builtinDetail = BUILTIN_DETAIL_PROVIDERS.has(detailViewPluginId);
     const bookLibrary = requestType === 'general' || requestType === 'adult';
@@ -580,7 +581,8 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
         displayTitle: displayTitleForHistory || null,
         type: currentType
       });
-      const detailHash = `#detail?${obfuscatedQuery}`;
+      const sectionQuery = requestSectionId == null ? '' : `&section=${encodeURIComponent(requestSectionId)}`;
+      const detailHash = `#detail?${obfuscatedQuery}${sectionQuery}`;
       const previousHistoryState = history.state;
       const previousReturnState = previousHistoryState?.view === 'detail'
         ? (previousHistoryState.returnState || null)
@@ -598,6 +600,7 @@ export async function openBookDetail(event, seriesName, libraryId, representativ
       const detailHistoryState = {
         view: 'detail',
         type: currentType,
+        ...(state.librarySectionsEnabled ? { sectionId: requestSectionId } : {}),
         series: safeSeriesName,
         libraryId: actualLibraryId,
         sourceLibraryId: state.currentLibraryId || actualLibraryId,
@@ -921,7 +924,17 @@ export function goBackToList(triggerBack = true) {
   // 상세 뷰 해시(#detail)가 남아있는 경우 브라우저 외부/홈으로 튕김(history.back) 없이 해시만 안전하게 제거
   if (window.location.hash.startsWith('#detail')) {
     try {
-      history.replaceState({ view: 'list', libraryId: state.currentLibraryId }, '', window.location.pathname + window.location.search);
+      const listState = { view: 'list', libraryId: state.currentLibraryId };
+      const baseUrl = window.location.pathname + window.location.search;
+      if (state.librarySectionsEnabled) {
+        listState.type = state.currentLibraryType || 'general';
+        listState.sectionId = state.currentLibrarySectionId ?? null;
+        const params = new URLSearchParams({ library: listState.libraryId, type: listState.type });
+        if (listState.sectionId != null) params.set('section', String(listState.sectionId));
+        history.replaceState(listState, '', `${baseUrl}#${params}`);
+      } else {
+        history.replaceState(listState, '', baseUrl);
+      }
     } catch (e) {}
   }
 }

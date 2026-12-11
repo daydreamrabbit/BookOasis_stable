@@ -52,27 +52,27 @@ export const LIBRARIES_LOADED_EVENT = 'kiwiki_libraries_loaded';
 export const NO_LIBRARIES_CHANGED_EVENT = 'kiwiki_no_libraries_changed';
 const visibleLibraryCounts = new Map();
 
-function libraryTypeKey(type) {
-  return String(type || 'general');
+function libraryTypeKey(type, sectionId) {
+  return (type || 'general') + ':' + (sectionId ?? '');
 }
 
-export function setVisibleLibraryCount(type, count) {
-  const key = libraryTypeKey(type);
+export function setVisibleLibraryCount(type, count, sectionId = null) {
+  const key = libraryTypeKey(type, sectionId);
   const before = visibleLibraryCounts.get(key) === 0;
   if (Number.isInteger(count) && count >= 0) visibleLibraryCounts.set(key, count);
   else visibleLibraryCounts.delete(key);
   if (before !== (visibleLibraryCounts.get(key) === 0)) {
-    window.dispatchEvent(new CustomEvent(NO_LIBRARIES_CHANGED_EVENT, { detail: { type: key } }));
+    window.dispatchEvent(new CustomEvent(NO_LIBRARIES_CHANGED_EVENT, { detail: { type: type || 'general', sectionId } }));
   }
 }
 
 window.addEventListener(LIBRARIES_LOADED_EVENT, (event) => {
-  setVisibleLibraryCount(event.detail?.type, event.detail?.count);
+  setVisibleLibraryCount(event.detail?.type, event.detail?.count, event.detail?.sectionId);
 });
 
 // 지금 보는 종류에 볼 수 있는 서재가 하나도 없다고 서버가 알려 줬는지
 export function hasNoVisibleLibraries() {
-  return visibleLibraryCounts.get(libraryTypeKey(state.currentLibraryType)) === 0;
+  return visibleLibraryCounts.get(libraryTypeKey(state.currentLibraryType, state.currentLibrarySectionId)) === 0;
 }
 
 function openLibrarySettingsAction() {

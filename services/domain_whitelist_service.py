@@ -15,6 +15,7 @@ import json
 import re
 
 from repositories.settings_repository import SettingsRepository
+from utils.db_engine import is_postgresql_mode
 from utils.time_helper import utc_now_iso
 
 _SETTINGS_KEY = 'EXTERNAL_DOMAIN_WHITELIST'
@@ -111,12 +112,37 @@ def _domain_entries(raw):
             and isinstance(entry.get('pattern'), str) and entry['pattern']]
 
 
+def _edit_postgresql_whitelist(pattern, *, remove=False):
+    from psycopg.types.json import Jsonb
+    from repositories.catalog.connection import connection
+
+    with connection() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (int.from_bytes(b"KiwikiWL", "big"),))
+        row = conn.execute("SELECT value #>> '{}' AS value FROM settings WHERE setting_key = %s",
+                           (_SETTINGS_KEY,)).fetchone()
+        entries = _domain_entries(row['value'] if row else None)
+        if remove:
+            updated = [entry for entry in entries if entry['pattern'] != pattern]
+        else:
+            if any(entry['pattern'] == pattern for entry in entries):
+                return True, ''
+            if len(entries) >= _MAX_DOMAINS:
+                return False, 'domain_limit'
+            updated = [*entries, {'pattern': pattern, 'added_at': utc_now_iso()}]
+        if updated != entries:
+            conn.execute("""
+                INSERT INTO settings (setting_key, value) VALUES (%s, %s)
+                ON CONFLICT (setting_key) DO UPDATE SET value = EXCLUDED.value, updated_at = clock_timestamp()
+            """, (_SETTINGS_KEY, Jsonb(updated)))
+    return True, ''
+
+
 class DomainWhitelistService:
     @staticmethod
     def get_whitelist():
         """전역 화이트리스트 엔트리 목록을 반환한다 ([{pattern, added_at}, ...])."""
         raw = SettingsRepository.get_value(_SETTINGS_KEY)
-        if raw is None:
+        if raw is None and not is_postgresql_mode():
             # 전역 목록이 아직 없으면(구버전에서 갓 업그레이드) 기존 사용자별 목록을 1회 병합한다.
             return DomainWhitelistService._migrate_legacy_per_user_entries()
         return _domain_entries(raw)
@@ -145,6 +171,8 @@ class DomainWhitelistService:
         pattern = normalize_pattern(raw_pattern)
         if not pattern:
             return False, 'domain_invalid'
+        if is_postgresql_mode():
+            return _edit_postgresql_whitelist(pattern)
 
         entries = DomainWhitelistService.get_whitelist()
         if any(e['pattern'] == pattern for e in entries):
@@ -164,6 +192,8 @@ class DomainWhitelistService:
     def remove_domain(pattern):
         """도메인을 전역 화이트리스트에서 제거한다. 존재 여부와 무관하게 항상 성공(멱등)."""
         normalized = normalize_pattern(pattern) or str(pattern or '').strip().lower()
+        if is_postgresql_mode():
+            return _edit_postgresql_whitelist(normalized, remove=True)[0]
         entries = DomainWhitelistService.get_whitelist()
         remaining = [e for e in entries if e['pattern'] != normalized]
         SettingsRepository.set_value(_SETTINGS_KEY, json.dumps(remaining, ensure_ascii=False))

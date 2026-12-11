@@ -1,0 +1,146 @@
+name: kiwiki-postgresql
+
+x-runtime: &runtime
+  image: ${KIWIKI_POSTGRES_IMAGE:-kiwiki:local}
+  environment: &runtime-environment
+    DB_ENGINE: postgresql
+    DATABASE_URL_FILE: /run/kiwiki/app.dsn
+    KIWIKI_POSTGRES_ROLE_PASSWORD_FILE: /run/secrets/postgres_app_password
+    KIWIKI_BOOK_MOUNTS: /book:/data/comics
+    BROWSE_ALLOWED_ROOTS: /book
+    PROFILE_BIO_IMAGE_DIR: /app/profile_images
+    TZ: ${TZ:-Asia/Seoul}
+  security_opt:
+    - no-new-privileges:true
+  stop_grace_period: 45s
+  secrets:
+    - postgres_app_password
+  tmpfs:
+    - /run/kiwiki:mode=0700,size=16k
+  volumes:
+    - &book-mount
+      type: bind
+      source: ${KIWIKI_POSTGRES_BOOK_DIR:-../kiwiki_book}
+      target: /book
+      read_only: true
+      bind:
+        create_host_path: false
+    - <<: *book-mount
+      target: /data/comics
+    - covers:/app/covers
+    - cache:/app/cache
+    - logs:/app/logs
+    - profile-images:/app/profile_images
+
+x-migrated: &migrated
+  postgres:
+    condition: service_healthy
+  initialize:
+    condition: service_completed_successfully
+
+services:
+  postgres:
+    image: postgres:17
+    shm_size: ${KIWIKI_POSTGRES_SHM_SIZE:-256m}
+    restart: unless-stopped
+    stop_grace_period: 45s
+    entrypoint: [/bin/sh, /opt/kiwiki/start-postgres.sh]
+    command: [postgres, -c, "max_connections=${KIWIKI_POSTGRES_MAX_CONNECTIONS:-64}"]
+    environment:
+      POSTGRES_DB: kiwiki
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/kiwiki-db/bootstrap-password
+      KIWIKI_POSTGRES_BOOTSTRAP_PASSWORD_FILE: /run/kiwiki-db/bootstrap-password
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      KIWIKI_POSTGRES_ROLE_PASSWORD_FILE: /run/kiwiki-db/app-password
+    secrets:
+      - postgres_bootstrap_password
+      - postgres_app_password
+    tmpfs:
+      - /run/kiwiki-db:mode=0700,size=16k
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - type: bind
+        source: ./database-entrypoint.sh
+        target: /opt/kiwiki/start-postgres.sh
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./init-database.sh
+        target: /docker-entrypoint-initdb.d/10-kiwiki-app.sh
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: [CMD, pg_isready, -q, -h, 127.0.0.1, -U, postgres, -d, kiwiki]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  initialize:
+    <<: *runtime
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: [python, -m, repositories.catalog.schema]
+
+  web:
+    <<: *runtime
+    restart: unless-stopped
+    depends_on: *migrated
+    environment:
+      <<: *runtime-environment
+      SECRET_KEY_FILE: /run/secrets/kiwiki_session_key
+      SESSION_COOKIE_SECURE: ${KIWIKI_POSTGRES_SESSION_COOKIE_SECURE:-0}
+    secrets:
+      - postgres_app_password
+      - kiwiki_session_key
+    ports:
+      - target: 5930
+        published: "${KIWIKI_POSTGRES_WEB_PORT:-5930}"
+        host_ip: "${KIWIKI_POSTGRES_WEB_IP:-127.0.0.1}"
+        protocol: tcp
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --max-time, "4", http://127.0.0.1:5930/health]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  scanner:
+    <<: *runtime
+    restart: unless-stopped
+    depends_on: *migrated
+    command: [python, -m, services.catalog.book_scanner, --root, /book, --root, /data/comics]
+    healthcheck:
+      test:
+        - CMD
+        - gosu
+        - "1000:1000"
+        - python
+        - -c
+        - |
+          import psycopg
+          from repositories.catalog.connection import get_config
+
+          with psycopg.connect(get_config().dsn, connect_timeout=3) as db:
+              db.execute('SELECT 1 FROM jobs LIMIT 1')
+      interval: 10s
+      timeout: 6s
+      retries: 8
+
+volumes:
+  db-data:
+  covers:
+  cache:
+  logs:
+  profile-images:
+
+secrets:
+  postgres_bootstrap_password:
+    file: ${KIWIKI_POSTGRES_SECRETS_DIR:-../.kiwiki-postgresql-secrets}/postgres-bootstrap-password
+  postgres_app_password:
+    file: ${KIWIKI_POSTGRES_SECRETS_DIR:-../.kiwiki-postgresql-secrets}/postgres-app-password
+  kiwiki_session_key:
+    file: ${KIWIKI_POSTGRES_SECRETS_DIR:-../.kiwiki-postgresql-secrets}/kiwiki-session-key

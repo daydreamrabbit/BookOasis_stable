@@ -1,6 +1,17 @@
 #!/bin/bash
 set -e
 
+# Direct the PostgreSQL app to its dedicated image before touching bind mounts.
+# Match the Python app: DBMS is read only when DB_ENGINE is unset.
+DB_ENGINE_LOWER=$(printf '%s' "${DB_ENGINE-${DBMS-sqlite}}" | tr '[:upper:]' '[:lower:]')
+
+case "$DB_ENGINE_LOWER" in
+    postgres|postgresql)
+        printf '%s\n' 'Run bash deploy/install.sh to start the PostgreSQL web and scanner.' >&2
+        exit 1
+        ;;
+esac
+
 # PUID와 PGID 환경변수 확인 (기본값: root=0)
 PUID=${PUID:-0}
 PGID=${PGID:-0}
@@ -147,9 +158,6 @@ if [ -f /app/plugin_framework/metadata_base.py ] && [ -f /app/_plugin_framework_
     fi
     cp /app/_plugin_framework_defaults/base.py /app/plugins/metadata/base.py 2>/dev/null || true
 fi
-
-# Match the Python app: DBMS is read only when DB_ENGINE is unset.
-DB_ENGINE_LOWER=$(printf '%s' "${DB_ENGINE-${DBMS-sqlite}}" | tr '[:upper:]' '[:lower:]')
 
 if [ "$DB_ENGINE_LOWER" = "mariadb" ] || [ "$DB_ENGINE_LOWER" = "mysql" ]; then
     echo "[Entrypoint] 🚀 MariaDB 엔터프라이즈 데이터베이스 모드로 구동합니다."

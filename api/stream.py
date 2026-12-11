@@ -14,6 +14,8 @@ from services.stream_service import StreamService
 from api.reader_requests import (BOOK_KINDS, MEDIA_KINDS, ReaderInput, edition_ids, id_list, integer, progress_book,
                                  progress_values, selected_book, selected_scope, unavailable, web_reader)
 from api.auth import login_required, check_adult_permission, check_book_rating_permission, admin_required
+from api.helpers.validation import parse_media_id
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import failure_response, request_rejection
 from utils.safe_file_response import stream_file_safely
 from utils.i18n import _t
@@ -156,28 +158,33 @@ def stream_comic_page():
     user_id  = session.get('user_id', 1)
     role     = session.get('role')
     book_id  = request.args.get('book_id')
-    page_idx = int(request.args.get('page_idx', 0))
-
-    if not book_id:
-        return jsonify({'error': _t('api.err_book_id_required')}), 400
-
     try:
-        book_id = int(book_id)
+        page_idx = int(request.args.get('page_idx', 0))
     except (ValueError, TypeError):
-        return jsonify({'error': _t('api.err_book_id_required')}), 400
+        return jsonify({'error': _t('api.err_extract_page')}), 400
 
-    if not check_book_rating_permission(db_type, book_id):
-        return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
+    if is_postgresql_mode():
+        file_path, file_error = _reader_file_path(db_type, book_id, user_id, role, file_format=('cbz', 'zip'))
+        if file_error is not None:
+            return file_error
+        # Native PostgreSQL scans do not populate the legacy SQLite page index.
+        result = StreamService.extract_page(file_path, page_idx, is_prefetch=True)
+    else:
+        try:
+            book_id = int(book_id)
+        except (ValueError, TypeError):
+            return jsonify({'error': _t('api.err_book_id_required')}), 400
+        if not check_book_rating_permission(db_type, book_id):
+            return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
 
-    file_path, file_format = StreamService.get_book_file_info(db_type, book_id, user_id=user_id, role=role)
-    if not file_path:
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
+        file_path, _ = StreamService.get_book_file_info(db_type, book_id, user_id=user_id, role=role)
+        if not file_path:
+            return jsonify({'error': _t('api.err_book_not_found')}), 404
 
-    # Browser viewers own their rolling cache window. Avoid starting a second
-    # server-side prefetch fan-out for every page requested by that window.
-    client_buffered = request.args.get('viewer_buffer') == '1'
-    result = StreamService.extract_page(file_path, page_idx, db_type=db_type,
-                                        book_id=book_id, is_prefetch=client_buffered)
+        # Browser viewers with a rolling cache window handle their own prefetch.
+        client_buffered = request.args.get('viewer_buffer') == '1'
+        result = StreamService.extract_page(file_path, page_idx, db_type=db_type,
+                                            book_id=book_id, is_prefetch=client_buffered)
     if result is None:
         return jsonify({'error': _t('api.err_extract_page')}), 400
 
@@ -199,6 +206,27 @@ def _reader_content_error(error):
     return failure_response(cause, 500, 'reader_content_failed', 'api.err_reader_content_failed')
 
 
+
+def _reader_file_path(db_type, book_id, user_id, role, *, file_format):
+    if is_postgresql_mode():
+        from services.catalog.book_files import local_book_path
+
+        identifier = parse_media_id(book_id)
+        if identifier is None or db_type not in ('general', 'adult'):
+            return None, request_rejection(400, 'invalid_book_id', 'api.err_book_id_required')
+        try:
+            path = local_book_path(user_id, db_type, identifier, file_format=file_format)
+        except Exception as error:
+            return None, _reader_content_error(error)
+    else:
+        if not check_book_rating_permission(db_type, book_id):
+            return None, (jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403)
+        path = StreamService.get_file_path(db_type, book_id, user_id=user_id, role=role)
+    if not path:
+        return None, (jsonify({'error': _t('api.err_book_not_found')}), 404)
+    return path, None
+
+
 @stream_bp.route('/api/media/txt', methods=['GET'])
 @login_required
 def get_txt_content():
@@ -212,12 +240,9 @@ def get_txt_content():
     if not book_id:
         return jsonify({'error': _t('api.err_book_id_required')}), 400
 
-    if not check_book_rating_permission(db_type, book_id):
-        return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
-
-    file_path = StreamService.get_file_path(db_type, book_id, user_id=user_id, role=role)
-    if not file_path:
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
+    file_path, file_error = _reader_file_path(db_type, book_id, user_id, role, file_format='txt')
+    if file_error is not None:
+        return file_error
 
     try:
         content, error = StreamService.get_txt_content(file_path)
@@ -226,7 +251,7 @@ def get_txt_content():
     if error:
         return _reader_content_error(error)
 
-    return Response(content, mimetype='text/plain; charset=utf-8')
+    return Response(content, mimetype='text/plain')
 
 @stream_bp.route('/api/media/epub', methods=['GET'])
 @login_required
@@ -241,12 +266,9 @@ def get_epub_content():
     if not book_id:
         return jsonify({'error': _t('api.err_book_id_required')}), 400
 
-    if not check_book_rating_permission(db_type, book_id):
-        return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
-
-    file_path = StreamService.get_file_path(db_type, book_id, user_id=user_id, role=role)
-    if not file_path:
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
+    file_path, file_error = _reader_file_path(db_type, book_id, user_id, role, file_format='epub')
+    if file_error is not None:
+        return file_error
 
     data, error = StreamService.get_epub_content(file_path, book_id, db_type)
     if error:
@@ -267,12 +289,9 @@ def get_epub_meta_api():
     if not book_id:
         return jsonify({'error': _t('api.err_book_id_required')}), 400
 
-    if not check_book_rating_permission(db_type, book_id):
-        return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
-
-    file_path = StreamService.get_file_path(db_type, book_id, user_id=user_id, role=role)
-    if not file_path:
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
+    file_path, file_error = _reader_file_path(db_type, book_id, user_id, role, file_format='epub')
+    if file_error is not None:
+        return file_error
 
     data, error = StreamService.get_epub_meta(file_path, book_id, db_type)
     if error:
@@ -297,12 +316,9 @@ def get_epub_chapter_api():
     except ReaderInput as error:
         return request_rejection(error.status, 'epub_chapter_invalid', error.key)
 
-    if not check_book_rating_permission(db_type, book_id):
-        return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
-
-    file_path = StreamService.get_file_path(db_type, book_id, user_id=user_id, role=role)
-    if not file_path:
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
+    file_path, file_error = _reader_file_path(db_type, book_id, user_id, role, file_format='epub')
+    if file_error is not None:
+        return file_error
 
     data, error = StreamService.get_epub_chapter(file_path, book_id, db_type, chapter_idx)
     if error:
@@ -338,12 +354,9 @@ def get_epub_chapters_batch_api():
     if len(indices) > MAX_BATCH_SIZE:
         indices = indices[:MAX_BATCH_SIZE]
 
-    if not check_book_rating_permission(db_type, book_id):
-        return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
-
-    file_path = StreamService.get_file_path(db_type, book_id, user_id=user_id, role=role)
-    if not file_path:
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
+    file_path, file_error = _reader_file_path(db_type, book_id, user_id, role, file_format='epub')
+    if file_error is not None:
+        return file_error
 
     chapters, error = StreamService.get_epub_chapters_batch(file_path, book_id, db_type, indices)
     if error:
@@ -365,12 +378,9 @@ def get_epub_image():
     if not book_id or not resource_path:
         return jsonify({'error': 'book_id and path are required'}), 400
 
-    if not check_book_rating_permission(db_type, book_id):
-        return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
-
-    file_path = StreamService.get_file_path(db_type, book_id, user_id=user_id, role=role)
-    if not file_path:
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
+    file_path, file_error = _reader_file_path(db_type, book_id, user_id, role, file_format='epub')
+    if file_error is not None:
+        return file_error
 
     try:
         data, mime, error = StreamService.extract_epub_resource(file_path, resource_path)
@@ -395,12 +405,9 @@ def get_pdf_range():
     if not book_id:
         return jsonify({'error': _t('api.err_book_id_required')}), 400
 
-    if not check_book_rating_permission(db_type, book_id):
-        return jsonify({'success': False, 'error': _t('api.err_no_rating_access')}), 403
-
-    file_path = StreamService.get_file_path(db_type, book_id, user_id=user_id, role=role)
-    if not file_path:
-        return jsonify({'error': _t('api.err_book_not_found')}), 404
+    file_path, file_error = _reader_file_path(db_type, book_id, user_id, role, file_format=('epub', 'pdf', 'txt'))
+    if file_error is not None:
+        return file_error
 
     if not os.path.exists(file_path):
         return _reader_content_error(FileNotFoundError())

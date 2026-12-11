@@ -15,6 +15,11 @@ from utils.env_compat import env
 # Read before load_dotenv(): only the entrypoint may hand over a schema receipt, never .env.
 schema_boot_receipt = env("SCHEMA_BOOT_RECEIPT")
 load_dotenv()
+
+from utils.db_engine import require_application_backend
+
+require_application_backend()
+
 import plugin_framework  # Keep plugin contract identity stable across mounted old plugins.
 
 # 다른 어떤 print()보다 먼저 실행되어야 한다 - Windows(특히 한국어 로캘, CP949) 콘솔에서

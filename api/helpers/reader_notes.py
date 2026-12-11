@@ -6,7 +6,16 @@ from api.auth import check_adult_permission, check_book_rating_permission
 from api.helpers.validation import parse_media_id
 from api.query_errors import query_failure
 from repositories.opds_visibility import book_file, progress_target
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import request_rejection
+
+
+def native_reader_note_target(kind, book_id, user_id):
+    from repositories.catalog.browsing_repository import BrowsingRepository
+
+    if parse_media_id(book_id) is None or BrowsingRepository.get_local_book_file(user_id, kind, book_id) is None:
+        return None
+    return kind, book_id
 
 
 def prepare_reader_notes_request():
@@ -23,12 +32,15 @@ def prepare_reader_notes_request():
     if any(parse_media_id(value) is None for value in view_args.values()):
         return request_rejection(400, 'reader_note_id_invalid', 'api.reader_note_id_invalid')
 
+    postgresql = is_postgresql_mode()
     book_id = view_args.get('book_id')
+    if (book_id is not None or postgresql) and not check_adult_permission(kind):
+        return request_rejection(403, 'reader_note_library_forbidden', 'api.err_no_adult_access')
     if book_id is not None:
-        if not check_adult_permission(kind):
-            return request_rejection(403, 'reader_note_library_forbidden', 'api.err_no_adult_access')
         try:
-            if request.method in ('GET', 'HEAD'):
+            if postgresql:
+                target = native_reader_note_target(kind, book_id, user_id)
+            elif request.method in ('GET', 'HEAD'):
                 target = (kind, book_id) if book_file(kind, book_id, user_id) else None
             else:
                 # A new note follows its book like a progress save: through a category
@@ -38,7 +50,7 @@ def prepare_reader_notes_request():
                 return request_rejection(404, 'reader_note_book_not_found', 'api.err_book_not_found')
             if not check_adult_permission(target[0]):
                 return request_rejection(403, 'reader_note_library_forbidden', 'api.err_no_adult_access')
-            if not check_book_rating_permission(*target):
+            if not postgresql and not check_book_rating_permission(*target):
                 return request_rejection(403, 'reader_note_rating_forbidden', 'api.err_no_rating_access')
         except Exception as error:
             return query_failure(error)

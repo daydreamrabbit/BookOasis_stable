@@ -16,6 +16,8 @@ tests/
 
 # Local Environments
 .env
+.kiwiki-postgresql-secrets/
+kiwiki_book/
 docker-compose.override.yml
 rclone/
 books/

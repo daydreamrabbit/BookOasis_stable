@@ -10,6 +10,7 @@ from repositories.settings_repository import SettingsRepository
 from services.home_welcome_service import InvalidActivityYear, get_reading_activity, get_today_reading
 from services.reading_history_service import ReadingHistoryService
 from services.stats_service import reading_days, reading_streak_days
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import failure_response, request_rejection
 from utils.media_types import MEDIA_DB_TYPES
 
@@ -33,7 +34,12 @@ def get_reading_activity_api():
     if db_type == 'adult' and not check_adult_permission(db_type):
         return request_rejection(403, 'dashboard_library_forbidden', 'api.err_no_adult_access')
     try:
-        activity = get_reading_activity(db_type, session['user_id'], request.args.get('year'))
+        if is_postgresql_mode():
+            from services.catalog.dashboard import get_activity
+
+            activity = get_activity(db_type, session['user_id'], request.args.get('year'))
+        else:
+            activity = get_reading_activity(db_type, session['user_id'], request.args.get('year'))
         return jsonify(success=True, activity=activity)
     except InvalidActivityYear:
         return request_rejection(400, 'reading_activity_invalid_year', 'dashboard.activity_invalid_year')
@@ -50,6 +56,10 @@ def get_today_reading_api():
     if db_type == 'adult' and not check_adult_permission(db_type):
         return request_rejection(403, 'dashboard_library_forbidden', 'api.err_no_adult_access')
     try:
+        if is_postgresql_mode():
+            from services.catalog.dashboard import get_today
+
+            return jsonify(success=True, today=get_today(db_type, session['user_id']))
         return jsonify(success=True, today=get_today_reading(db_type, session['user_id']))
     except Exception as error:
         return failure_response(error, 500, 'today_reading_failed', 'api.err_dashboard_reading_failed')
@@ -67,6 +77,11 @@ def get_dashboard_insights():
 
         if db_type == 'adult' and not check_adult_permission(db_type):
             return request_rejection(403, 'dashboard_library_forbidden', 'api.err_no_adult_access')
+
+        if is_postgresql_mode():
+            from services.catalog.dashboard import get_insights
+
+            return jsonify(success=True, **get_insights(db_type, user_id))
 
         # 1. Currently Reading & 히스토리 도서 목록 (검증된 ReadingHistoryService 활용)
         currently_reading = []
@@ -239,7 +254,12 @@ def save_reading_goal():
     except (ValueError, TypeError):
         return request_rejection(400, 'reading_goal_invalid', 'dashboard.insights_goal_invalid')
     try:
-        SettingsRepository.set_user_value(session['user_id'], 'ANNUAL_READING_GOAL', str(target))
+        if is_postgresql_mode():
+            from repositories.catalog.settings_repository import SettingsRepository as NativeSettings
+
+            NativeSettings.set_user_value(session['user_id'], 'ANNUAL_READING_GOAL', str(target))
+        else:
+            SettingsRepository.set_user_value(session['user_id'], 'ANNUAL_READING_GOAL', str(target))
     except Exception as error:
         return failure_response(error, 503, 'reading_goal_save_failed', 'dashboard.insights_goal_save_fail')
     return jsonify(success=True, target_books=target)

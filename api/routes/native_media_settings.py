@@ -47,7 +47,7 @@ def metadata_settings():
     except (BadRequest, UnsupportedMediaType):
         return _reject(400, 'json_object_required')
     except InvalidMediaSettings as error:
-        return _reject(400, error.reason, field=error.field)
+        return _reject(422 if error.reason == 'postgresql_unavailable' else 400, error.reason, field=error.field)
     except StoredSettingsError as error:
         return failure_response(error, 409, 'metadata_settings_stored_invalid', 'api.native_metadata_settings.stored_invalid')
     except Exception as error:

@@ -10,7 +10,7 @@ const MIN_PASSWORD_LENGTH = 4;
 //   서버가 보낸 문구는 이미 화면 언어로 번역돼 있으므로 글자 그대로 넣는다.
 const AUTH_FIELDS = {
     login: ['username', 'password'],
-    setup: ['setup-username', 'setup-password', 'setup-password-confirm'],
+    setup: ['setup-username', 'setup-display-name', 'setup-email', 'setup-password', 'setup-password-confirm'],
     change: ['new-password', 'confirm-password'],
 };
 
@@ -131,18 +131,31 @@ async function handleInitialSetup(e) {
         return;
     }
 
+    const payload = { username, password, confirm_password: confirmPassword };
+    const displayName = document.getElementById('setup-display-name');
+    const email = document.getElementById('setup-email');
+    if (displayName && email) {
+        payload.display_name = displayName.value.trim();
+        payload.email = email.value.trim();
+    }
+
     try {
         const res = await fetch('/setup', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username, password, confirm_password: confirmPassword })
+            body: JSON.stringify(payload)
         });
         const data = await res.json();
         if (data.success) window.location.href = '/';
         else {
-            // 409: 같은 아이디가 이미 있다.
+            const fields = {
+                display_name: 'setup-display-name', email: 'setup-email', username: 'setup-username',
+                password: 'setup-password', confirm_password: 'setup-password-confirm',
+            };
+            const invalidIds = Object.keys(fields).filter(key => data.field_errors?.[key]).map(key => fields[key]);
+            if (!invalidIds.length && res.status === 409) invalidIds.push('setup-username');
             showAuthError('setup', serverFailure(res, data, { key: 'login.setup_failed', fallback: '관리자 계정 생성에 실패했습니다.' }),
-                res.status === 409 ? ['setup-username'] : []);
+                invalidIds);
         }
     } catch (err) {
         showAuthError('setup', serverUnreachable);

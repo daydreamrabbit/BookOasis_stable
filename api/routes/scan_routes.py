@@ -9,6 +9,7 @@ from services.content_rating_service import ContentRatingService
 from api.auth import admin_required, check_adult_permission
 from api.helpers.validation import parse_media_id
 from api.query_errors import database_busy
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import failure_response, protect_reference, request_rejection
 from utils.i18n import _t
 from utils.media_types import MEDIA_DB_TYPES
@@ -406,6 +407,22 @@ def trigger_library_scan(library_id):
         return _scan_rejected('invalid_library_store')
     force = request.form.get('force', 'false').lower() in ('true', '1')
     try:
+        if is_postgresql_mode():
+            from repositories.catalog.category_repository import CategoryRepository
+
+            if db_type in ('general', 'adult') and force:
+                return _scan_rejected('queue_unavailable', 503)
+            if not check_adult_permission(db_type):
+                return _operation_rejected('adult_access_required', 'api.err_no_adult_access', 403)
+            queued = CategoryRepository.queue_local_scan(
+                db_type, library_id, session['user_id'], force=force,
+            )
+            if queued is None:
+                return _operation_rejected('library_not_found', 'api.err_library_not_found', 404)
+            if not queued:
+                return _scan_duplicate()
+            return jsonify(success=True, scan_queued=True, message=_t('api.msg_scan_started'))
+
         from repositories.category_repository import CategoryRepository
         lib_info = CategoryRepository.get_library_by_id(db_type, library_id)
         if not lib_info:
@@ -503,6 +520,16 @@ def cancel_library_scan(library_id):
     if not parse_media_id(library_id):
         return _scan_rejected('invalid_library_id')
     try:
+        if is_postgresql_mode():
+            from services.catalog.scan_admin import cancel_scans, library_exists
+
+            if not check_adult_permission(db_type):
+                return _operation_rejected('adult_access_required', 'api.err_no_adult_access', 403)
+            if not library_exists(db_type, library_id):
+                return request_rejection(404, 'library_not_found', 'api.err_library_not_found')
+            jobs = cancel_scans(library_id=library_id, db_type=db_type)
+            message_key = 'api.msg_scan_cancelling' if any(row['status'] == 'running' for row in jobs) else 'api.msg_scan_cancelled'
+            return jsonify(success=True, message=_t(message_key))
         from repositories.category_repository import CategoryRepository
         from repositories.scanner_queue_repository import ScannerQueueRepository
         from services.scanner_queue import ScannerQueueWriteError, scanner_queue
@@ -612,6 +639,21 @@ def trigger_all_libraries_scan():
         if not rows:
             return _operation_rejected('libraries_not_found', 'api.err_no_libraries', 404)
 
+        if is_postgresql_mode():
+            if db_type in ('general', 'adult') and force:
+                return _scan_rejected('queue_unavailable', 503)
+            if not check_adult_permission(db_type):
+                return _operation_rejected('adult_access_required', 'api.err_no_adult_access', 403)
+            for row in rows:
+                if CategoryRepository.queue_local_scan(db_type, row['id'], session['user_id'], force=force):
+                    queued += 1
+                else:
+                    skipped += 1
+            return jsonify(
+                success=True, queued_count=queued, skipped_count=skipped,
+                message=_t('api.scan_request.libraries_queued', queued=queued, skipped=skipped),
+            )
+
         db_path = get_db_path_for_scan(db_type)
         from services.scanner_queue import scanner_queue
         for row in rows:
@@ -636,7 +678,10 @@ def trigger_all_libraries_scan():
 @scan_bp.route('/api/media/scan-history/<int:history_id>', methods=['DELETE'])
 @admin_required
 def hide_scan_history_api(history_id):
-    from repositories.scan_history import hide_scan_history
+    if is_postgresql_mode():
+        from services.catalog.scan_admin import hide_scan_history
+    else:
+        from repositories.scan_history import hide_scan_history
     if not 0 < history_id <= 2**63 - 1:
         return request_rejection(400, 'invalid_scan_history_id', 'api.err_filename_param_invalid')
     try:
@@ -653,6 +698,14 @@ def get_scan_history_api():
     """최근 스캔 이력 목록 (최대 20건, 레이지스캔 제외) 조회. 상대시간("N분 전")은 프론트엔드에서
     static/js/utils/time.js의 formatRelativeTime()으로 계산한다 (응답 캐시 시 서버 렌더값이 stale해지는 것을 피함)."""
     try:
+        if is_postgresql_mode():
+            from services.catalog.scan_admin import scan_history
+
+            response = jsonify(success=True, history=scan_history())
+            response.cache_control.private = True
+            response.cache_control.no_store = True
+            response.vary.add('Cookie')
+            return response
         from repositories.scanner_queue_repository import ScannerQueueRepository
         history = ScannerQueueRepository.get_scan_history(limit=20)
         from repositories.category_lifecycle import parse_failure_line

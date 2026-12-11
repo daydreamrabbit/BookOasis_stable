@@ -61,6 +61,26 @@ BookOasis가 대용량(10만 권 이상) 환경에서도 버벅임 없이 초광
 
 ## 시작하기
 
+### 새 서버 설치
+
+Docker Compose v2, Buildx, OpenSSL이 있는 서버에서 저장소 최상위 폴더를
+열고 실행합니다.
+
+    bash deploy/install.sh
+
+새 PostgreSQL 17 데이터베이스가 빈 상태에서 초기화됩니다.
+기본 주소 [로그인 화면](http://127.0.0.1:5930/login)에서 첫 관리자 계정을 만든 뒤,
+`kiwiki_book` 폴더에 자료를 넣고 웹에서 `/book` 경로를 등록합니다.
+설치 스크립트를 다시 실행하면 같은 이미지 이름과 DB 볼륨을 사용합니다.
+
+웹 바인드 주소와 포트는 `KIWIKI_POSTGRES_WEB_IP`와 `KIWIKI_POSTGRES_WEB_PORT`로
+바꿀 수 있습니다. DB는 기본 설정에서 Docker 내부망으로 제한됩니다.
+DBeaver로 직접 연결하려면 `KIWIKI_POSTGRES_BIND_IP`에 서버의 내부망 주소를
+지정해 `bash deploy/install.sh --lan`을 실행합니다.
+호스트 DB 포트는 `KIWIKI_POSTGRES_HOST_PORT`로 지정합니다.
+
+### 기존 설치·기술 문서
+
 상세한 환경 구성 및 설치 방법은 기술 문서를 참조하십시오.
 
 * 설치 안내: [설치 가이드 (docs/guide_installation.md)](./docs/guide_installation.md)
@@ -74,7 +94,7 @@ BookOasis가 대용량(10만 권 이상) 환경에서도 버벅임 없이 초광
 
 > 이벤트 웹훅(`book.new`, `book.read`, `book.finish`)은 포맷별 진행률 제약을 반영합니다. EPUB/TXT는 물리 페이지가 고정되지 않아 `totalPages`가 `null`일 수 있으며, 수신 측에서는 `progress`(0~100)를 우선 처리하는 것을 권장합니다.
 
-### 간편 구동 (Docker)
+### 기존 SQLite·MariaDB 설치 (Docker)
 
 1. **환경 설정 생성**
    ```bash

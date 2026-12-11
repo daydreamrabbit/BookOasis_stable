@@ -4949,6 +4949,19 @@
     }
   });
 
+  // Restore focus when opening the detail view hides the selected card.
+  function focusTitleWhenLost(attempt = 0) {
+    const title = $('[data-title]');
+    if (!root.isConnected || !title) return;
+    if (!title.getClientRects().length) {
+      if (attempt < 20) requestAnimationFrame(() => focusTitleWhenLost(attempt + 1));
+      return;
+    }
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement && active.getClientRects().length) return;
+    title.focus({ preventScroll: true });
+  }
+
   async function save(event) {
     event.preventDefault();
     if (!canEdit || saving) return;
@@ -5645,6 +5658,7 @@
 
     bindBookMenu($('.ds-cover'), books[0], true);
     // Recommendations must use the same verified work as the detail response.
+    focusTitleWhenLost();
     const detailDataPromise = detailDataReady ? Promise.resolve(true)
       : context.initialDetailDataPromise
         ? context.initialDetailDataPromise.then(prepared => root.isConnected && loadDetailData(false, prepared))
@@ -5653,6 +5667,7 @@
     if (!root.isConnected) return;
     if (root.dataset.ready !== 'true') renderHeader();
     root.dataset.ready = 'true';
+    focusTitleWhenLost();
     if (detailLoaded) loadDiscovery();
     startMetadataRefresh();
   } catch (error) {

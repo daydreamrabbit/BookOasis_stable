@@ -563,15 +563,23 @@ function applyRuntime(next, force) {
     select.value = draft !== null && Array.from(select.options).some(option => option.value === draft) ? draft : value;
   });
   ctx.runtimeBase = { enabled: next.enabled, renderers: { ...next.renderers } };
-  root.disabled = !general;
-  if (note) note.hidden = general;
-  view().querySelectorAll('[data-meta-disabled-note]').forEach(node => { node.hidden = next.enabled; });
+  const limited = next.writableSettings !== null;
+  root.disabled = !general || limited;
+  if (note) {
+    note.hidden = general && !limited;
+    translated(note, limited ? 'postgresql_readonly_note' : 'runtime_general_only');
+  }
+  view().querySelectorAll('[data-meta-disabled-note]').forEach(node => {
+    node.hidden = next.enabled && !limited;
+    translated(node.querySelector('span'), limited ? 'postgresql_readonly_note' : 'disabled_note');
+    node.querySelector('[data-meta-open-tab]').hidden = limited;
+  });
 }
 
 function runtimeChanges(form) {
   const { root, enabled, selects } = runtimeControls();
   const base = ctx.runtimeBase;
-  if (!root || !base || ctx.scope !== 'general' || !form.contains(root)) return {};
+  if (!root || !base || ctx.scope !== 'general' || !form.contains(root) || ctx.server.writableSettings !== null) return {};
   const changes = {};
   if (enabled.checked !== base.enabled) changes.enabled = enabled.checked;
   const renderers = {};
@@ -644,6 +652,27 @@ function renderScope() {
   } else note?.remove();
 }
 
+function engineAllows(key) {
+  return ctx.server?.writableSettings?.has(key) ?? true;
+}
+
+function applyCapabilities() {
+  view().querySelectorAll('[data-meta-field]').forEach(wrapper => {
+    const supported = engineAllows(wrapper.dataset.metaField);
+    wrapper.querySelectorAll('button, input, select, textarea').forEach(control => {
+      if (!supported) {
+        control.dataset.metaEngineDisabled ??= String(control.disabled);
+        control.disabled = true;
+      } else if ('metaEngineDisabled' in control.dataset) {
+        control.disabled = control.dataset.metaEngineDisabled === 'true';
+        delete control.dataset.metaEngineDisabled;
+      }
+    });
+  });
+  const limited = ctx.server?.writableSettings instanceof Set;
+  if (limited) view().querySelectorAll('[data-meta-op]').forEach(button => { button.disabled = true; });
+}
+
 function applyOverrides(next) {
   const general = next.type === 'general';
   view().querySelectorAll('[data-meta-override-for]').forEach(row => {
@@ -652,7 +681,7 @@ function applyOverrides(next) {
     const local = SECRET_KEYS.includes(key)
       ? ['own', 'cleared'].includes(secretState(key, next))
       : next.overrides.has(key);
-    row.hidden = general || !local;
+    row.hidden = general || !local || !engineAllows(key);
   });
   view().querySelectorAll('[data-meta-shared]').forEach(wrapper => { wrapper.disabled = !general; });
   view().querySelectorAll('[data-meta-shared-note]').forEach(note => { note.hidden = general; });
@@ -791,6 +820,7 @@ function applyServerState(next, { forceKeys = [], forceRuntime = false } = {}) {
   applySecrets(next);
   applyOverrides(next);
   bindings.forEach(binding => binding.syncAvailability?.());
+  applyCapabilities();
   forms().forEach(form => { rootFieldset(form).disabled = form.getAttribute('aria-busy') === 'true'; });
   setLoadError(null);
 }
@@ -807,9 +837,13 @@ function loadSettings(type, { force = false } = {}) {
     try {
       const data = await fetchMetadataSettings(type, { signal: controller.signal });
       if (epoch !== ctx.epoch) return;
-      applyServerState(normalizeSettingsResponse(data, type));
-      loadKinds(type, force);
-      loadHomeLibraries(force);
+      const next = normalizeSettingsResponse(data, type);
+      applyServerState(next);
+      if (next.writableSettings === null) {
+        loadKinds(type, force);
+        loadHomeLibraries(force);
+        if (panelVisible('metadata-maintenance')) openMetadataOperations();
+      } else stopMetadataOperations();
     } catch (error) {
       if (error.name === 'AbortError' || epoch !== ctx.epoch) return;
       setLoadError(error);
@@ -920,7 +954,7 @@ async function saveSection(form) {
   if (guardBusy(form)) return;
   const status = saveStatus(form);
   const dirty = Array.from(bindings.values()).filter(binding => binding.form === form
-    && isScopeEditable(binding.key, ctx.scope) && isDirty(binding));
+    && engineAllows(binding.key) && isScopeEditable(binding.key, ctx.scope) && isDirty(binding));
   if (!dirty.every(binding => !binding.validate || binding.validate())) {
     setStatus(status, t('invalid_input'), 'error');
     return;
@@ -930,7 +964,7 @@ async function saveSection(form) {
   addVersionMarkers(settings);
   // 비밀 값은 새로 입력했을 때만 보낸다. 손대지 않으면 필드 자체를 생략한다.
   // 일반 도서가 아닌 보관함에서는 그 보관함 전용 키로 저장된다.
-  const secrets = SECRET_KEYS.filter(key => isScopeEditable(key, ctx.scope)
+  const secrets = SECRET_KEYS.filter(key => engineAllows(key) && isScopeEditable(key, ctx.scope)
     && form.contains(secretInput(key)) && secretInput(key).value.trim());
   secrets.forEach(key => { settings[key] = secretInput(key).value.trim(); });
   const runtime = runtimeChanges(form);
@@ -951,7 +985,7 @@ async function inheritField(button) {
   const key = button.dataset.metaInherit;
   const row = button.closest('[data-meta-override-for]');
   const form = row?.closest('form');
-  if (!form || ctx.scope === 'general' || guardBusy(form)) return;
+  if (!form || ctx.scope === 'general' || !engineAllows(key) || guardBusy(form)) return;
   // 비밀 값의 "따르기"도 같은 요청이다. 이 보관함에서 지웠다는 표시는 서버가 함께 정리한다.
   const done = await sendPatch(form, { inherit: [key] }, { forceKeys: [key], successText: t('override_inherited') });
   if (!done) return;
@@ -994,6 +1028,7 @@ function retranslate() {
     option.textContent = rendererLabel(option.value);
   }));
   refreshMetadataOperationText();
+  applyCapabilities();
 }
 
 function bind() {
@@ -1020,7 +1055,6 @@ function bind() {
     const type = safeType(event.detail?.libraryType);
     if (!isAdmin() || type === ctx.scope || !anyPanelVisible()) return;
     setMetadataOperationScope(type);
-    if (panelVisible('metadata-maintenance')) openMetadataOperations();
     loadSettings(type);
   });
   window.addEventListener('kiwiki_language_changed', retranslate);
@@ -1031,8 +1065,7 @@ export function openMetadataSettings(tabId) {
   bind();
   const type = safeType(state.currentLibraryType);
   setMetadataOperationScope(type);
-  if (tabId === 'metadata-maintenance') openMetadataOperations();
-  else stopMetadataOperations();
+  if (tabId !== 'metadata-maintenance') stopMetadataOperations();
   return loadSettings(type);
 }
 

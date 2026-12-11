@@ -5,6 +5,7 @@ import { lazyModule, whenIdle } from './utils/lazy_module.js';
 import { ensureJSZip } from './utils/script_loader.js';
 import { readOpenViewerSession, forgetOpenViewer } from './viewer/open_session.js';
 import * as api from './api.js';
+import { initLibrarySections, selectLibrarySection } from './library_sections.js';
 import { openBookDetail, goBackToList } from './modal.js';
 import {
   matchesRetainedDetailHistory, restoreBehindDetail, allowHistoryLeaveFromDetail, consumeDetailReturn, currentHistoryIndex,
@@ -360,6 +361,37 @@ function normalizeMediaType(val) {
 }
 
 // 메인 초기화 함수
+const librarySections = new Map();
+
+function sectionFromUrl() {
+  const hash = window.location.hash.slice(1);
+  const query = hash.startsWith('detail?') ? hash.slice('detail?'.length) : hash;
+  return new URLSearchParams(query).get('section');
+}
+
+function applyLibrarySection(id) {
+  const section = id == null ? null : librarySections.get(String(id));
+  const nextId = section?.id ?? null;
+  const changed = String(state.currentLibrarySectionId ?? '') !== String(nextId ?? '');
+  state.currentLibrarySectionId = nextId;
+  selectLibrarySection(nextId);
+  if (section && (changed || state.currentLibraryType !== section.type)) applyLibraryTypeButtonState(section.type);
+  return changed;
+}
+
+async function chooseLibrarySection(section, removedId) {
+  if (removedId != null) librarySections.delete(String(removedId));
+  if (section) librarySections.set(String(section.id), section);
+  if (!mayLeaveVisibleDetail() || (section && !canAccessLibraryType(section.type))) {
+    selectLibrarySection(state.currentLibrarySectionId);
+    return;
+  }
+  if (!applyLibrarySection(section?.id) && state.currentLibraryId === 'all') return;
+  state.scrollPositions.all = 0;
+  const navigation = selectCategory('all');
+  await Promise.all([navigation, loadLibraries()]);
+}
+
 async function initTabMediaLibrary() {
   // 공개 설정은 언어팩과 상관없으니 사전을 기다리는 동안 받아 둔다(아래 loadInitialSystemSettings가 쓴다).
   api.prefetchPublicUiSettings();
@@ -406,6 +438,11 @@ async function initTabMediaLibrary() {
   });
 
   await loadInitialSystemSettings();
+  state.librarySectionsEnabled = Boolean(document.getElementById('library-sections'));
+  if (state.librarySectionsEnabled) {
+    const sections = await initLibrarySections(chooseLibrarySection);
+    for (const section of sections || []) librarySections.set(String(section.id), section);
+  }
 
   restoreDesktopSidebarState();
   initSidebarInteractions();
@@ -428,6 +465,15 @@ async function initTabMediaLibrary() {
       entry: state.detailHistoryEntry,
     })) return;
     recoverTopCategoryUiAfterBack();
+    const sectionChanged = state.librarySectionsEnabled
+      && event.state?.view !== 'viewer'
+      && applyLibrarySection(event.state?.sectionId ?? sectionFromUrl());
+    if (sectionChanged) {
+      const restoredUrl = window.location.href;
+      const restoredView = categoryNavigationSerial;
+      await loadLibraries();
+      if (restoredUrl !== window.location.href || restoredView !== categoryNavigationSerial) return;
+    }
     // 필터 조건은 URL에 포함하지 않는 일시적인 목록 상태다. 브라우저
     // 뒤로가기·다른 화면 이동에서는 이전 상세의 태그 조건을 남기지 않는다.
     if (typeof window.clearMetadataFilters === 'function') {
@@ -492,7 +538,7 @@ async function initTabMediaLibrary() {
       state.advancedSearch = event.state.advancedSearch || null;
       window.dispatchEvent(new Event('kiwiki:advanced-search-changed'));
       restoreLibrarySearchQuery(searchQuery);
-      const canReuseSearchResults = state.currentLibraryType === targetType
+      const canReuseSearchResults = !sectionChanged && state.currentLibraryType === targetType
         && String(state.currentLibraryId || '') === String(targetLibraryId)
         && hasRenderedCurrentBookList()
         && state.groupMode === 'default'
@@ -659,7 +705,7 @@ async function initTabMediaLibrary() {
           if (resumeSerial !== categoryNavigationSerial || resumeUrl !== window.location.href) return;
         }
         if (
-          typeChanged
+          typeChanged || sectionChanged
           || String(state.currentLibraryId) !== String(event.state.libraryId)
           || ['top100_comics', 'top100_novel'].includes(String(event.state.libraryId))
           || !!state.searchQuery
@@ -680,8 +726,9 @@ async function initTabMediaLibrary() {
             await loadLibraries();
           }
         }
-        if (state.currentLibraryId !== 'home') {
-          await selectCategory('home', true);
+        const targetLibrary = state.librarySectionsEnabled ? parseLibraryIdFromUrl() || 'home' : 'home';
+        if (String(state.currentLibraryId) !== targetLibrary || sectionChanged) {
+          await selectCategory(targetLibrary, true);
         }
       }
     }
@@ -703,7 +750,19 @@ async function initTabMediaLibrary() {
     applyLibraryTypeButtonState(state.currentLibraryType || 'general');
   }
 
-  const targetLibraryId = resumeViewer ? resumeViewer.libraryId : parseLibraryIdFromUrl();
+  let targetLibraryId = resumeViewer ? resumeViewer.libraryId : parseLibraryIdFromUrl();
+  if (state.librarySectionsEnabled) {
+    const suppliedSection = history.state?.sectionId ?? sectionFromUrl();
+    const legacyDirectLink = suppliedSection == null && (isDetailDeepLink || /^\d+$/.test(String(targetLibraryId)));
+    const firstSection = Array.from(librarySections.values()).find(section => canAccessLibraryType(section.type));
+    const matchedSection = suppliedSection == null ? null : librarySections.get(String(suppliedSection));
+    if (!legacyDirectLink) {
+      applyLibrarySection((matchedSection && canAccessLibraryType(matchedSection.type) ? matchedSection : firstSection)?.id);
+      if (!targetLibraryId || targetLibraryId === 'home' || (!matchedSection && suppliedSection != null)) {
+        targetLibraryId = 'all';
+      }
+    }
+  }
   const homeLanding = !isDetailDeepLink && (!targetLibraryId || targetLibraryId === 'home');
   let sidebarLoadPromise = null;
 
@@ -762,6 +821,7 @@ async function initTabMediaLibrary() {
     && ['category', 'list'].includes(history.state.view)
     && String(history.state.libraryId || '') === String(targetLibraryId || '')
     && String(history.state.type || state.currentLibraryType) === String(state.currentLibraryType)
+    && String(history.state.sectionId ?? '') === String(state.currentLibrarySectionId ?? '')
     ? history.state
     : null;
   if (targetLibraryId && targetLibraryId !== 'home') {
@@ -776,6 +836,7 @@ function makeCategoryHistoryState(libraryId, type = state.currentLibraryType) {
   return {
     view: 'category',
     type: type || 'general',
+    ...(state.librarySectionsEnabled ? { sectionId: state.currentLibrarySectionId } : {}),
     libraryId: String(libraryId || 'home'),
   };
 }
@@ -826,6 +887,7 @@ function saveNavigationScrollState() {
   if (!current || !['category', 'list', 'search'].includes(current.view)) return;
   if (String(current.libraryId || '') !== String(state.currentLibraryId || '')) return;
   if (String(current.type || 'general') !== String(state.currentLibraryType || 'general')) return;
+  if (state.librarySectionsEnabled && String(current.sectionId ?? '') !== String(state.currentLibrarySectionId ?? '')) return;
 
   const mainContent = document.querySelector('.library-main-content');
   const mainTop = Number(mainContent?.scrollTop || 0);
@@ -863,6 +925,7 @@ function makeCategoryHistoryUrl(libraryId, type = state.currentLibraryType) {
     library: String(libraryId || 'home'),
     type: type || 'general',
   });
+  if (state.currentLibrarySectionId != null) hashParams.set('section', String(state.currentLibrarySectionId));
   return `${window.location.pathname}${window.location.search}#${hashParams.toString()}`;
 }
 
@@ -889,10 +952,12 @@ function recordCategoryNavigation(id, skipHistory, replaceViewerHistory) {
 
   // 검색 결과에서 다른 사이드바 항목으로 이동하면, 검색 상태를 현재 카테고리의
   // 검색어 없는 상태로 정리한 뒤 새 카테고리 엔트리를 쌓아 뒤로가기를 자연스럽게 한다.
-  if (!history.state || history.state.view === 'search') {
+  const activeView = history.state;
+  if (!activeView || activeView.view === 'search') {
     try {
       history.replaceState({
-        ...makeCategoryHistoryState(currentLibraryId, currentType),
+        ...makeCategoryHistoryState(currentLibraryId, activeView?.type || currentType),
+        ...(state.librarySectionsEnabled ? { sectionId: activeView?.sectionId ?? sectionFromUrl() } : {}),
         scrollTop: getCurrentNavigationScrollTop(),
       }, '', window.location.href);
     } catch (e) {}
@@ -910,7 +975,8 @@ function recordCategoryNavigation(id, skipHistory, replaceViewerHistory) {
   const alreadyAtTarget = targetLibraryId === currentLibraryId
     && ['category', 'list'].includes(activeState?.view)
     && String(activeState.libraryId || currentLibraryId) === targetLibraryId
-    && String(activeState.type || currentType) === currentType;
+    && String(activeState.type || currentType) === currentType
+    && String(activeState.sectionId ?? '') === String(state.currentLibrarySectionId ?? '');
 
   if (alreadyAtTarget) {
     if (activeState.view === 'list') {
@@ -985,14 +1051,21 @@ let smartRecommendModule = null;
 let statsViewModule = null;
 
 export async function selectCategory(id, skipHistory = false, options = {}) {
+  // Keep saved plugin tab links usable across the two catalog modes.
+  if (id === 'plugin_stats_dashboard' || id === 'plugin_statistics') id = 'stats';
+  if (id === 'plugin_my_reading_summary') id = 'reading_summary';
+  if (state.librarySectionsEnabled) {
+    if (id === 'reading_summary') id = 'history';
+    if (id === 'top100_comics' || id === 'top100_novel') id = 'home';
+  }
+  if (id === 'home' && state.librarySectionsEnabled && ['general', 'adult'].includes(state.currentLibraryType)) {
+    id = 'all';
+  }
   const navigationSerial = ++categoryNavigationSerial;
   cancelPendingBookListRequests();
   if (id === 'smart_rec' && state.smartRecommendEnabled === false) {
     id = 'home';
   }
-  // The statistics plugin's old category tab (saved as the last view) opens the built-in view.
-  if (id === 'plugin_stats_dashboard' || id === 'plugin_statistics') id = 'stats';
-  if (id === 'plugin_my_reading_summary') id = 'reading_summary';
   if (id === 'stats' && state.statsEnabled === false) {
     id = 'home';
   }
@@ -1034,6 +1107,7 @@ export async function selectCategory(id, skipHistory = false, options = {}) {
       history.pushState(
         {
           view: 'search',
+          ...(state.librarySectionsEnabled ? { sectionId: state.currentLibrarySectionId } : {}),
           advancedSearch: state.advancedSearch,
           type: state.currentLibraryType,
           libraryId: id,
@@ -1066,6 +1140,7 @@ export async function selectCategory(id, skipHistory = false, options = {}) {
       history.pushState(
         {
           view: 'search',
+          ...(state.librarySectionsEnabled ? { sectionId: state.currentLibrarySectionId } : {}),
           advancedSearch: state.advancedSearch,
           type: state.currentLibraryType,
           libraryId: id,
@@ -1184,7 +1259,7 @@ export async function selectCategory(id, skipHistory = false, options = {}) {
     if (navigationSerial === categoryNavigationSerial) {
       await openTop100Page(id === 'top100_novel' ? 'novel' : 'comics', state.currentLibraryType || 'general');
     }
-  } else if (id === 'stats' && state.currentUser?.role === 'admin') {
+  } else if (id === 'stats' && !state.librarySectionsEnabled && state.currentUser?.role === 'admin') {
     mountCategoryPluginUI('statistics', id);
   } else if (id === 'stats') {
     import('./stats_view.js').then(async (mod) => {

@@ -1,0 +1,3 @@
+# Opt-in driver for the native PostgreSQL backend and its isolated tests.
+psycopg[binary,pool]==3.3.10
+psycopg-pool==3.3.4

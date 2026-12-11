@@ -60,6 +60,26 @@ Here is the secret of how BookOasis handles massive libraries (100k+ books) inst
 
 ## Getting Started
 
+### Fresh server
+
+From the repository root, run the installer on a host with Docker
+Compose v2, Buildx and OpenSSL.
+
+    bash deploy/install.sh
+
+The installer initializes an empty PostgreSQL 17 database. Open
+http://127.0.0.1:5930/login to create the first administrator, put your
+media in `kiwiki_book` and register `/book` in the app. Run the same script
+to rebuild the image while keeping the database volume.
+
+Set `KIWIKI_POSTGRES_WEB_IP` and `KIWIKI_POSTGRES_WEB_PORT` to change the
+web address and port. The database defaults to the internal Docker
+network. For direct LAN access, set `KIWIKI_POSTGRES_BIND_IP` to the
+host LAN address and run `bash deploy/install.sh --lan`.
+Set `KIWIKI_POSTGRES_HOST_PORT` to choose the host database port.
+
+### Existing installations and technical guides
+
 For detailed environment configuration and installation methods, please refer to the technical documentation.
 
 * Installation Guide: [Setup Guide (docs/guide_installation_en.md)](./docs/guide_installation_en.md)
@@ -72,7 +92,7 @@ For detailed environment configuration and installation methods, please refer to
 
 > Outbound event webhooks (`book.new`, `book.read`, `book.finish`) are format-aware. For EPUB/TXT, physical pages are not always stable, so `totalPages` may be `null`. Receiver implementations should prioritize `progress` (0-100).
 
-### Easy Operation (Docker)
+### Existing SQLite or MariaDB installation (Docker)
 
 1. **Create the environment file**
    ```bash
@@ -91,7 +111,7 @@ For detailed environment configuration and installation methods, please refer to
    docker compose up -d --build
    ```
 
-MariaDB, Redis, and the idempotent database grant repair job are included in this single Compose file. Run the same command after `git pull` to rebuild changed source.
+The legacy Compose file starts the app and Redis with SQLite by default. Keep your existing MariaDB service and connection settings to continue using it. Run the same command after `git pull` to rebuild changed source.
 
 > Per security policy, operator-only deployment/update procedures are maintained in private internal documentation.
 
@@ -134,7 +154,7 @@ This drastically minimizes SQLite disk write operations, preventing database cor
 
 ### 🐳 For Docker Users (Zero-Configuration)
 - `docker-compose.yml` natively integrates a `redis:7-alpine` container service.
-- Running `docker compose up -d --build` starts the local BookOasis image, Redis, and MariaDB together.
+- Running `docker compose up -d --build` starts the local BookOasis image and Redis. Existing MariaDB installations use their local Compose settings.
 - `stop_grace_period` is set to `1m` (1 minute) to ensure Gunicorn and Scanner Workers safely write cached progress data back to SQLite on shutdown.
 
 ### 🖥️ For Native Python Users (Linux / Windows)

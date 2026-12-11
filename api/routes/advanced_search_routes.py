@@ -6,6 +6,7 @@ from api.query_errors import query_failure
 from services import advanced_search_service as search
 from services.series_service import normalize_title_sort
 from utils.http_errors import request_rejection
+from utils.db_engine import is_postgresql_mode
 
 advanced_search_bp = Blueprint('advanced_search', __name__)
 
@@ -55,6 +56,92 @@ def _pagination():
     return page, limit
 
 
+def _postgresql_options(db_type, user, filters):
+    from api.routes.media_library_routes import _postgresql_library_filter, _postgresql_section_filter
+    from repositories.catalog.search_options import OPTION_FIELDS, UnsupportedOptionFields, options
+
+    requested = request.args.getlist('fields')
+    fields = list(dict.fromkeys(value.strip() for field in requested for value in field.split(',') if value.strip()))
+    try:
+        values = options(
+            user, db_type, section_id=_postgresql_section_filter(),
+            library_id=_postgresql_library_filter(request.args.get('library_id')),
+            categories=filters['categories'], exclude_categories=filters['exclude_categories'],
+            fields=fields or OPTION_FIELDS,
+        )
+    except UnsupportedOptionFields:
+        return _search_rejection(503, 'options_unavailable')
+    except ValueError:
+        return _search_rejection(400, 'filters_invalid')
+    return jsonify(success=True, options=values)
+
+
+def _postgresql_navigation(action, limit, load, *, reject=_search_rejection):
+    if action == 'selection-range':
+        targets = [
+            (parse_media_id(request.args.get(side + '_id')), parse_media_id(request.args.get(side + '_library_id')))
+            for side in ('start', 'end')
+        ]
+        if any(None in target for target in targets):
+            return reject(400, 'selection_invalid')
+        rows = load(index=True)
+        by_key = {(row['id'], row['library_id']): index for index, row in enumerate(rows)}
+        if any(target not in by_key for target in targets):
+            return reject(400, 'selection_missing')
+        start, end = sorted(by_key[target] for target in targets)
+        return jsonify(success=True, targets=[
+            dict(id=row['id'], libraryId=row['library_id'], title=row['title'],
+                 seriesName=row['series_name'], fileFormat=row['file_format'],
+                 markUnreadScope='series', isVolumeDetail=False)
+            for row in rows[start:end + 1]
+        ])
+
+    from services.series_service import _get_initial, _strip_leading_bracket_tags
+
+    rows = load(index=True)
+    initial = request.args.get('char')
+    found = next((i for i, row in enumerate(rows)
+                  if _get_initial(_strip_leading_bracket_tags(row['series_name'])) == initial), -1)
+    if found < 0:
+        return jsonify(success=True, found=False, total=len(rows))
+    page = found // limit + 1
+    series, has_more = load(page=page)
+    return jsonify(success=True, found=True, total=len(rows), index=found, page=page,
+                   offset_in_page=found % limit, series=series, has_more=has_more)
+
+
+def _postgresql_results(action, user, db_type, filters):
+    from api.routes.media_library_routes import _postgresql_library_filter, _postgresql_section_filter
+    from repositories.catalog.advanced_search_repository import ExcludedSearchValues, UnsupportedSearch, search as native_search
+
+    if action not in ('list', 'totals', 'jump', 'selection-range'):
+        return _search_rejection(404, 'action_unknown')
+    page, limit = _pagination()
+    limit = min(limit, 120)
+    sort = normalize_title_sort(request.args.get('sort', 'asc'))
+    try:
+        scope = dict(library_id=_postgresql_library_filter(request.args.get('library_id')),
+                     section_id=_postgresql_section_filter(), limit=limit, sort=sort,
+                     include_metadata=request.args.get('include_has_metadata', '').lower() in ('1', 'true', 'yes'))
+
+        def load(**options):
+            return native_search(user, db_type, filters, **scope, **options)
+
+        if action in ('jump', 'selection-range'):
+            return _postgresql_navigation(action, limit, load)
+        result = load(page=page, totals=action == 'totals')
+    except ExcludedSearchValues:
+        return _search_rejection(400, 'facets_excluded')
+    except UnsupportedSearch:
+        return _search_rejection(503, 'filters_unavailable')
+    except ValueError:
+        return _search_rejection(400, 'filters_invalid')
+    if action == 'totals':
+        return jsonify(success=True, **result)
+    series, has_more = result
+    return jsonify(success=True, series=series, has_more=has_more)
+
+
 @advanced_search_bp.route('/api/media/advanced-search/<action>')
 @login_required
 def advanced_search(action):
@@ -65,6 +152,10 @@ def advanced_search(action):
         filters = _filters()
         user = session['user_id']
         rating = session.get('content_rating_max', 18)
+        if is_postgresql_mode():
+            if action == 'options':
+                return _postgresql_options(db_type, user, filters)
+            return _postgresql_results(action, user, db_type, filters)
         if action == 'options':
             fields = request.args.getlist('fields')
             options = search.options(db_type, user, rating, filters['categories'],

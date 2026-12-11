@@ -4,19 +4,20 @@ library_routes.py – 라이브러리(카테고리) CRUD 및 스케줄 관리 �
 """
 import re
 import threading
-from flask import Blueprint, abort, current_app, request, jsonify
+from flask import Blueprint, abort, current_app, request, jsonify, session
 from apscheduler.triggers.cron import CronTrigger
 from services.category_service import COVER_ASPECT_RATIOS, CategoryService, LibraryFormError, apply_running_scan_status
 from services.scheduler_service import run_scan_job, SchedulerService, normalize_cron_expression
 from api.auth import admin_api_error, admin_mutation_json, admin_required, parse_account_access_flag
 from api.query_errors import database_busy, query_failure
 from utils import category_operation_lock
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import failure_response, protect_reference, request_rejection
 from utils.request_reference import request_reference
 from utils.time_helper import library_scan_time_iso
 from utils.i18n import _t
 from utils.media_types import MEDIA_DB_TYPES
-from api.helpers.validation import validate_library_paths, detect_library_media_mismatch, parse_remote_flag, normalize_rclone_url
+from api.helpers.validation import validate_library_paths, detect_library_media_mismatch, parse_remote_flag, normalize_rclone_url, parse_media_id
 from repositories.category_repository import CategoryRepository
 from repositories.library_group_errors import LibraryGroupNotFound
 import database
@@ -37,6 +38,8 @@ def library_watch(library_id):
         return jsonify(success=False, error_code='invalid_media_type',
                        error='폴더 감시는 일반/성인 도서 라이브러리에서 지원합니다.'), 400
     try:
+        if is_postgresql_mode():
+            return _postgresql_library_watch(db_type, library_id)
         lib = CategoryRepository.get_library_by_id(db_type, library_id)
         if not lib:
             return jsonify(success=False, error_code='library_not_found',
@@ -61,6 +64,33 @@ def library_watch(library_id):
     except Exception as error:
         operation = 'read' if request.method == 'GET' else 'save'
         return failure_response(error, 500, f'folder_watch_{operation}_failed', 'api.err_internal')
+
+
+def _postgresql_library_watch(db_type, library_id):
+    from repositories.catalog.category_repository import CategoryRepository as NativeCategoryRepository
+    from services.catalog.folder_watch import WatchScopeChanged, WatchUnavailable, save_watch, watch_statuses
+
+    if parse_media_id(library_id) is None or NativeCategoryRepository.get_library_by_id(db_type, library_id) is None:
+        return admin_api_error('library_not_found', _t('api.err_library_not_found'), 404)
+    if request.method == 'POST':
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(success=False, error_code='invalid_watch_config', error='JSON 설정이 필요합니다.'), 400
+        try:
+            watch = save_watch(db_type, library_id, data)
+        except WatchUnavailable:
+            return request_rejection(422, 'watch_mode_unavailable', 'scheduler.watch_postgresql_unavailable')
+        except WatchScopeChanged:
+            return request_rejection(409, 'library_pending', 'api.library_operation.pending')
+        except (ValueError, TypeError) as error:
+            return jsonify(success=False, error_code='invalid_watch_config', error=str(error)), 400
+    else:
+        watch = watch_statuses([library_id])[library_id]
+    response = jsonify(success=True, watch=watch)
+    response.cache_control.private = True
+    response.cache_control.no_store = True
+    response.vary.add('Cookie')
+    return response
 
 
 def _parse_group_id(raw_value):
@@ -99,6 +129,8 @@ def _required_group_name():
 def _group_write_failure(error, code, message_key):
     if isinstance(error, LibraryGroupNotFound):
         return admin_api_error('library_group_not_found', _t('api.library_group.not_found'), 400)
+    if isinstance(error, LibraryFormError):
+        return admin_api_error(error.code, str(error), 400)
     if database.is_unique_constraint_error(error):
         return admin_api_error('library_group_name_exists', _t('api.library_group.name_exists'), 400)
     return failure_response(error, 500, code, message_key)
@@ -238,7 +270,14 @@ def move_media_libraries():
     if db_type not in MEDIA_DB_TYPES:
         return request_rejection(400, 'invalid_media_type', 'api.library_group.invalid_type')
     try:
-        CategoryService.move_libraries(db_type, payload.get('items'))
+        raw_section = payload.get('section_id') if is_postgresql_mode() else None
+        if raw_section is None:
+            CategoryService.move_libraries(db_type, payload.get('items'))
+        else:
+            section_id = parse_media_id(raw_section)
+            if section_id is None:
+                return request_rejection(400, 'invalid_library_section', 'api.invalid_catalog_query')
+            CategoryService.move_libraries(db_type, payload.get('items'), section_id=section_id)
     except ValueError:
         return request_rejection(400, 'invalid_library_order', 'api.err_library_order_input')
     except Exception as error:
@@ -356,6 +395,13 @@ def add_media_library():
     except ValueError:
         return _library_form_rejection('invalid_group_id', _t('api.library_group.invalid_id'))
 
+    initial_scan = {"initial_scan_requested_by": session["user_id"]} if is_postgresql_mode() else {}
+    raw_section = request.form.get("section_id") if is_postgresql_mode() else None
+    if raw_section is not None:
+        section_id = parse_media_id(raw_section)
+        if section_id is None:
+            return request_rejection(400, "invalid_library_section", "api.invalid_catalog_query")
+        initial_scan["section_id"] = section_id
     try:
         library_id = CategoryService.add_library(
             db_type, name, physical_path, is_remote, rclone_rc_url, icon, color,
@@ -363,11 +409,14 @@ def add_media_library():
             cover_aspect_ratio, hide_title, content_kind,
             use_folder_cover=use_folder_cover,
             grant_existing_users=True,
+            **initial_scan,
         )
     except Exception as error:
         return _library_write_failure(error, 'add')
     
     # 즉시 스캔 비동기 수행
+    if initial_scan:
+        return jsonify(success=True, library_id=library_id, scan_queued=True, message=_t('api.msg_library_added'))
     scan_queued = False
     try:
         db_path = get_db_path_for_scan(db_type)
@@ -427,7 +476,7 @@ def edit_media_library():
 
     # 기존 라이브러리 정보 가져오기 (경로 변경 여부 판단용)
     try:
-        old_library = CategoryRepository.get_library_by_id(db_type, library_id)
+        old_library = CategoryService.get_library_by_id(db_type, library_id)
     except Exception as error:
         return failure_response(error, 500, 'library_read_failed', 'api.err_internal')
     if not old_library:
@@ -450,11 +499,18 @@ def edit_media_library():
         # the existing setting during an otherwise unrelated library edit.
         use_folder_cover = old_folder_cover_value
 
+    scan_request = {"rescan_requested_by": session["user_id"]} if is_postgresql_mode() else {}
     try:
-        # content_kind 필드를 보내지 않으면(None) 기존 속성을 유지한다.
-        CategoryService.edit_library(db_type, library_id, name, physical_path, is_remote, rclone_rc_url, icon, color, hide_cover, group_id, gdrive_copy_remote, gdrive_view_local_mirror_path, cover_aspect_ratio, hide_title, content_kind, use_folder_cover=use_folder_cover)
+        queued = CategoryService.edit_library(
+            db_type, library_id, name, physical_path, is_remote, rclone_rc_url, icon, color, hide_cover,
+            group_id, gdrive_copy_remote, gdrive_view_local_mirror_path, cover_aspect_ratio,
+            hide_title, content_kind, use_folder_cover=use_folder_cover, **scan_request,
+        )
     except Exception as error:
         return _library_write_failure(error, 'edit')
+    if scan_request:
+        msg_key = 'api.msg_library_edited_with_scan' if queued else 'api.msg_library_edited_meta_only'
+        return jsonify(success=True, message=_t(msg_key), scan_queued=bool(queued))
     
     # 경로 변경 또는 폴더 표지 활성화 시 스캔을 등록한다.
     scan_enqueued = False
@@ -497,6 +553,8 @@ def delete_media_library():
         CategoryService.delete_library(db_type, library_id)
     except Exception as error:
         return _library_write_failure(error, 'delete')
+    if is_postgresql_mode():
+        return jsonify(success=True, queued=False, message=_t('api.library_operation.deleted'))
     SchedulerService.remove_job(db_type, library_id)
     return jsonify(success=True, queued=True, message=_t('api.library_operation.delete_queued'))
 
@@ -544,6 +602,25 @@ def get_libraries_schedules():
     if db_type not in MEDIA_DB_TYPES:
         return admin_api_error('invalid_media_type', _t('api.err_invalid_media_type'), 400)
     try:
+        if is_postgresql_mode():
+            from services.catalog.folder_watch import watch_statuses
+            from services.catalog.scan_schedule import get_library_schedules
+
+            rows = get_library_schedules(db_type)
+            watches = watch_statuses([row['id'] for row in rows]) if db_type in ('general', 'adult') else {}
+            libraries = []
+            for row in rows:
+                timestamp = row['last_scanned_at']
+                value = timestamp.isoformat() if timestamp else None
+                library = _format_library_row({**row, 'last_scanned_at': value, 'last_scanned_at_iso': value})
+                if row['id'] in watches:
+                    library['watch'] = watches[row['id']]
+                libraries.append(library)
+            response = jsonify(success=True, libraries=libraries)
+            response.cache_control.private = True
+            response.cache_control.no_store = True
+            response.vary.add('Cookie')
+            return response
         rows = CategoryRepository.get_all_libraries(db_type)
         libraries = [_format_library_row(row) for row in rows]
         if db_type in ('general', 'adult'):
@@ -633,6 +710,11 @@ def update_library_schedule(library_id):
         return admin_api_error('invalid_rclone_url', _t('api.err_invalid_rclone_url'), 400)
     rclone_url = normalize_rclone_url(rclone_url)
     vfs_refresh = parse_account_access_flag(data.get('vfs_refresh_before_scan'))
+    if is_postgresql_mode():
+        if rclone_url or vfs_refresh:
+            return request_rejection(422, 'postgresql_setting_unavailable',
+                                     'api.settings_update.postgresql_unavailable', invalid_field='rclone_rc_url')
+        return _save_postgresql_schedule(db_type, library_id, 'library_schedule_updated', cron=cron or '')
 
     def save(_row):
         CategoryRepository.update_schedule(db_type, library_id, cron, vfs_refresh, rclone_url)
@@ -653,6 +735,8 @@ def update_library_schedule_enabled(library_id):
     if request.is_json and 'enabled' not in data:
         return admin_api_error('invalid_access_flag', _t('api.invalid_access_flag'), 400)
     enabled = bool(parse_account_access_flag(data.get('enabled')))
+    if is_postgresql_mode():
+        return _save_postgresql_schedule(db_type, library_id, 'library_schedule_enabled_updated', enabled=enabled)
 
     def save(row):
         if enabled and row['cron_schedule']:
@@ -664,6 +748,22 @@ def update_library_schedule_enabled(library_id):
 
     with _library_schedule_updates:
         return _save_library_schedule(db_type, library_id, save, 'library_schedule_enabled_updated')
+
+
+def _save_postgresql_schedule(db_type, library_id, message_code, **changes):
+    from services.catalog.scan_schedule import save_library_schedule
+
+    if db_type not in MEDIA_DB_TYPES or parse_media_id(library_id) is None:
+        return admin_api_error('invalid_media_type', _t('api.err_invalid_media_type'), 400)
+    try:
+        result = save_library_schedule(db_type, library_id, **changes)
+        if result is None:
+            return admin_api_error('library_not_found', _t('api.err_library_not_found'), 404)
+        return jsonify(success=True, message_code=message_code, **result)
+    except ValueError as error:
+        return admin_api_error('invalid_cron', _t('api.err_invalid_cron', error=str(error)), 400)
+    except Exception as error:
+        return failure_response(error, 503, 'library_schedule_save_failed', 'api.err_internal')
 
 
 def _format_library_row(r):

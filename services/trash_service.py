@@ -1,9 +1,41 @@
 # -*- coding: utf-8 -*-
 from repositories.trash_repository import TrashRepository
+from utils.db_engine import is_postgresql_mode
+
+
+def _native_source_exists(row):
+    from services.catalog.book_files import resolve_local_book_path
+
+    if row["source_type"] != "local":
+        return False
+    is_image_directory = row["file_format"] in ("imgdir", "img")
+    if is_image_directory:
+        from pathlib import Path, PurePosixPath
+        from tools.scanner.tasks import IMGDIR_VIRTUAL_FILENAME, SUPPORTED_IMAGE_FORMATS
+        from utils.folder_sidecar import page_image_files
+
+        relative = PurePosixPath(row["relative_path"])
+        if relative.name == IMGDIR_VIRTUAL_FILENAME:
+            row = {**row, "relative_path": relative.parent.as_posix()}
+        folder = resolve_local_book_path(row, directory=True)
+        if folder is None:
+            return False
+        try:
+            return bool(page_image_files(
+                (entry.name for entry in Path(folder).iterdir() if not entry.is_symlink() and entry.is_file()),
+                SUPPORTED_IMAGE_FORMATS,
+            ))
+        except OSError:
+            return False
+    return resolve_local_book_path(row, directory=row["media_type"] != "book") is not None
 
 class TrashService:
     @staticmethod
     def get_counts_by_library(db_type):
+        if is_postgresql_mode():
+            from repositories.catalog.trash_repository import TrashRepository as NativeTrashRepository
+
+            return NativeTrashRepository.get_counts_by_library(db_type)
         import database
         with database.connection(db_type) as conn:
             cursor = conn.cursor()
@@ -13,6 +45,10 @@ class TrashService:
     @staticmethod
     def get_deleted_books(db_type, library_id=None):
         """물리적으로 사라져서 휴지통(is_deleted=1)에 들어있는 도서 목록을 카테고리 정보와 함께 조회"""
+        if is_postgresql_mode():
+            from repositories.catalog.trash_repository import TrashRepository as NativeTrashRepository
+
+            return NativeTrashRepository.get_deleted_books(db_type, library_id)
         rows = TrashRepository.get_deleted_books(db_type)
         if library_id is not None:
             rows = [r for r in rows if int(r['library_id'] or 0) == int(library_id)]
@@ -31,6 +67,16 @@ class TrashService:
     @staticmethod
     def restore_books(db_type, book_ids):
         """휴지통에 들어있는 특정 도서 목록을 다시 일반 상태(is_deleted=0)로 복구"""
+        if is_postgresql_mode():
+            from repositories.catalog.trash_repository import TrashRepository as NativeTrashRepository
+            from werkzeug.exceptions import Conflict
+
+            restored = NativeTrashRepository.restore_books(db_type, book_ids, source_exists=_native_source_exists)
+            if restored is None:
+                from utils.i18n import _t
+
+                raise Conflict(_t("trash_file_missing"))
+            return restored
         if not book_ids:
             return True
         try:
@@ -52,6 +98,10 @@ class TrashService:
     @staticmethod
     def empty_trash(db_type, library_id=None, book_ids=None):
         """휴지통 비우기 (일괄 또는 선택적 영구 삭제)"""
+        if is_postgresql_mode():
+            from repositories.catalog.trash_repository import TrashRepository as NativeTrashRepository
+
+            return NativeTrashRepository.empty_trash(db_type, library_id, book_ids)
         try:
             # 1. 대상 도서 ID 목록 확보
             if book_ids is not None:

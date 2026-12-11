@@ -215,7 +215,7 @@ export function runAfterMobileSidebarClose(callback) {
 
 export function syncSidebarMenuState() {
   const { content, btn, mobileHeaderBtn, mobileBackdrop, btnIcon } = getSidebarElements();
-  if (!content || !btn) return;
+  if (!content) return;
 
   if (!isMobileLayout()) {
     content.hidden = false;
@@ -231,7 +231,7 @@ export function syncSidebarMenuState() {
   }
 
   const isOpen = content.classList.contains('show');
-  btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  btn?.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
   if (btnIcon) btnIcon.className = isOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-bars';
   if (mobileHeaderBtn) {
     mobileHeaderBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');

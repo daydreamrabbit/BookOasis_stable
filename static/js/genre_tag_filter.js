@@ -403,15 +403,17 @@ export async function loadGenresAndTagsData() {
     const requestId = ++filterDataRequestId;
     const libraryId = getCurrentLibraryIdForFilterOptions();
     const dbType = state.currentLibraryType || 'general';
+    const sectionId = state.currentLibrarySectionId;
     const isCurrent = () => requestId === filterDataRequestId &&
         String(libraryId) === String(getCurrentLibraryIdForFilterOptions()) &&
-        dbType === (state.currentLibraryType || 'general');
+        dbType === (state.currentLibraryType || 'general') && sectionId === state.currentLibrarySectionId;
     // Do not keep the previous library/account's chips visible during refresh.
     genresData = [];
     tagsData = [];
     renderChips();
-    const genresUrl = `/api/media/genres?type=${dbType}&library_id=${libraryId}`;
-    const tagsUrl = `/api/media/tags?type=${dbType}&library_id=${libraryId}`;
+    const scope = sectionId == null ? '' : `&section_id=${encodeURIComponent(sectionId)}`;
+    const genresUrl = `/api/media/genres?type=${dbType}&library_id=${libraryId}${scope}`;
+    const tagsUrl = `/api/media/tags?type=${dbType}&library_id=${libraryId}${scope}`;
 
     try {
         const [genresHttp, tagsHttp] = await Promise.all([

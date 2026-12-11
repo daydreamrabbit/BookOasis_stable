@@ -12,6 +12,7 @@ from services.mcp_proposal_service import McpProposalService, McpProposalStateEr
 from services.scheduler_service import SchedulerService
 from repositories.settings_repository import SettingsRepository
 from api.auth import admin_required, login_required
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import failure_response, request_rejection
 from utils.i18n import _t
 from utils.legacy_settings_http import legacy_settings_storage_error, protect_legacy_settings_response
@@ -20,7 +21,8 @@ settings_bp = Blueprint('settings', __name__)
 settings_bp.after_request(protect_legacy_settings_response)
 
 _PRIVATE_OPERATIONS = {
-    'get_custom_themes', 'trigger_lazy_scan_api', 'migrate_cover_storage', 'get_cover_storage_migrate_status',
+    'get_custom_themes', 'rescan_custom_themes', 'trigger_lazy_scan_api',
+    'migrate_cover_storage', 'get_cover_storage_migrate_status',
     'get_mcp_pending_changes', 'approve_mcp_pending_change', 'reject_mcp_pending_change',
 }
 
@@ -78,6 +80,16 @@ SETTING_VALUE_LIMITS = {
     'PLUGIN_DESK_LOCKED': 8,
     'ADULT_GENRE_TAG_KEYWORDS': 2048,
 }
+
+# These keys have active consumers in the PostgreSQL catalog, reader or dashboard.
+# Never accept a value for a legacy worker or pool configuration with no native consumer.
+_POSTGRESQL_SYSTEM_SETTING_KEYS = frozenset({
+    'ADULT_GENRE_TAG_KEYWORDS', 'BOOK_THUMBNAIL_WIDTH', 'COLLAPSE_DETAIL_GENRE_TAGS',
+    'DASHBOARD_THEME', 'DETAIL_VOLUME_GRID_VIEW', 'PAGE_LIMIT', 'RECENT_BOOKS_LIMIT', 'SCAN_IGNORE_PATTERNS',
+    'SHOW_CONTENT_RATING_BADGE', 'SHOW_SIDEBAR_CATEGORY_ALL', 'SHOW_TXT_NO_COVER_INFO_BANNER',
+    'TIMEZONE',
+})
+
 
 # applySettingsToUI()가 모든 로그인 사용자의 화면 렌더링/동작에 사용하는 값들.
 # 민감한 키(RCLONE_RC_URL, WEBHOOK_TOKEN, DB 풀 크기 등)는 절대 포함하지 않는다 -
@@ -297,6 +309,22 @@ def update_system_setting():
         return request_rejection(400, 'cover_storage_root_invalid', 'api.settings_update.invalid_cover_root',
                                  invalid_field='value')
 
+    if is_postgresql_mode():
+        if key not in _POSTGRESQL_SYSTEM_SETTING_KEYS:
+            return request_rejection(422, 'postgresql_setting_unavailable',
+                                     'api.settings_update.postgresql_unavailable', invalid_field='key')
+        if value and key == 'BOOK_THUMBNAIL_WIDTH' and value not in {str(width) for width in range(120, 241, 10)}:
+            return request_rejection(400, 'card_width_invalid', 'settings.card_width_invalid',
+                                     invalid_field='value')
+        if value and key == 'PAGE_LIMIT' and value not in {'30', '60', '90', '120'}:
+            return request_rejection(400, 'settings_page_limit_invalid', 'api.settings_update.page_limit_invalid',
+                                     invalid_field='value')
+        if value and key == 'RECENT_BOOKS_LIMIT' and (
+            not value.isascii() or not value.isdecimal() or not 10 <= int(value) <= 100
+        ):
+            return request_rejection(400, 'settings_recent_limit_invalid', 'api.settings_update.recent_limit_invalid',
+                                     invalid_field='value')
+
     try:
         if key.casefold() == 'integrated_metadata_yes24_cleared':
             return request_rejection(400, 'native_metadata_setting_required',
@@ -315,7 +343,7 @@ def update_system_setting():
         if key == 'DB_POOL_SIZE':
             import database
             database.invalidate_pool_size_cache()
-        if key in ('LAZY_SCAN_CRON', 'TIMEZONE'):
+        if not is_postgresql_mode() and key in ('LAZY_SCAN_CRON', 'TIMEZONE'):
             try:
                 SchedulerService.reload_all_jobs()
                 print(f"[API] Scheduler reloaded due to {key} change")

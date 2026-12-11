@@ -5,6 +5,7 @@ from flask import Blueprint, jsonify, request, session
 from api.auth import check_adult_permission, login_required
 from api.query_errors import database_busy
 from services.stats_service import STATS_DB_TYPES, StatsService, stats_enabled
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import failure_response, request_rejection
 from utils.media_types import MEDIA_DB_TYPES
 
@@ -34,6 +35,14 @@ def get_stats_summary():
         return request_rejection(400, 'stats_type_unsupported', 'stats.err_type_unsupported')
 
     try:
+        if is_postgresql_mode():
+            from services.catalog.dashboard import get_stats
+
+            summary = get_stats(
+                db_type, session['user_id'], adult_access=session.get('has_adult_access') == 1,
+                audiobook_access=session.get('has_audiobook_access') == 1,
+            )
+            return jsonify(success=True, **summary)
         summary = StatsService.get_summary(
             db_type,
             session['user_id'],

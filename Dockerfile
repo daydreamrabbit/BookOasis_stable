@@ -1,5 +1,5 @@
 # 1. Base Image
-FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS base
 
 # 2. Environment Variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -63,22 +63,34 @@ RUN set -eu; \
     rm /tmp/rclone.zip
 
 # 5. Install Python Dependencies
+ARG INCLUDE_MARIADB_DRIVER=1
 COPY requirements.txt requirements-docker-pip.lock requirements-docker-py312.lock ./
 RUN set -eu; \
+    runtime_requirements=requirements.txt; \
+    runtime_lock=requirements-docker-py312.lock; \
+    if [ "$INCLUDE_MARIADB_DRIVER" = 0 ]; then \
+        runtime_requirements=/tmp/runtime-requirements.txt; \
+        runtime_lock=/tmp/runtime-requirements.lock; \
+        sed '/^pymysql==/Id' requirements.txt > "$runtime_requirements"; \
+        awk '/^pymysql==/ { skip = 1 } !skip { print } skip && $0 !~ /\\$/ { skip = 0 }' \
+            requirements-docker-py312.lock > "$runtime_lock"; \
+    fi; \
     case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
       amd64|arm64) \
         python -m pip install --no-cache-dir --require-hashes --only-binary=:all: \
-          -r requirements-docker-pip.lock && \
+          -r requirements-docker-pip.lock; \
         python -m pip install --no-cache-dir --require-hashes --only-binary=:all: \
-          -r requirements-docker-py312.lock && \
-        python -m pip install --no-index --dry-run -r requirements.txt && \
+          -r "$runtime_lock"; \
+        python -m pip install --no-index --dry-run -r "$runtime_requirements"; \
         python -m pip check ;; \
       *) \
-        pip install --no-cache-dir --upgrade pip && \
-        pip install --no-cache-dir -r requirements.txt ;; \
-    esac
+        pip install --no-cache-dir --upgrade pip; \
+        pip install --no-cache-dir -r "$runtime_requirements" ;; \
+    esac; \
+    rm -f /tmp/runtime-requirements.txt /tmp/runtime-requirements.lock
 
 # 6. Copy Source Code and Entrypoint
+FROM base AS app
 COPY . .
 RUN chmod +x /app/entrypoint.sh /app/manage.sh
 

@@ -3,6 +3,7 @@ from flask import Blueprint, abort, current_app, request, jsonify, session, redi
 from functools import wraps
 import os
 import json
+import re
 import database
 from werkzeug.security import generate_password_hash, check_password_hash
 from services.login_throttle import client_source, login_throttle, trusted_proxy_peer
@@ -11,6 +12,7 @@ from services.settings_service import SettingsService
 from services.content_rating_service import LEVEL_18, get_user_content_rating_max
 from repositories.user_repository import UserRepository
 from services.user_profile_service import (
+    MAX_DISPLAY_NAME_LENGTH,
     MAX_PROFILE_AVATAR_BYTES,
     PROFILE_AVATARS,
     ProfileInputError,
@@ -21,6 +23,7 @@ from services.user_profile_service import (
     normalize_profile_appearance,
 )
 
+from utils.db_engine import is_postgresql_mode
 from utils.i18n_helper import get_available_languages
 from utils.http_errors import failure_details, failure_response, protect_reference, request_rejection
 from utils.i18n import _t
@@ -32,11 +35,19 @@ auth_bp = Blueprint('auth', __name__)
 MAX_AUTH_REQUEST_BYTES = 16 * 1024
 MAX_USERNAME_LENGTH = 128
 MAX_PASSWORD_LENGTH = 256
+MAX_ACCOUNT_EMAIL_LENGTH = 254
+_EMAIL_SYNTAX = re.compile(
+    r"[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+    r"(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*"
+)
 
 
 def _initial_setup_required():
     """사용자 테이블이 모두 비어 있는 완전한 신규 설치에서만 최초 설정을 허용한다."""
     try:
+        if is_postgresql_mode():
+            return not UserRepository.has_accounts()
         return all(len(UserRepository.get_all_users(db_type)) == 0 for db_type in ACCOUNT_DB_TYPES)
     except Exception:
         return False
@@ -79,13 +90,20 @@ def admin_mutation_json():
 def _get_security_option(key, default=''):
     options = g.get('auth_proxy_options')
     if options is None:
-        with database.account_read_connection('general') as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT `key`, `value` FROM settings
-                WHERE `key` IN ('PROXY_HEADER_AUTH', 'PROXY_HEADER_DENY_DIRECT', 'PROXY_HEADER_TRUSTED_IPS')
-            """)
-            options = {row['key']: row['value'] for row in cursor.fetchall()}
+        if is_postgresql_mode():
+            from repositories.catalog.settings_repository import SettingsRepository
+
+            options = SettingsRepository.get_values(
+                ('PROXY_HEADER_AUTH', 'PROXY_HEADER_DENY_DIRECT', 'PROXY_HEADER_TRUSTED_IPS'),
+            )
+        else:
+            with database.account_read_connection('general') as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT `key`, `value` FROM settings
+                    WHERE `key` IN ('PROXY_HEADER_AUTH', 'PROXY_HEADER_DENY_DIRECT', 'PROXY_HEADER_TRUSTED_IPS')
+                """)
+                options = {row['key']: row['value'] for row in cursor.fetchall()}
         g.auth_proxy_options = options
     value = options.get(key)
     if value is not None and str(value).strip():
@@ -127,6 +145,25 @@ def _validate_username_password_lengths(username, password):
     if len(p) > MAX_PASSWORD_LENGTH:
         return admin_api_error('password_too_long', f'Password too long (max {MAX_PASSWORD_LENGTH})', 400)
     return None
+
+
+def _account_identity(data):
+    if not is_postgresql_mode():
+        return {}, None
+    email = data.get('email')
+    if isinstance(email, str):
+        email = email.strip()
+    if not isinstance(email, str) or len(email) > MAX_ACCOUNT_EMAIL_LENGTH or not _EMAIL_SYNTAX.fullmatch(email):
+        return {}, request_rejection(400, 'invalid_email', 'api.invalid_account_email', invalid_field='email')
+    display_name = data.get('display_name')
+    if isinstance(display_name, str):
+        display_name = ' '.join(display_name.split())
+    if (not isinstance(display_name, str) or not 1 <= len(display_name) <= MAX_DISPLAY_NAME_LENGTH
+            or any(ord(character) < 32 or 0xD800 <= ord(character) <= 0xDFFF for character in display_name)):
+        return {}, request_rejection(
+            400, 'invalid_display_name', 'api.invalid_account_display_name', invalid_field='display_name',
+        )
+    return {'email': email, 'display_name': display_name}, None
 
 
 def _validate_password_length_only(password):
@@ -431,12 +468,14 @@ def login():
     # GET 요청 시 로그인 템플릿 반환
     if 'user_id' in session:
         return redirect(url_for('media_api.media_admin.system.index'))
-    return render_template('login.html', setup_required=_initial_setup_required())
+    return render_template(
+        'login.html', setup_required=_initial_setup_required(), require_account_identity=is_postgresql_mode(),
+    )
 
 
 @auth_bp.route('/setup', methods=['POST'])
 def setup_initial_admin():
-    """빈 신규 설치에서 사용자가 지정한 최초 관리자 계정을 모든 미디어 DB에 동기화한다."""
+    """Create the first administrator of an empty installation."""
     oversized = _reject_oversized_auth_request()
     if oversized:
         return oversized
@@ -463,9 +502,13 @@ def setup_initial_admin():
     if password != confirm_password:
         return jsonify({'success': False, 'error': _t('api.setup_password_confirmation_mismatch')}), 400
 
+    identity, rejection = _account_identity(data)
+    if rejection is not None:
+        return rejection
     try:
         expected_user_id = accounts.create_account(
-            username, generate_password_hash(password), 'admin', 1, 1, 1, 1, initial=True)
+            username, generate_password_hash(password), 'admin', 1, 1, 1, 1, initial=True, **identity,
+        )
     except accounts.AccountConflict as error:
         return jsonify(success=False, error=str(error)), 409
     except Exception:
@@ -594,26 +637,44 @@ def get_account_profile():
             {'key': key, 'icon': icon} for key, icon in PROFILE_AVATARS.items()
         ],
     }
+    postgresql = is_postgresql_mode()
     if not compact:
+        include_adult = session.get('has_adult_access') == 1
+        if postgresql:
+            from services.catalog.profile import build_profile_reading_overview, get_profile_reading_statistics
+
         try:
-            payload['statistics'] = UserProfileService.get_statistics(
-                user_id,
-                include_adult=session.get('has_adult_access') == 1,
-                year=year,
-            )
+            if postgresql:
+                payload['statistics'], read_items = get_profile_reading_statistics(
+                    user_id, include_adult=include_adult, year=year,
+                )
+            else:
+                payload['statistics'] = UserProfileService.get_statistics(
+                    user_id, include_adult=include_adult, year=year,
+                )
         except Exception as error:
             return _profile_failure(error, 'read')
-        from services.profile_reading_overview import get_profile_reading_overview
         try:
-            payload['overview'] = get_profile_reading_overview(user_id,
-                include_adult=session.get('has_adult_access') == 1,
-                content_rating_max=session.get('content_rating_max', 18))
+            if postgresql:
+                payload['overview'] = build_profile_reading_overview(read_items)
+            else:
+                from services.profile_reading_overview import get_profile_reading_overview
+
+                payload['overview'] = get_profile_reading_overview(
+                    user_id, include_adult=include_adult,
+                    content_rating_max=session.get('content_rating_max', 18),
+                )
         except Exception as error:
             details = failure_details(error, 'profile_overview_failed', 'api.profile_request.overview_failed')
             payload.update(overview_error=_t('api.profile_request.overview_failed'),
                            overview_error_code=details['error_code'], overview_error_id=details['error_id'])
             return protect_reference(jsonify(payload), details['error_id'])
-    return jsonify(payload)
+    response = jsonify(payload)
+    if postgresql:
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+    return response
 
 
 @auth_bp.route('/api/account/profile/library', methods=['GET'])
@@ -626,12 +687,20 @@ def get_account_profile_library():
     page = request.args.get('page', type=int) if 'page' in request.args else 1
     if mode not in ('reading', 'favorites', 'statistics', 'activity') or status not in ('', 'reading', 'completed', 'planning') or sort not in ('title', 'recent', 'rating') or page is None or page < 1:
         return _profile_rejected('library_query_invalid')
-    from services.profile_library import profile_library, profile_charts
+    from services.profile_library import profile_charts
+    flags = dict(include_adult=session.get('has_adult_access') == 1,
+                 include_ratings=mode in ('reading', 'statistics'), include_history=mode == 'statistics')
     try:
-        works, activity, rating_error = profile_library(session['user_id'],
-            include_adult=session.get('has_adult_access') == 1,
-            content_rating_max=session.get('content_rating_max', 18),
-            include_ratings=mode in ('reading', 'statistics'), include_history=mode == 'statistics')
+        if is_postgresql_mode():
+            from services.catalog.profile import get_profile_library
+
+            works, activity, rating_error = get_profile_library(session['user_id'], **flags)
+        else:
+            from services.profile_library import profile_library
+
+            works, activity, rating_error = profile_library(
+                session['user_id'], content_rating_max=session.get('content_rating_max', 18), **flags
+            )
     except Exception as error:
         return _profile_failure(error, 'read')
     if mode == 'statistics':
@@ -666,15 +735,25 @@ def get_account_profile_library():
         page_size=limit, counts=counts, options=options, rating_error=rating_error)
 
 
+def _profile_post_services():
+    if is_postgresql_mode():
+        from services.catalog import profile_posts
+
+        return profile_posts, profile_posts
+    from services import profile_guestbook, profile_messages
+
+    return profile_messages, profile_guestbook
+
+
 @auth_bp.route('/api/account/profile/messages', methods=['GET', 'POST'])
 @login_required
 def account_profile_messages():
-    from services.profile_messages import list_messages, create_message
+    messages, _ = _profile_post_services()
     if request.method == 'GET':
         page = request.args.get('page', type=int) if 'page' in request.args else 1
         if page is None or page < 1:
             return jsonify(success=False,error='페이지가 올바르지 않습니다.'),400
-        return jsonify(success=True,**list_messages(session['user_id'],page))
+        return jsonify(success=True,**messages.list_messages(session['user_id'],page))
     oversized = _reject_oversized_auth_request()
     if oversized:
         return oversized
@@ -682,7 +761,7 @@ def account_profile_messages():
     if not isinstance(data,dict):
         return jsonify(success=False,error='메시지 요청이 올바르지 않습니다.'),400
     try:
-        item=create_message(session['user_id'],data.get('body'),data.get('id'))
+        item=messages.create_message(session['user_id'],data.get('body'),data.get('id'))
     except ValueError as error:
         return jsonify(success=False,error=str(error)),400
     return jsonify(success=True,item=item),201
@@ -691,9 +770,9 @@ def account_profile_messages():
 @auth_bp.route('/api/account/profile/messages/<message_id>', methods=['DELETE'])
 @login_required
 def remove_account_profile_message(message_id):
-    from services.profile_messages import delete_message
+    messages, _ = _profile_post_services()
     try:
-        removed=delete_message(session['user_id'],message_id)
+        removed=messages.delete_message(session['user_id'],message_id)
     except ValueError as error:
         return jsonify(success=False,error=str(error)),400
     if not removed:
@@ -704,15 +783,15 @@ def remove_account_profile_message(message_id):
 @auth_bp.route('/api/account/community/settings', methods=['GET','POST'])
 @login_required
 def account_community_settings():
-    from services.profile_guestbook import public_setting,save_public_setting
+    _, guestbook = _profile_post_services()
     if request.method=='GET':
-        return jsonify(success=True,user_id=session['user_id'],enabled=public_setting(session['user_id']))
+        return jsonify(success=True,user_id=session['user_id'],enabled=guestbook.public_setting(session['user_id']))
     oversized=_reject_oversized_auth_request()
     if oversized:return oversized
     data=request.get_json(silent=True)
     try:
         if not isinstance(data,dict):raise ValueError('공개 설정을 확인해 주세요.')
-        enabled=save_public_setting(session['user_id'],data.get('enabled'))
+        enabled=guestbook.save_public_setting(session['user_id'],data.get('enabled'))
     except ValueError as error:
         return jsonify(success=False,error=str(error)),400
     except LookupError:
@@ -723,18 +802,18 @@ def account_community_settings():
 @auth_bp.route('/api/account/community/members', methods=['GET'])
 @login_required
 def account_community_members():
-    from services.profile_guestbook import member_directory
+    _, guestbook = _profile_post_services()
     page=request.args.get('page',type=int) if 'page' in request.args else 1
     if page is None or page<1:return jsonify(success=False,error='페이지가 올바르지 않습니다.'),400
-    return jsonify(success=True,**member_directory(request.args.get('q','').strip()[:80],page))
+    return jsonify(success=True,**guestbook.member_directory(request.args.get('q','').strip()[:80],page))
 
 
 @auth_bp.route('/api/account/community/profiles/<int:owner_id>', methods=['GET'])
 @login_required
 def account_member_profile(owner_id):
-    from services.profile_guestbook import member_profile
+    _, guestbook = _profile_post_services()
     try:
-        profile=member_profile(owner_id,session['user_id'])
+        profile=guestbook.member_profile(owner_id,session['user_id'])
     except LookupError:
         return jsonify(success=False,error='공개된 프로필을 찾을 수 없습니다.'),404
     return jsonify(success=True,profile=profile)
@@ -743,8 +822,8 @@ def account_member_profile(owner_id):
 @auth_bp.route('/api/account/community/profiles/<int:owner_id>/avatar', methods=['GET'])
 @login_required
 def account_member_avatar(owner_id):
-    from services.profile_guestbook import member_profile
-    try:member_profile(owner_id,session['user_id'])
+    _, guestbook = _profile_post_services()
+    try:guestbook.member_profile(owner_id,session['user_id'])
     except LookupError:return jsonify(success=False,error='이미지를 찾을 수 없습니다.'),404
     path=get_custom_avatar_path(owner_id)
     if not path.is_file():return jsonify(success=False,error='이미지를 찾을 수 없습니다.'),404
@@ -756,17 +835,17 @@ def account_member_avatar(owner_id):
 @auth_bp.route('/api/account/community/profiles/<int:owner_id>/guestbook', methods=['GET','POST'])
 @login_required
 def account_member_guestbook(owner_id):
-    from services.profile_guestbook import guestbook_entries,create_guest_entry
+    _, guestbook = _profile_post_services()
     try:
         if request.method=='GET':
             page=request.args.get('page',type=int) if 'page' in request.args else 1
             if page is None or page<1:raise ValueError('페이지가 올바르지 않습니다.')
-            return jsonify(success=True,**guestbook_entries(owner_id,session['user_id'],page))
+            return jsonify(success=True,**guestbook.guestbook_entries(owner_id,session['user_id'],page))
         oversized=_reject_oversized_auth_request()
         if oversized:return oversized
         data=request.get_json(silent=True)
         if not isinstance(data,dict):raise ValueError('메시지 요청이 올바르지 않습니다.')
-        item=create_guest_entry(owner_id,session['user_id'],data.get('body'),data.get('id'))
+        item=guestbook.create_guest_entry(owner_id,session['user_id'],data.get('body'),data.get('id'))
         return jsonify(success=True,item=item),201
     except LookupError:
         return jsonify(success=False,error='공개된 프로필을 찾을 수 없습니다.'),404
@@ -777,8 +856,8 @@ def account_member_guestbook(owner_id):
 @auth_bp.route('/api/account/community/profiles/<int:owner_id>/guestbook/<message_id>', methods=['DELETE'])
 @login_required
 def remove_member_guestbook_message(owner_id,message_id):
-    from services.profile_guestbook import delete_guest_entry
-    try:removed=delete_guest_entry(owner_id,session['user_id'],message_id)
+    _, guestbook = _profile_post_services()
+    try:removed=guestbook.delete_guest_entry(owner_id,session['user_id'],message_id)
     except ValueError as error:return jsonify(success=False,error=str(error)),400
     if not removed:return jsonify(success=False,error='메시지를 찾을 수 없습니다.'),404
     return jsonify(success=True)
@@ -842,12 +921,12 @@ def upload_profile_bio_image():
 @login_required
 def get_profile_bio_image(owner_id, key):
     from services.profile_bio_images import image_path, is_referenced
-    from services.profile_guestbook import public_setting
+    _, guestbook = _profile_post_services()
     try:
         path = image_path(owner_id, key)
     except ValueError:
         return _profile_rejected('bio_image_not_found', 404)
-    if owner_id != session['user_id'] and (not public_setting(owner_id) or not is_referenced(owner_id, key)):
+    if owner_id != session['user_id'] and (not guestbook.public_setting(owner_id) or not is_referenced(owner_id, key)):
         return _profile_rejected('bio_image_not_found', 404)
     if not path.is_file():
         return _profile_rejected('bio_image_not_found', 404)
@@ -919,7 +998,7 @@ def update_user_role(target_user_id):
         return _account_write_unavailable(error, 'account_role_write_failed')
     if unchanged:
         return jsonify(success=True, role=new_role, unchanged=True)
-    return jsonify(success=True, role=new_role, synchronized_databases=len(ACCOUNT_DB_TYPES))
+    return jsonify(success=True, role=new_role, synchronized_databases=1 if is_postgresql_mode() else len(ACCOUNT_DB_TYPES))
 
 @auth_bp.route('/api/admin/users', methods=['POST'])
 @admin_required
@@ -954,9 +1033,14 @@ def add_user():
         
     if role not in ('user', 'admin'):
         return admin_api_error('invalid_role', '올바른 역할을 선택해 주세요.', 400)
+    identity, rejection = _account_identity(data)
+    if rejection is not None:
+        return rejection
     try:
         accounts.create_account(username, generate_password_hash(password), role, has_adult_access,
-                                has_audiobook_access, has_video_access, has_download_access)
+                                has_audiobook_access, has_video_access, has_download_access, **identity)
+    except accounts.EmailInUse:
+        return admin_api_error('email_exists', _t('api.account_email_exists'), 409)
     except accounts.AccountConflict:
         return admin_api_error('username_exists', _t('api.username_exists'), 409)
     except Exception as error:

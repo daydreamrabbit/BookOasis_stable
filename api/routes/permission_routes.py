@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
 from flask import Blueprint, jsonify, session
+from werkzeug.exceptions import HTTPException
+
 from api.auth import admin_api_error, admin_mutation_json, admin_required, parse_account_access_flag
+from api.helpers.validation import parse_media_id
 from repositories.category_repository import CategoryRepository
 from repositories.user_repository import UserRepository
 from services import account_write_service as accounts
 from repositories.settings_repository import SettingsRepository
 from services.content_rating_service import SUPPORTED_CONTENT_RATING_LEVELS
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import failure_details, failure_response, protect_reference
 from utils.i18n import _t
 from utils.media_types import MEDIA_DB_TYPES
@@ -18,10 +22,18 @@ class PermissionInputError(ValueError):
 
 
 def _fetch_library_permissions(db_type, include_plugins=False, primary_users=None):
-    categories = []
-    raw_libs = CategoryRepository.get_all_libraries(db_type)
-    for lib in raw_libs:
-        categories.append({'id': lib['id'], 'name': lib['name'], 'db_type': db_type})
+    postgresql = is_postgresql_mode()
+    if postgresql:
+        from repositories.catalog.permission_repository import PermissionRepository
+
+        libraries, raw_perms = PermissionRepository.list_library_matrix(db_type)
+    else:
+        libraries = CategoryRepository.get_all_libraries(db_type)
+        raw_perms = UserRepository.get_all_category_permissions(db_type)
+    categories = [
+        {'id': library['id'], 'name': library['name'], 'db_type': db_type}
+        for library in libraries
+    ]
 
     if include_plugins and db_type == 'general':
         try:
@@ -40,7 +52,7 @@ def _fetch_library_permissions(db_type, include_plugins=False, primary_users=Non
             print(f"[PermissionRoutes] Failed to fetch plugin categories: {p_err}")
 
     owners = None
-    if db_type != 'general':
+    if db_type != 'general' and not postgresql:
         if primary_users is None:
             primary_users = UserRepository.get_all_users('general')
         by_name = {row['username']: row['id'] for row in primary_users}
@@ -48,7 +60,6 @@ def _fetch_library_permissions(db_type, include_plugins=False, primary_users=Non
                   if row['username'] in by_name}
 
     permissions = {}
-    raw_perms = UserRepository.get_all_category_permissions(db_type)
     for row in raw_perms:
         local_id = row['user_id']
         if owners is not None and local_id not in owners:
@@ -155,7 +166,7 @@ def _check_permission_owner(db_type, user_id):
     primary = UserRepository.find_by_id('general', user_id)
     if not primary:
         raise accounts.AccountConflict('사용자를 찾을 수 없습니다.')
-    if db_type in ('general', 'plugin'):
+    if db_type in ('general', 'plugin') or is_postgresql_mode():
         return
     mirror = UserRepository.find_by_id(db_type, user_id)
     if not mirror or mirror['username'] != primary['username']:
@@ -178,8 +189,23 @@ def _apply_single_permission_change(change):
     if target_db not in (*MEDIA_DB_TYPES, 'plugin'):
         raise PermissionInputError(_t('api.err_invalid_media_type'))
 
+    plugin = target_db == 'plugin' or str(library_id).startswith('plugin_')
+    if is_postgresql_mode() and not plugin:
+        from repositories.catalog.permission_repository import PermissionRepository
+
+        user_id = parse_media_id(user_id)
+        library_id = parse_media_id(library_id)
+        if user_id is None or library_id is None or change.get('has_access') is None:
+            raise PermissionInputError('사용자, 서재, 접근 허용 여부를 확인해 주세요.')
+        try:
+            has_access = parse_account_access_flag(change['has_access'])
+        except HTTPException:
+            raise PermissionInputError(_t('api.invalid_access_flag')) from None
+        PermissionRepository.set_library_grant(target_db, user_id, library_id, bool(has_access))
+        return
+
     _check_permission_owner(target_db, user_id)
-    if target_db == 'plugin' or str(library_id).startswith('plugin_'):
+    if plugin:
         safe_library_id = str(library_id).strip()
         key_perm = f"PERM_CATEGORY_{user_id}_{safe_library_id}"
         SettingsRepository.set_value(key_perm, str(has_access))
@@ -252,6 +278,8 @@ def copy_permissions_from_user():
     source_user_id = data.get('source_user_id')
     target_user_ids = data.get('target_user_ids')
     target_db = data.get('target_db', 'general')
+    if is_postgresql_mode():
+        source_user_id = parse_media_id(source_user_id)
 
     if not source_user_id or not isinstance(target_user_ids, list) or not target_user_ids:
         return admin_api_error('invalid_permission_targets', 'source_user_id와 target_user_ids는 필수 항목입니다.', 400)

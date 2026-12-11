@@ -39,8 +39,9 @@ export async function refreshLibraryCounts(type = state.currentLibraryType, { ch
 }
 
 // 이 종류를 마지막 사이드바 요청으로 그렸고, 그 목록과 받은 목록의 서재가 다른지. 그리는 중이거나 그리지 못했으면 비교하지 않는다.
-function libraryListChanged(type, libraries) {
-  if (!shownLibraries || shownLibraries.type !== type || shownLibraries.token !== sidebarLoadToken) return false;
+function libraryListChanged(type, sectionId, libraries) {
+  if (!shownLibraries || shownLibraries.type !== type || shownLibraries.sectionId !== sectionId
+      || shownLibraries.token !== sidebarLoadToken) return false;
   const ids = (libraries || []).map(lib => String(lib.id));
   return ids.length !== shownLibraries.ids.size || ids.some(id => !shownLibraries.ids.has(id));
 }
@@ -48,10 +49,11 @@ function libraryListChanged(type, libraries) {
 async function fetchAndPaintLibraryCounts(type, checkList) {
   const token = ++countsRequestToken;
   const sidebarToken = sidebarLoadToken;
+  const sectionId = state.currentLibrarySectionId;
   const data = await api.fetchLibraries(type);
   if (!data.success) throw new Error('카테고리 개수 조회 실패');
   if (token !== countsRequestToken || sidebarToken !== sidebarLoadToken
-      || type !== state.currentLibraryType) return false;
+      || type !== state.currentLibraryType || sectionId !== state.currentLibrarySectionId) return false;
   // DB가 바빠 수를 세지 못하면 서버는 200, degraded: true, 빈 libraries와 Retry-After로 답한다(media_library_routes.py).
   // 그릴 수가 없으니 배지는 그대로 두고 'degraded'를 돌려준다. 참 값이라 스캔 알림(library_auto_refresh.js)과
   // 휴지통(settings_trash.js)은 전과 같이 받고, 사이드바를 그린 뒤의 수 요청만 이것을 실패로 보고 다시 받는다.
@@ -59,7 +61,7 @@ async function fetchAndPaintLibraryCounts(type, checkList) {
   if (data.degraded === true && !(data.libraries || []).some(lib => lib.book_count !== undefined)) return 'degraded';
   const counts = new Map((data.libraries || []).map(lib => [String(lib.id), Number(lib.book_count || 0)]));
   const trashCounts = new Map((data.libraries || []).filter(lib => lib.trash_count != null).map(lib => [String(lib.id), Number(lib.trash_count)]));
-  if (data.degraded !== true) knownLibraryCounts.set(type, { counts, trashCounts });
+  if (data.degraded !== true) knownLibraryCounts.set(type + ':' + (sectionId ?? ''), { counts, trashCounts });
   countsPaintedToken = token;
   document.querySelectorAll('[data-type="custom"][data-category-id]').forEach(item => {
     const count = counts.get(item.dataset.categoryId);
@@ -82,7 +84,7 @@ async function fetchAndPaintLibraryCounts(type, checkList) {
     badge.title = count.toLocaleString();
   });
   // 일부만 받은 응답은 목록이 온전한지 모르므로 비교하지 않는다.
-  if (checkList && data.degraded !== true && libraryListChanged(type, data.libraries)) {
+  if (checkList && data.degraded !== true && libraryListChanged(type, sectionId, data.libraries)) {
     window.dispatchEvent(new CustomEvent('kiwiki:libraries-changed', { detail: { type } }));
     await loadLibraries();
   }
@@ -737,7 +739,9 @@ export async function loadLibraries() {
   if (!sidebar) return;
   const requestToken = ++sidebarLoadToken;
   const requestType = state.currentLibraryType;
-  if (sidebar.dataset.libraryType && sidebar.dataset.libraryType !== requestType) {
+  const requestSection = state.currentLibrarySectionId;
+  const scope = requestType + ':' + (requestSection ?? '');
+  if (sidebar.dataset.libraryScope && sidebar.dataset.libraryScope !== scope) {
     // Numeric IDs and group/kind choices belong to the collection that supplied them.
     closeSidebarGroupFlyout();
     hideFloatingMenu('library-context-menu');
@@ -750,6 +754,7 @@ export async function loadLibraries() {
     document.getElementById(LIBRARIES_NOTICE_ID)?.remove();
   }
   sidebar.dataset.libraryType = requestType;
+  sidebar.dataset.libraryScope = scope;
   try {
     // 두 요청 모두 이 시점 기준으로 즉시 병렬 발사한다 - category-plugins는 원래 라이브러리
     // 목록을 다 받은 "뒤에" 순차로 조회했는데, 세션(일반/성인/오디오북 등) 전환마다 이
@@ -758,7 +763,8 @@ export async function loadLibraries() {
     // 서재 수는 볼 수 있는 책을 모두 세는 무거운 쿼리라 첫 그림을 막지 않게 빼고 받는다. 그리고 나서
     // refreshLibraryCounts()가 배지만 채운다(첫 화면은 이 목록을 기다려 앱을 보여 준다: tab_media_library.js).
     const librariesPromise = api.fetchLibraries(requestType, { counts: false });
-    const categoryPluginsPromise = fetch(`/api/media/category-plugins?type=${requestType}`)
+    const categoryPluginsPromise = state.librarySectionsEnabled ? Promise.resolve(null)
+      : fetch(`/api/media/category-plugins?type=${requestType}`)
       .then((res) => (res.ok ? res.json() : null))
       .catch((e) => {
         console.warn('[Category] Failed to fetch category plugins:', e);
@@ -766,7 +772,8 @@ export async function loadLibraries() {
       });
 
     const [data, catPluginData] = await Promise.all([librariesPromise, categoryPluginsPromise]);
-    if (requestToken !== sidebarLoadToken || requestType !== state.currentLibraryType) return;
+    if (requestToken !== sidebarLoadToken || requestType !== state.currentLibraryType
+          || requestSection !== state.currentLibrarySectionId) return;
     if (data.success) {
       const degraded = data.degraded === true;
       const receivedLibraries = Array.isArray(data.libraries) ? data.libraries : [];
@@ -778,7 +785,7 @@ export async function loadLibraries() {
         return;
       }
       // 수는 따로 받는다. 전에 받은 수가 있으면 그 수로 먼저 그려 배지가 깜박이지 않게 한다.
-      const known = knownLibraryCounts.get(requestType);
+      const known = knownLibraryCounts.get(scope);
       if (known) {
         receivedLibraries.forEach((lib) => {
           const id = String(lib.id);
@@ -845,12 +852,14 @@ export async function loadLibraries() {
       if (isStatsMenuVisible()) {
         html += `<li class="menu-item ${state.currentLibraryId === 'stats' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-stats" data-id="stats" data-category-id="stats"><i aria-hidden="true" class="fa-solid fa-chart-column" style="color: var(--app-accent);"></i> ${escapeHtml(tStats)}</li>`;
       }
-      const summaryTitle = window.i18n?.t?.('category.reading_summary') || '내 독서 요약';
-      html += `<li class="menu-item ${state.currentLibraryId === 'reading_summary' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" data-id="reading_summary" data-category-id="reading_summary"><i aria-hidden="true" class="fa-solid fa-calendar-days"></i> ${escapeHtml(summaryTitle)}</li>`;
-      const tTop100Comics = window.i18n?.t?.('top100.comics_title') || '만화 TOP 100';
-      const tTop100Novel = window.i18n?.t?.('top100.novel_title') || '소설 TOP 100';
-      html += `<li class="menu-item ${state.currentLibraryId === 'top100_comics' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-top100-comics" data-id="top100_comics" data-category-id="top100_comics"><i aria-hidden="true" class="fa-solid fa-trophy" style="color: #f59e0b;"></i> ${escapeHtml(tTop100Comics)}</li>`;
-      html += `<li class="menu-item ${state.currentLibraryId === 'top100_novel' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-top100-novel" data-id="top100_novel" data-category-id="top100_novel"><i aria-hidden="true" class="fa-solid fa-crown" style="color: #c084fc;"></i> ${escapeHtml(tTop100Novel)}</li>`;
+      if (!state.librarySectionsEnabled) {
+        const summaryTitle = window.i18n?.t?.('category.reading_summary') || '내 독서 요약';
+        html += `<li class="menu-item ${state.currentLibraryId === 'reading_summary' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" data-id="reading_summary" data-category-id="reading_summary"><i aria-hidden="true" class="fa-solid fa-calendar-days"></i> ${escapeHtml(summaryTitle)}</li>`;
+        const tTop100Comics = window.i18n?.t?.('top100.comics_title') || '만화 TOP 100';
+        const tTop100Novel = window.i18n?.t?.('top100.novel_title') || '소설 TOP 100';
+        html += `<li class="menu-item ${state.currentLibraryId === 'top100_comics' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-top100-comics" data-id="top100_comics" data-category-id="top100_comics"><i aria-hidden="true" class="fa-solid fa-trophy" style="color: #f59e0b;"></i> ${escapeHtml(tTop100Comics)}</li>`;
+        html += `<li class="menu-item ${state.currentLibraryId === 'top100_novel' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-top100-novel" data-id="top100_novel" data-category-id="top100_novel"><i aria-hidden="true" class="fa-solid fa-crown" style="color: #c084fc;"></i> ${escapeHtml(tTop100Novel)}</li>`;
+      }
       html += `<li class="menu-item ${state.currentLibraryId === 'plugins' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-plugins" data-id="plugins" data-category-id="plugins"><i aria-hidden="true" class="fa-solid fa-puzzle-piece" style="color: #38bdf8;"></i> ${tPlugins}</li>`;
       if (state.showSidebarCategoryAll !== false) {
         html += `<li class="menu-item ${state.currentLibraryId === 'all' ? 'active' : ''}" data-type="system" data-role="sidebar-category-dynamic" id="category-all" data-id="all" data-category-id="all"><i aria-hidden="true" class="fa-solid fa-layer-group"></i> ${tAll}</li>`;
@@ -934,11 +943,12 @@ export async function loadLibraries() {
 
       // 이 요청이 대기하는 동안 더 최근 부문 전환이 시작됐다면, 지금 막 완성한 이
       // html은 이미 낡은 부문 것이므로 사이드바에 반영하지 않고 조용히 버린다.
-      if (requestToken !== sidebarLoadToken || requestType !== state.currentLibraryType) return;
+      if (requestToken !== sidebarLoadToken || requestType !== state.currentLibraryType
+          || requestSection !== state.currentLibrarySectionId) return;
 
       const focusedControl = describeSidebarFocus(sidebar);
       sidebar.innerHTML = html;
-      shownLibraries = { type: requestType, token: requestToken, ids: new Set(receivedLibraries.map(lib => String(lib.id))) };
+      shownLibraries = { type: requestType, sectionId: requestSection, token: requestToken, ids: new Set(receivedLibraries.map(lib => String(lib.id))) };
       sidebar.querySelectorAll('li[data-type="system"][data-category-id]:not(#category-home)').forEach(item => item.classList.add('sidebar-home-sub'));
       applyHomeSubCollapsed(sidebar);
       normalizeSidebarBareLabels(sidebar);
@@ -965,6 +975,7 @@ export async function loadLibraries() {
       window.dispatchEvent(new CustomEvent('kiwiki_libraries_loaded', {
         detail: {
           type: requestType,
+          sectionId: requestSection,
           count: (!degraded || receivedLibraries.length) ? receivedLibraries.length : null,
           ...(degraded ? {} : { libraries: orderedLibraries }),
         },

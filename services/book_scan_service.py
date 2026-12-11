@@ -422,7 +422,11 @@ class BookScanService:
                 real_series_name = re.sub(r'^\[(?:단행|연재|소설|만화|웹툰|일반)\]\s*', '', real_series_name).strip()
 
             from tools.scanner.embedded_metadata import read_embedded_metadata
-            embedded_metadata = read_embedded_metadata(file_path, file_format)
+            try:
+                embedded_metadata = read_embedded_metadata(file_path, file_format)
+            except Exception as error:
+                print(f"[BookScanService] 파일 내장 메타데이터 확인 실패: {error}")
+                embedded_metadata = {}
             if is_book_format_folder(series_folder, file_format):
                 title_metadata = dict(merged_meta)
                 if embedded_metadata.get('document_series_name'):
@@ -434,7 +438,9 @@ class BookScanService:
             cover_for_update = cover_image
             if previous_digest and cover_image == previous_cover and _cover_digest(cover_image) == previous_digest:
                 cover_for_update = None
-            changed = _scan_metadata_changed(db_type, book_id, real_series_name, cover_for_update, merged_meta)
+            changed = outcome is None or _scan_metadata_changed(
+                db_type, book_id, real_series_name, cover_for_update, merged_meta
+            )
             if changed:
                 BookScanRepository.update_book_scanned_metadata(
                     db_type, book_id, real_series_name, cover_for_update, merged_meta, library_id=library_id,

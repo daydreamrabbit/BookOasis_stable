@@ -285,12 +285,15 @@
   z-index: 2;
   padding: 2px 7px;
   border-radius: 6px;
-  background: rgba(15, 23, 42, 0.84);
-  color: #fff;
+  --top100-rank-surface: rgba(15, 23, 42, 0.84);
+  background: var(--top100-rank-surface);
+  --top100-rank-text: #fff;
+  color: var(--top100-rank-text);
   font-size: 11px;
   font-weight: 800;
   letter-spacing: -0.02em;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  --top100-rank-border: 1px solid rgba(255, 255, 255, 0.16);
+  border: var(--top100-rank-border);
 }
 
 .top100-item[data-rank="1"] .top100-rank-badge {
@@ -306,8 +309,10 @@
   z-index: 2;
   padding: 2px 6px;
   border-radius: 5px;
-  background: rgba(15, 23, 42, 0.82);
-  color: #facc15;
+  --top100-score-surface: rgba(15, 23, 42, 0.82);
+  background: var(--top100-score-surface);
+  --top100-cover-score-text: #facc15;
+  color: var(--top100-cover-score-text);
   font-size: 11px;
   font-weight: 700;
 }
@@ -391,7 +396,7 @@
   flex-shrink: 0;
   font-size: 12px;
   font-weight: 700;
-  color: #f59e0b;
+  color: var(--app-rating-color, #f59e0b);
 }
 
 .top100-card-meta {
@@ -477,33 +482,40 @@
 }
 
 :is(.top100-item, .top100-popover).has-cover-palette :is(.top100-pill--genre, .top100-popover-genre) {
-  background: hsla(var(--cover-hue, 217), var(--cover-sat, 70%), 54%, 0.17);
-  border-color: hsla(var(--cover-hue, 217), var(--cover-sat, 70%), 64%, 0.36);
-  color: hsl(var(--cover-hue, 217) var(--cover-sat, 70%) 74%);
+  --top100-cover-surface: hsla(var(--cover-hue, 217), var(--cover-sat, 70%), 54%, 0.17);
+  --top100-cover-border: hsla(var(--cover-hue, 217), var(--cover-sat, 70%), 64%, 0.36);
+  --top100-cover-text: hsl(var(--cover-hue, 217) var(--cover-sat, 70%) 74%);
 }
 
 :is(.top100-item, .top100-popover).has-cover-palette .top100-pill--tag {
-  background: hsla(var(--cover-hue-2, 160), var(--cover-sat-2, 65%), 52%, 0.16);
-  border-color: hsla(var(--cover-hue-2, 160), var(--cover-sat-2, 65%), 62%, 0.35);
-  color: hsl(var(--cover-hue-2, 160) var(--cover-sat-2, 65%) 74%);
+  --top100-cover-surface: hsla(var(--cover-hue-2, 160), var(--cover-sat-2, 65%), 52%, 0.16);
+  --top100-cover-border: hsla(var(--cover-hue-2, 160), var(--cover-sat-2, 65%), 62%, 0.35);
+  --top100-cover-text: hsl(var(--cover-hue-2, 160) var(--cover-sat-2, 65%) 74%);
 }
 
 :is([data-app-theme="light"], [data-app-theme="sepia"]) :is(.top100-item, .top100-popover).has-cover-palette :is(.top100-pill--genre, .top100-popover-genre) {
-  background: hsla(var(--cover-hue, 217), var(--cover-sat, 70%), 48%, 0.14);
-  border-color: hsla(var(--cover-hue, 217), var(--cover-sat, 70%), 40%, 0.34);
-  color: hsl(var(--cover-hue, 217) var(--cover-sat, 70%) 34%);
+  --top100-cover-surface: hsla(var(--cover-hue, 217), var(--cover-sat, 70%), 48%, 0.14);
+  --top100-cover-border: hsla(var(--cover-hue, 217), var(--cover-sat, 70%), 40%, 0.34);
+  --top100-cover-text: hsl(var(--cover-hue, 217) var(--cover-sat, 70%) 34%);
 }
 
 :is([data-app-theme="light"], [data-app-theme="sepia"]) :is(.top100-item, .top100-popover).has-cover-palette .top100-pill--tag {
-  background: hsla(var(--cover-hue-2, 160), var(--cover-sat-2, 65%), 46%, 0.14);
-  border-color: hsla(var(--cover-hue-2, 160), var(--cover-sat-2, 65%), 38%, 0.34);
-  color: hsl(var(--cover-hue-2, 160) var(--cover-sat-2, 65%) 33%);
+  --top100-cover-surface: hsla(var(--cover-hue-2, 160), var(--cover-sat-2, 65%), 46%, 0.14);
+  --top100-cover-border: hsla(var(--cover-hue-2, 160), var(--cover-sat-2, 65%), 38%, 0.34);
+  --top100-cover-text: hsl(var(--cover-hue-2, 160) var(--cover-sat-2, 65%) 33%);
+}
+
+:is(.top100-item, .top100-popover).has-cover-palette :is(.top100-pill--genre, .top100-popover-genre, .top100-pill--tag) {
+  background: var(--top100-cover-surface);
+  border-color: var(--top100-cover-border);
+  color: var(--top100-cover-text);
 }
 
 [data-app-theme="epaper"] :is(.top100-pill, .top100-popover-genre) {
   background: transparent !important;
-  border-color: #000 !important;
-  color: #000 !important;
+  --top100-epaper-ink: #000;
+  border-color: var(--top100-epaper-ink) !important;
+  color: var(--top100-epaper-ink) !important;
 }
 
 /* ---------- 3. 리스트 형식 ---------- */
@@ -582,7 +594,7 @@
 .top100-list-score {
   font-size: 13px;
   font-weight: 700;
-  color: #f59e0b;
+  color: var(--app-rating-color, #f59e0b);
 }
 
 .top100-list-sub {
@@ -604,7 +616,8 @@
   border-radius: 9px;
   background: var(--app-bg-card);
   border: 1px solid var(--app-border);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.34);
+  --top100-popover-shadow: 0 12px 28px rgba(0, 0, 0, 0.34);
+  box-shadow: var(--top100-popover-shadow);
   color: var(--app-text-primary);
   pointer-events: none;
   opacity: 0;
@@ -627,7 +640,7 @@
 
 .top100-popover-year { color: var(--app-text-secondary); }
 .top100-popover-dot { color: var(--app-text-muted); }
-.top100-popover-score { color: #f59e0b; }
+.top100-popover-score { color: var(--app-rating-color, #f59e0b); }
 .top100-popover-rank {
   margin-left: auto;
   color: var(--app-accent);
@@ -650,7 +663,7 @@
   color: var(--app-text-secondary);
 }
 
-.top100-popover-status.is-completed { color: #10b981; font-weight: 600; }
+.top100-popover-status.is-completed { color: var(--app-success, #10b981); font-weight: 600; }
 .top100-popover-status.is-ongoing { color: var(--app-accent-text, var(--app-accent)); font-weight: 600; }
 
 .top100-popover-genres {

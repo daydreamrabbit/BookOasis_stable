@@ -335,8 +335,10 @@ export function openAddUserModal() {
   if (modal) {
     const form = document.getElementById('user-crud-form');
     clearFormError(form);
-    document.getElementById('user-form-username').value = '';
-    document.getElementById('user-form-password').value = '';
+    for (const id of ['user-form-username', 'user-form-display-name', 'user-form-email', 'user-form-password']) {
+      const input = document.getElementById(id);
+      if (input) input.value = '';
+    }
     document.getElementById('user-form-role').value = 'user';
     // 서버는 보내지 않은 권한을 '허용'으로 저장한다. 같은 기본값에서 시작한다.
     ACCESS_FIELDS.forEach(([, id]) => {
@@ -386,8 +388,23 @@ export async function submitUserForm(e) {
     return;
   }
 
-  applyRoleToAccessChoices();
   const body = { username, password, role };
+  const displayNameInput = document.getElementById('user-form-display-name');
+  const emailInput = document.getElementById('user-form-email');
+  if (displayNameInput && emailInput) {
+    body.display_name = displayNameInput.value.trim();
+    body.email = emailInput.value.trim();
+    if (!body.display_name || !displayNameInput.validity.valid) {
+      showFormError(form, userText('api.invalid_account_display_name', '표시 이름을 1~40자로 입력해 주세요.'), { field: displayNameInput });
+      return;
+    }
+    if (!body.email || !emailInput.validity.valid) {
+      showFormError(form, userText('api.invalid_account_email', '이메일 주소를 확인해 주세요.'), { field: emailInput });
+      return;
+    }
+  }
+
+  applyRoleToAccessChoices();
   // 네 권한을 모두 JSON 참/거짓으로 보낸다. 비활성화된 칸(관리자의 오디오북·영상)도 표시된 값 그대로 보낸다.
   ACCESS_FIELDS.forEach(([key, id]) => { body[key] = Boolean(document.getElementById(id)?.checked); });
 
@@ -405,7 +422,10 @@ export async function submitUserForm(e) {
       closeUserModal();
       loadUsersList();
     } else {
-      serverFailure(form, data, 'settings.users_add_fail', '사용자 등록 실패');
+      const invalidInput = data.field_errors?.display_name ? displayNameInput
+        : (data.field_errors?.email || data.error_code === 'email_exists') ? emailInput : null;
+      if (invalidInput && data.error) showFormError(form, data.error, { field: invalidInput });
+      else serverFailure(form, data, 'settings.users_add_fail', '사용자 등록 실패');
     }
   } catch (err) {
     showFormError(form, userText('settings.users_server_error', '서버 요청 중 오류가 발생했습니다.'));

@@ -159,7 +159,8 @@ async function refresh(focusRequest = null) {
     data.items.forEach(item => {
       const row = document.createElement('tr');
       const values = runId
-        ? [item.title, statusText(item.status), item.sources, item.reason, date(item.updated)]
+        ? [item.title, statusText(item.status), item.sources === 'local_file' ? historyText('source_local_file') : item.sources,
+          item.reason, date(item.updated)]
         : [date(item.started), libraryCaption(item), statusText(item.status),
           `${item.processed}/${item.total} · ${item.matched} · ${item.applied}`];
       // 칸의 열 이름과 라벨을 여기서 바로 적는다(stacked_table.js는 그린 뒤에 채운다). 아래 restoreFocus가
@@ -191,7 +192,8 @@ async function refresh(focusRequest = null) {
       el('delete-current').hidden = !deletable(data.run.status);
       const {status, processed, total, matched, applied} = data.run;
       const progress = historyText('progress', {status: statusText(status), processed, total, matched, applied});
-      el('summary').textContent = data.run.current_title ? `${progress} · ${historyText('current')}: ${data.run.current_title}` : progress;
+      const summary = data.run.current_title ? `${progress} · ${historyText('current')}: ${data.run.current_title}` : progress;
+      el('summary').textContent = data.sampled ? `${summary} · ${historyText('sampled', {count: data.sample_limit})}` : summary;
     } else {
       el('summary').textContent = historyText(data.total ? 'select_run' : 'empty');
     }

@@ -5,19 +5,9 @@ from pathlib import Path
 import sqlite3
 
 import database
+from repositories.account_errors import AccountConflict, AccountNotFound, EmailInUse, LastAdmin
+from utils.db_engine import is_postgresql_mode
 from utils.media_types import MEDIA_DB_TYPES
-
-
-class AccountConflict(ValueError):
-    """The requested operation no longer matches the stored account."""
-
-
-class AccountNotFound(AccountConflict):
-    pass
-
-
-class LastAdmin(AccountConflict):
-    pass
 
 
 @contextmanager
@@ -107,7 +97,15 @@ def _next_id(cur, schemas):
     return next_id
 
 
-def create_account(username, password_hash, role, adult, audiobook, video, download, *, initial=False):
+def create_account(username, password_hash, role, adult, audiobook, video, download, *,
+                   initial=False, email=None, display_name=None):
+    if is_postgresql_mode():
+        from repositories.catalog.user_repository import UserRepository
+
+        return UserRepository.create_account(
+            username, password_hash, role, adult, audiobook, video, download,
+            initial=initial, email=email, display_name=display_name,
+        )
     with _account_transaction() as (cur, schemas):
         for schema in schemas.values():
             if initial:
@@ -138,6 +136,10 @@ def _guard_last_admin(cur, primary_schema, primary):
 
 
 def set_account_value(user_id, column, value):
+    if is_postgresql_mode():
+        from repositories.catalog.user_repository import UserRepository
+
+        return UserRepository.set_account_value(user_id, column, value)
     if column not in ('role', 'has_adult_access', 'has_audiobook_access', 'has_video_access',
                       'has_download_access', 'content_rating_max'):
         raise ValueError('지원하지 않는 사용자 속성입니다.')
@@ -153,6 +155,10 @@ def set_account_value(user_id, column, value):
 
 
 def change_credential(account, new_hash, set_default):
+    if is_postgresql_mode():
+        from repositories.catalog.user_repository import UserRepository
+
+        return UserRepository.change_credential(account, new_hash, set_default)
     with _account_transaction() as (cur, schemas):
         rows = _lookup(cur, schemas, account['id'])
         primary = rows['general']
@@ -166,6 +172,10 @@ def change_credential(account, new_hash, set_default):
 
 
 def remove_account(user_id):
+    if is_postgresql_mode():
+        from repositories.catalog.user_repository import UserRepository
+
+        return UserRepository.remove_account(user_id)
     with _account_transaction() as (cur, schemas):
         rows = _lookup(cur, schemas, user_id, missing_mirrors=True)
         primary = rows['general']

@@ -495,16 +495,17 @@ def _parse_pdf_xmp_file(file_path):
     try:
         from pypdf import PdfReader
 
-        reader = PdfReader(file_path, strict=False)
-        catalog = reader.trailer.get('/Root')
-        if hasattr(catalog, 'get_object'):
-            catalog = catalog.get_object()
-        metadata_stream = catalog.get('/Metadata') if catalog else None
-        if hasattr(metadata_stream, 'get_object'):
-            metadata_stream = metadata_stream.get_object()
-        if metadata_stream is None or not hasattr(metadata_stream, 'get_data'):
-            return {}
-        return parse_pdf_xmp_metadata(metadata_stream.get_data())
+        with open(file_path, 'rb') as source:
+            reader = PdfReader(source, strict=False)
+            catalog = reader.trailer.get('/Root')
+            if hasattr(catalog, 'get_object'):
+                catalog = catalog.get_object()
+            metadata_stream = catalog.get('/Metadata') if catalog else None
+            if hasattr(metadata_stream, 'get_object'):
+                metadata_stream = metadata_stream.get_object()
+            if metadata_stream is None or not hasattr(metadata_stream, 'get_data'):
+                return {}
+            return parse_pdf_xmp_metadata(metadata_stream.get_data())
     except Exception as error:
         print(f'[Scanner-Document] PDF XMP read failed ({os.path.basename(file_path)}): {error}')
         return {}

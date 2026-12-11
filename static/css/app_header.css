@@ -168,7 +168,10 @@
   color: var(--app-text-primary);
   box-shadow: var(--app-shadow-elevated, var(--app-shadow));
 }
-.quick-settings::backdrop { background: rgb(0 0 0 / .48); }
+:is(.quick-settings, .library-section-dialog)::backdrop {
+  --header-dialog-scrim: rgb(0 0 0 / .48);
+  background: var(--header-dialog-scrim);
+}
 .quick-settings-body { padding: 1rem; }
 .quick-settings header, .quick-settings footer, .quick-setting-row {
   display: flex;
@@ -236,10 +239,86 @@ html[data-hide-quick-new] [data-widget-id="core.new"] { display: none !important
   .app-global-header #advanced-search-active { max-width: 55%; }
 }
 
+@media (max-width: 280px) {
+  .app-library-shell > .app-global-header {
+    grid-template-areas: "start start" "actions actions" "search search" "group group";
+  }
+  .app-global-header .library-header-actions { justify-self: stretch; justify-content: start; }
+  .app-header-start .header-brand .kiwiki-logo { display: none; }
+  .app-header-start .header-brand .kiwiki-symbol { display: block; }
+}
+
 @media (pointer: coarse) {
   .header-icon, .header-brand, .app-global-header #btn-account-menu, .header-dropdown button { min-height: 44px; }
-  .header-icon, .app-global-header #btn-account-menu { min-width: 44px; }
+  .header-icon, .app-global-header #btn-account-menu,
+  .app-global-header #btn-advanced-search { min-width: 44px; min-height: 44px; }
   .btn-resume-series, .top100-read { min-width: 40px; min-height: 40px; }
 }
 
 .kiosk-mode .app-library-shell > .app-global-header { display: none !important; }
+
+.app-library-shell > .app-global-header:has(> .library-sections:not([hidden])) {
+  grid-template-columns: auto fit-content(37%) minmax(13rem, 32rem) minmax(max-content, 1fr);
+  grid-template-areas: "start sections search actions" "group group group group";
+}
+
+.library-sections {
+  grid-area: sections;
+  justify-self: start;
+  min-width: 0;
+  max-width: 100%;
+}
+.library-sections-tabs {
+  display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.library-sections-tabs:empty,
+.library-sections-status:empty,
+.library-sections .library-toggle-group:not(:has(button)) { display: none; }
+.library-sections .btn-toggle { flex: none; white-space: nowrap; }
+.library-sections .btn-toggle:not(.active):hover { background: var(--app-bg-card-hover); color: var(--app-text-primary); }
+.library-sections-tabs .btn-toggle:focus-visible { outline-offset: -2px; }
+.library-section-add { display: flex; align-items: center; gap: .4rem; }
+.library-sections-status { margin-top: .35rem; color: var(--app-text-secondary); }
+
+.library-section-dialog {
+  box-sizing: border-box;
+  width: min(29rem, calc(100% - 1.5rem));
+  max-height: 85dvh;
+  overflow: auto;
+  border-color: var(--app-border);
+  background: var(--app-bg-card);
+}
+.library-section-dialog::backdrop {
+  backdrop-filter: blur(4px);
+}
+.library-section-dialog .library-form-error:empty { display: none; }
+.library-section-dialog .library-modal-footer { flex-wrap: wrap; }
+.library-section-edit-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .7rem; }
+.library-section-manage[hidden],
+.library-section-dialog [hidden] { display: none; }
+:root:is([data-app-theme="light"], [data-app-theme="epaper"]) .library-section-dialog select { color-scheme: light; }
+
+@media (max-width: 1200px) {
+  .app-library-shell > .app-global-header:has(> .library-sections:not([hidden])) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "start search actions" "sections sections sections" "group group group";
+  }
+}
+@media (max-width: 560px) {
+  .app-library-shell > .app-global-header:has(> .library-sections:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "start actions" "sections sections" "search search" "group group";
+  }
+}
+@media (max-width: 280px) {
+  .app-library-shell > .app-global-header:has(> .library-sections:not([hidden])) {
+    grid-template-areas: "start start" "actions actions" "sections sections" "search search" "group group";
+  }
+}
+@media (pointer: coarse) {
+  .library-sections .btn-toggle,
+  .library-section-dialog :is(.header-icon, .btn-cancel, .btn-submit) { min-height: 44px; }
+}

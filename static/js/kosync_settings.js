@@ -115,16 +115,36 @@ export function initKosyncSettings() {
   const panel = el('kosync-settings-panel');
   if (!toggle || !panel || toggle.dataset.bound === '1') return;
   toggle.dataset.bound = '1';
+  const supported = toggle.dataset.kosyncSupported !== 'false';
+  const rerender = () => {
+    applyText();
+    renderMessage();
+  };
+  document.addEventListener('i18nReady', rerender);
+  window.addEventListener('kiwiki_language_changed', rerender);
   applyText();
 
   toggle.addEventListener('click', () => {
     panel.hidden = !panel.hidden;
     toggle.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
-    if (!panel.hidden) {
+    if (panel.hidden) return;
+    if (supported) {
       clearMessage();
       loadState();
+    } else {
+      showKeyMessage('header.kosync_unavailable', '현재 서버에서는 KOReader 동기화를 사용할 수 없습니다.');
     }
   });
+
+  if (!supported) {
+    for (const id of ['kosync-password', 'btn-kosync-save', 'btn-kosync-clear']) {
+      const control = el(id);
+      if (control) control.disabled = true;
+    }
+    const hint = el('kosync-hint');
+    if (hint) hint.hidden = true;
+    return;
+  }
 
   el('btn-kosync-save')?.addEventListener('click', async () => {
     const input = el('kosync-password');
@@ -161,14 +181,6 @@ export function initKosyncSettings() {
     // 해제 버튼이 숨겨지므로 초점을 패널을 여는 버튼으로 옮긴다.
     toggle.focus();
   });
-
-  // 언어 팩을 처음 받았을 때와 언어를 바꿨을 때(i18n.js가 data-i18n을 다시 쓴 뒤) 여기서 정한 문구도 다시 쓴다.
-  const rerender = () => {
-    applyText();
-    renderMessage();
-  };
-  document.addEventListener('i18nReady', rerender);
-  window.addEventListener('kiwiki_language_changed', rerender);
 
   // 처음 화면에서도 "켜짐" 배지를 보이도록 상태만 한 번 읽는다
   loadState();

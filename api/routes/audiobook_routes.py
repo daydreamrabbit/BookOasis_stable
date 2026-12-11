@@ -10,6 +10,7 @@ import shutil
 import json
 from flask import Blueprint, request, Response, jsonify, session
 from werkzeug.exceptions import RequestedRangeNotSatisfiable
+from utils.db_engine import is_postgresql_mode
 from api.auth import login_required, check_adult_permission
 from api.helpers.validation import parse_media_id
 import database
@@ -379,6 +380,26 @@ def _send_audio_range_response(file_path):
 _COVER_ROW_UNSET = object()
 
 
+def _native_track_path(aid, tid):
+    from api.helpers.validation import parse_media_id
+    from api.catalog.playable_media import playback_rejection
+    from repositories.catalog.playable_media_repository import get_local_part, get_title
+
+    user_id = session['user_id']
+    try:
+        if parse_media_id(aid) is None or not get_title(user_id, 'audiobook', item_id=aid):
+            return None, playback_rejection('audiobook')
+        row = get_local_part(user_id, 'audiobook', aid, tid) if parse_media_id(tid) is not None else None
+    except Exception as error:
+        return None, query_failure(error)
+    path = row['file_path'] if row else None
+    if path:
+        ext = os.path.splitext(path)[1].lstrip('.').lower()
+        if ext in AUDIO_MIMETYPE_MAP or ext in UNSUPPORTED_BROWSER_AUDIO_EXTS:
+            return path, None
+    return None, request_rejection(404, 'audio_file_not_found', 'api.err_file_not_found')
+
+
 def _has_audiobook_library_access(aid, row=_COVER_ROW_UNSET):
     user_id = session.get('user_id')
     if not user_id:
@@ -439,6 +460,13 @@ def get_audiobook_track_lyrics(aid, tid):
 
 @audiobook_bp.route('/api/media/audiobooks/<int:aid>/cover', methods=['GET'])
 def get_audiobook_cover(aid):
+    if is_postgresql_mode():
+        from api.catalog.playable_media import cover_response
+
+        try:
+            return cover_response('audiobook', aid)
+        except Exception as error:
+            return query_failure(error)
     """오디오북 대표 앨범 포스터 이미지 서빙"""
     row = current_media_poster('audiobook', aid)
     if not row:
@@ -485,6 +513,11 @@ def _audiobook_cover_response(aid, row):
 @login_required
 def stream_audiobook_track(aid, tid):
     """오디오북 특정 트랙 MP3 오디오 스트리밍"""
+    if is_postgresql_mode():
+        from api.catalog.playable_media import private
+
+        path, rejected = _native_track_path(aid, tid)
+        return rejected if rejected is not None else private(_send_audio_range_response(path))
     if not _has_audiobook_library_access(aid):
         return jsonify({'success': False, 'error': '오디오북 접근 권한이 없습니다.'}), 403
 
@@ -508,6 +541,14 @@ def audiobook_track_transcode_status(aid, tid):
     """이 트랙이 실제로 트랜스코딩을 거쳐 서빙되는지 가볍게 조회 (ffmpeg 프로세스는
     띄우지 않고 ffprobe 판정만 재사용 — mtime/size 캐시라 반복 호출도 빠름). 플레이어가
     재생 시작 시 이 값을 확인해 "트랜스코딩 중" 경고 배너를 보여줄지 결정한다."""
+    if is_postgresql_mode():
+        from api.catalog.playable_media import private
+
+        path, rejected = _native_track_path(aid, tid)
+        if rejected is not None:
+            return rejected
+        needs_transcode, _ = _needs_audio_transcode(path, os.path.splitext(path)[1].lstrip('.').lower())
+        return private(jsonify(success=True, needs_transcode=needs_transcode))
     if not _has_audiobook_library_access(aid):
         return jsonify({'success': False, 'error': '오디오북 접근 권한이 없습니다.'}), 403
 
@@ -550,6 +591,10 @@ def _listening_measure(update):
 @private_progress
 @login_required
 def audiobook_progress_api(aid):
+    if is_postgresql_mode():
+        from api.catalog.playable_media import playback_progress
+
+        return playback_progress('audiobook', aid, measure=_listening_measure)
     from repositories.audiobook_repository import AudiobookRepository
     from repositories.book_transfer_map import BookGone
 

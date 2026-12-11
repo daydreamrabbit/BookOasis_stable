@@ -5,6 +5,8 @@ repositories/__init__.py – DB 엔진(DBMS / DB_ENGINE) 환경설정에 따른 
 import os
 import sys
 
+from utils.db_engine import is_postgresql_mode
+
 DBMS = os.getenv("DB_ENGINE", os.getenv("DBMS", "sqlite")).lower()
 
 if DBMS in ("mariadb", "mysql"):
@@ -67,6 +69,13 @@ else:
         user_repository,
         video_repository,
     )
+
+# The application launcher still requires the remaining native adapters before
+# PostgreSQL can serve the full web application and worker.
+if is_postgresql_mode():
+    from repositories.catalog import kosync_repository, reader_notes_repository, settings_repository, user_repository
+
+    annotation_repository = bookmark_repository = image_drawing_repository = reader_notes_repository
 
 # 하위 호환성을 위해 sys.modules에 매핑하여 기존 'from repositories.xxx_repository import ...' 임포트 완벽 지원
 sys.modules['repositories.annotation_repository'] = annotation_repository

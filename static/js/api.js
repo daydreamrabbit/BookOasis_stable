@@ -141,8 +141,13 @@ export function rememberLibraryKinds(type, kinds) {
 // 실패 응답에는 http_status와 문의 번호를 덧붙인다.
 // counts: false면 서재별 작품·권수(book_count·series_count·trash_count) 없이 받는다. 수를 세는 쿼리는 볼 수 있는
 // 책을 모두 훑으므로, 사이드바의 첫 그림은 이것으로 그리고 수는 refreshLibraryCounts()로 따로 채운다.
+function librarySectionQuery() {
+  const section = state.currentLibrarySectionId;
+  return section == null ? '' : `&section_id=${encodeURIComponent(section)}`;
+}
+
 export async function fetchLibraries(type, {counts = true} = {}) {
-  const res = await safeFetch(`/api/media/libraries?type=${type}${counts ? '' : '&counts=0'}&_=${Date.now()}`, {cache: 'no-store'});
+  const res = await safeFetch(`/api/media/libraries?type=${type}${counts ? '' : '&counts=0'}${librarySectionQuery()}&_=${Date.now()}`, {cache: 'no-store'});
   const data = await readJsonWithStatus(res);
   if (data && typeof data === 'object' && data.success) {
     const key = String(type || 'general');
@@ -163,7 +168,7 @@ export async function fetchLibraries(type, {counts = true} = {}) {
 export async function fetchBooksList({type, libraryId, page, limit, append, search, sort, genres = [], tags = [], groupBy, authorKey, includeHasMetadata = false, signal, advanced = null, filterMode = 'and', readFilter = state.readFilter || '', redirectOnUnauthorized = true, snapshot = null}) {
   const request = redirectOnUnauthorized ? safeFetch : fetchApi;
   const filtered = filteredSearchUrl('list', {type,libraryId,page,limit,search,sort,genres,tags,advanced,filterMode,includeHasMetadata,readFilter});
-  if (filtered) return readJsonWithStatus(await request(filtered,{cache:'no-store',signal}));
+  if (filtered) return readJsonWithStatus(await request(filtered + librarySectionQuery(),{cache:'no-store',signal}));
   const searchQuery = search ? `&search=${encodeURIComponent(search)}` : '';
   const sortQuery = sort ? `&sort=${sort}` : '';
   const genresQuery = genres.length > 0 ? `&genres=${encodeURIComponent(genres.join(','))}` : '';
@@ -172,14 +177,14 @@ export async function fetchBooksList({type, libraryId, page, limit, append, sear
   const authorKeyQuery = authorKey ? `&author_key=${encodeURIComponent(authorKey)}` : '';
   const metadataQuery = (includeHasMetadata ? '&include_has_metadata=1' : '') + `&read_filter=${encodeURIComponent(readFilter)}`;
   const snapshotQuery = snapshot ? `&snapshot=${encodeURIComponent(snapshot)}` : '';
-  const url = `/api/media/list?type=${type}&library_id=${libraryId}&page=${page}&limit=${limit}${searchQuery}${sortQuery}${genresQuery}${tagsQuery}${groupByQuery}${authorKeyQuery}${metadataQuery}${snapshotQuery}&_=${Date.now()}`;
+  const url = `/api/media/list?type=${type}&library_id=${libraryId}&page=${page}&limit=${limit}${searchQuery}${sortQuery}${genresQuery}${tagsQuery}${groupByQuery}${authorKeyQuery}${metadataQuery}${snapshotQuery}${librarySectionQuery()}&_=${Date.now()}`;
   const res = await request(url, {cache: 'no-store', signal});
   return readJsonWithStatus(res);
 }
 
 export async function fetchJumpPosition({type, libraryId, search, sort, genres = [], tags = [], char, limit, advanced = null, filterMode = 'and', readFilter = state.readFilter || ''}) {
   const filtered = filteredSearchUrl('jump', {type,libraryId,search,sort,genres,tags,char,limit,advanced,filterMode,readFilter});
-  if (filtered) return readJsonWithStatus(await safeFetch(filtered,{cache:'no-store'}));
+  if (filtered) return readJsonWithStatus(await safeFetch(filtered + librarySectionQuery(),{cache:'no-store'}));
   const searchQuery = search ? `&search=${encodeURIComponent(search)}` : '';
   const sortQuery = sort ? `&sort=${sort}` : '';
   const genresQuery = genres.length > 0 ? `&genres=${encodeURIComponent(genres.join(','))}` : '';
@@ -191,11 +196,11 @@ export async function fetchJumpPosition({type, libraryId, search, sort, genres =
 
 export async function fetchBooksTotals({type, libraryId, search, genres = [], tags = [], signal, advanced = null, filterMode = 'and', readFilter = state.readFilter || ''}) {
   const filtered = filteredSearchUrl('totals', {type,libraryId,search,genres,tags,advanced,filterMode,readFilter});
-  if (filtered) return readJsonWithStatus(await safeFetch(filtered,{cache:'no-store',signal}));
+  if (filtered) return readJsonWithStatus(await safeFetch(filtered + librarySectionQuery(),{cache:'no-store',signal}));
   const searchQuery = search ? `&search=${encodeURIComponent(search)}` : '';
   const genresQuery = genres.length > 0 ? `&genres=${encodeURIComponent(genres.join(','))}` : '';
   const tagsQuery = tags.length > 0 ? `&tags=${encodeURIComponent(tags.join(','))}` : '';
-  const url = `/api/media/list-totals?type=${type}&library_id=${libraryId}${searchQuery}${genresQuery}${tagsQuery}&read_filter=${encodeURIComponent(readFilter)}&_=${Date.now()}`;
+  const url = `/api/media/list-totals?type=${type}&library_id=${libraryId}${searchQuery}${genresQuery}${tagsQuery}&read_filter=${encodeURIComponent(readFilter)}${librarySectionQuery()}&_=${Date.now()}`;
   const res = await safeFetch(url, {cache: 'no-store', signal});
   return readJsonWithStatus(res);
 }
@@ -207,7 +212,7 @@ export async function fetchAllBooksList(type, libraryId) {
 }
 
 export async function fetchReadingHistory(type, {signal} = {}) {
-  const res = await fetchApi(`/api/media/history?type=${type}&_=${Date.now()}`, {cache: 'no-store', signal});
+  const res = await fetchApi(`/api/media/history?type=${type}${librarySectionQuery()}&_=${Date.now()}`, {cache: 'no-store', signal});
   return readJsonWithStatus(res);
 }
 
@@ -279,7 +284,7 @@ export async function submitRating(type, context, rating) {
 }
 
 export async function fetchMediaDetail(type, libraryId, series, representativeBookId = null) {
-  let url = `/api/media/detail?type=${type}&library_id=${libraryId}&series=${encodeURIComponent(series)}`;
+  let url = `/api/media/detail?type=${type}&library_id=${libraryId}&series=${encodeURIComponent(series)}${librarySectionQuery()}`;
   if (representativeBookId) {
     url += `&representative_book_id=${encodeURIComponent(representativeBookId)}`;
   }
@@ -387,7 +392,7 @@ export async function moveLibraries(items, type) {
   const res = await safeFetch('/api/media/libraries/move', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({type, items})
+    body: JSON.stringify({type, items, ...(state.currentLibrarySectionId == null ? {} : {section_id: state.currentLibrarySectionId})})
   });
   return readJsonWithStatus(res);
 }
@@ -1056,13 +1061,13 @@ export async function checkVaapiSupport(devicePath) {
 
 export async function fetchTags(type, libraryId) {
   const libQuery = libraryId ? `&library_id=${libraryId}` : '';
-  const res = await fetchApi(`/api/media/tags?type=${type}${libQuery}`);
+  const res = await fetchApi(`/api/media/tags?type=${type}${libQuery}${librarySectionQuery()}`);
   return readJsonWithStatus(res);
 }
 
 export async function fetchGenres(type, libraryId) {
   const libQuery = libraryId ? `&library_id=${libraryId}` : '';
-  const res = await fetchApi(`/api/media/genres?type=${type}${libQuery}`);
+  const res = await fetchApi(`/api/media/genres?type=${type}${libQuery}${librarySectionQuery()}`);
   return readJsonWithStatus(res);
 }
 

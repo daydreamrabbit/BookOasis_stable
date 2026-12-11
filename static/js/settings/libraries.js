@@ -34,18 +34,19 @@ function showDegradedStatus(status, data, hasRows) {
   status.replaceChildren(...[text, reference].filter(Boolean));
 }
 
-function libraryRow(library, type) {
+function libraryRow(library, type, countsUnavailable, isCurrent) {
   const row = document.getElementById('settings-library-row').content.firstElementChild.cloneNode(true);
   i18n.translateDOM(row);
   row.querySelector('strong').textContent = library.name;
   row.querySelector('.settings-library-path').textContent = library.physical_path;
   const count = row.querySelector('.settings-library-count');
-  count.textContent = i18n.t('settings.libraries_item_count', { count: library.book_count || 0 });
+  count.hidden = countsUnavailable;
+  if (!countsUnavailable) count.textContent = i18n.t('settings.libraries_item_count', { count: library.book_count || 0 });
   for (const button of row.querySelectorAll('button')) {
     const isEdit = button.dataset.action === 'edit';
     button.setAttribute('aria-label', i18n.t(isEdit ? 'settings.libraries_edit_named' : 'settings.libraries_scan_named', { name: library.name }));
     button.onclick = async () => {
-      if (!panelIsOpen() || type !== state.currentLibraryType) return;
+      if (!isCurrent()) return;
       setCurrentTargetLibrary({ type: 'custom', id: library.id, name: library.name, libraryType: type, record: library });
       if (isEdit) return triggerEditLibrary();
       button.disabled = true;
@@ -60,23 +61,32 @@ export async function loadSettingsLibraries() {
   if (!panelIsOpen()) return;
   const request = ++latestLoad;
   const type = state.currentLibraryType;
+  const sectionId = state.currentLibrarySectionId;
+  const isCurrent = () => request === latestLoad && type === state.currentLibraryType
+    && sectionId === state.currentLibrarySectionId && panelIsOpen();
   const panel = document.getElementById('settings-tab-libraries');
   const list = panel.querySelector('ul');
   const status = panel.querySelector('[role="status"]');
   const add = document.getElementById('settings-library-add');
   const refresh = document.getElementById('settings-library-refresh');
-  panel.querySelector('.settings-library-type').textContent = i18n.t('header.' + typeLabels[type]);
+  if (!state.librarySectionsEnabled) {
+    panel.querySelector('.settings-library-type').textContent = i18n.t('header.' + typeLabels[type]);
+  }
   refresh.onclick = loadSettingsLibraries;
   add.onclick = () => {
-    if (panelIsOpen() && type === state.currentLibraryType) triggerAddLibrary();
+    if (isCurrent()) triggerAddLibrary();
   };
   add.disabled = true;
   list.replaceChildren();
   status.textContent = i18n.t('common.loading');
-  const isCurrent = () => request === latestLoad && type === state.currentLibraryType && panelIsOpen();
   try {
-    const data = await fetchLibraries(type);
+    let data = await fetchLibraries(type);
     if (!isCurrent()) return;
+    const countsUnavailable = data?.error_code === 'library_counts_unavailable';
+    if (countsUnavailable) {
+      data = await fetchLibraries(type, { counts: false });
+      if (!isCurrent()) return;
+    }
     if (!data.success || !Array.isArray(data.libraries)) throw new Error();
     const degraded = data.degraded === true;
     // 일부만 받은 응답에 그룹이 빠져 있으면 알던 그룹을 지우지 않는다(편집할 때 그룹이 풀리지 않게).
@@ -92,7 +102,7 @@ export async function loadSettingsLibraries() {
     ));
     const ordered = [...data.libraries].sort((a, b) =>
       (visibleOrder.get(String(a.id)) ?? Infinity) - (visibleOrder.get(String(b.id)) ?? Infinity));
-    ordered.forEach(library => rows.append(libraryRow(library, type)));
+    ordered.forEach(library => rows.append(libraryRow(library, type, countsUnavailable, isCurrent)));
     list.replaceChildren(rows);
     if (degraded) showDegradedStatus(status, data, data.libraries.length > 0);
     else status.textContent = data.libraries.length ? '' : i18n.t('settings.libraries_empty');

@@ -6989,7 +6989,10 @@ body {
     padding: 1.25rem;
     width: min(30rem, calc(100% - 2rem));
 }
-.trash-result-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.trash-result-dialog::backdrop {
+  --trash-result-scrim: rgb(0 0 0 / 55%);
+  background: var(--trash-result-scrim);
+}
 .trash-result-dialog form { display: flex; justify-content: flex-end; }
 
 .detail-author-books { margin-block: 1.25rem; }
@@ -7023,7 +7026,10 @@ body {
     src: url('../fonts/Pretendard-Regular.woff2') format('woff2');
     font-display: swap;
 }
-body { font-family: var(--ui-body-family, "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif); }
+body {
+    font-family: var(--ui-body-family, -apple-system, BlinkMacSystemFont, "Malgun Gothic",
+        "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", "Segoe UI", Roboto, "Helvetica Neue", Arial, system-ui, sans-serif);
+}
 :where(.main-wrapper, .context-menu) :is(h1, h2, h3, h4, .book-card-title, .ds-book-title) {
     font-family: var(--ui-title-family, inherit);
 }

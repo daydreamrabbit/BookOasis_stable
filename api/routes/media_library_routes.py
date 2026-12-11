@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 import time
-from flask import Blueprint, request, jsonify, session
+from flask import Blueprint, request, jsonify, make_response, session
 
 from services.category_service import CategoryService
 from services.series_service import SelectionChanged, SeriesService
@@ -13,6 +13,7 @@ from api.auth import login_required, check_adult_permission
 from api.helpers.validation import parse_media_id
 from api.helpers.media_detail import display_detail_book
 from api.query_errors import database_busy, query_failure
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import failure_details, protect_reference, request_rejection
 from utils.i18n import _t
 from utils.media_types import MEDIA_DB_TYPES
@@ -21,7 +22,7 @@ media_library_routes_bp = Blueprint('media_library_browse_routes', __name__)
 
 _READER_LIBRARY_FIELDS = frozenset((
     'id', 'name', 'series_count', 'book_count', 'icon', 'color', 'hide_cover', 'hide_title',
-    'use_folder_cover', 'cover_aspect_ratio', 'content_kind', 'content_kind_name', 'group_id', 'sort_order',
+    'use_folder_cover', 'cover_aspect_ratio', 'content_kind', 'content_kind_name', 'group_id', 'sort_order', 'section_id',
 ))
 
 
@@ -32,8 +33,8 @@ def route_series_filter_mode():
                '/api/media/list/jump':'jump', '/api/media/list/selection-range':'selection-range'}
     action = actions.get(request.path)
     if action and request.args.get('type','general') in ('general','adult') and (request.args.get('genres') or request.args.get('tags')):
-        from api.routes.advanced_search_routes import advanced_search
-        return advanced_search(action)
+        from api.routes.advanced_search_routes import advanced_search, private_search_response
+        return private_search_response(make_response(advanced_search(action)))
 
 
 def _parse_csv_filter_values(raw_value):
@@ -59,8 +60,19 @@ def _busy_library_response(error, **data):
 def get_media_libraries():
     """라이브러리 카테고리 목록 조회"""
     db_type = request.args.get('type', 'general')
+    if is_postgresql_mode() and db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'invalid_media_type', 'api.err_invalid_media_type')
     if not check_adult_permission(db_type):
         return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
+    include_counts = request.args.get('counts', '1') not in ('0', 'false', 'no')
+    scope = {}
+    if is_postgresql_mode():
+        raw_section = request.args.get('section_id')
+        if raw_section is not None:
+            section_id = parse_media_id(raw_section)
+            if section_id is None:
+                return request_rejection(400, 'invalid_library_section', 'api.invalid_catalog_query')
+            scope['section_id'] = section_id
     try:
         user_id = session.get('user_id')
         role = session.get('role')
@@ -68,6 +80,8 @@ def get_media_libraries():
         try:
             kinds = CategoryService.get_library_kinds(db_type)
         except Exception as error:
+            if is_postgresql_mode():
+                raise
             # 속성 테이블이 아직 없는 DB(업그레이드 직후 마이그레이션 전)에서도 카테고리 목록은 보여야 한다.
             if database_busy(error):
                 kinds_busy = error
@@ -76,10 +90,14 @@ def get_media_libraries():
             kinds = []
         # counts=0: the sidebar's first paint and the advanced search panel need names only. The per-library
         # series/book counts aggregate every visible book, so those callers ask for them separately.
-        include_counts = request.args.get('counts', '1') not in ('0', 'false', 'no')
         libraries = CategoryService.get_libraries(db_type, user_id=user_id, role=role, kinds=kinds,
                                                  content_rating_max=session.get('content_rating_max', 18),
-                                                 include_counts=include_counts)
+                                                 include_counts=include_counts and not is_postgresql_mode(), **scope)
+        if is_postgresql_mode() and include_counts and db_type in ('general', 'adult'):
+            from repositories.catalog.library_overview import library_counts
+            counts = library_counts(user_id, db_type, **scope)
+            for library in libraries:
+                library.update(counts.get(library['id'], {}))
         if role != 'admin':
             libraries = [{key: value for key, value in library.items() if key in _READER_LIBRARY_FIELDS}
                          for library in libraries]
@@ -93,11 +111,120 @@ def get_media_libraries():
         response = jsonify({'success': True, 'libraries': libraries, 'groups': groups, 'kinds': kinds})
         response.cache_control.private = True
         response.cache_control.no_store = True
+        response.vary.add('Cookie')
         return response
     except Exception as error:
         if database_busy(error):
             return _busy_library_response(error, libraries=[])
         return query_failure(error)
+
+def _postgresql_library_filter(value):
+    if value in (None, '', 'all'):
+        return None
+    identifier = parse_media_id(value)
+    if identifier is None:
+        raise ValueError('invalid library identifier')
+    return identifier
+
+
+def _postgresql_section_filter():
+    raw = request.args.get('section_id')
+    if raw is None:
+        return None
+    value = parse_media_id(raw)
+    if value is None:
+        raise ValueError('invalid library section identifier')
+    return value
+
+
+def _postgresql_media_list(db_type, library_id, page, limit, search, sort):
+    from repositories.catalog.browsing_repository import BrowsingRepository
+
+    if db_type not in MEDIA_DB_TYPES:
+        return request_rejection(400, 'invalid_media_type', 'api.err_invalid_media_type')
+    if request.args.get('snapshot'):
+        return request_rejection(409, 'catalog_snapshot_expired', 'api.invalid_catalog_query')
+    try:
+        if db_type in ('audiobook', 'video'):
+            from api.catalog.playable_media import private, series_card
+            from repositories.catalog.playable_media_repository import list_titles
+
+            rows, has_more = list_titles(
+                session['user_id'], db_type, _postgresql_library_filter(library_id),
+                page=page, limit=limit, search=search, sort=sort, section_id=_postgresql_section_filter(),
+            )
+            return private(jsonify(success=True, series=[series_card(row) for row in rows], has_more=has_more))
+        series, has_more = BrowsingRepository.list_series(
+            session['user_id'], db_type, _postgresql_library_filter(library_id),
+            page=page, limit=limit, search=search, sort=sort, section_id=_postgresql_section_filter(),
+            read_filter=request.args.get('read_filter', ''),
+            include_metadata=request.args.get('include_has_metadata', '').strip().lower() in ('1', 'true', 'yes'),
+            group_by=request.args.get('group_by', '').strip(), author_key=request.args.get('author_key', '').strip(),
+        )
+    except ValueError:
+        return request_rejection(400, 'invalid_catalog_query', 'api.invalid_catalog_query')
+    except Exception as error:
+        return query_failure(error)
+    return jsonify(success=True, series=series, has_more=has_more)
+
+
+def _postgresql_list_navigation(action, db_type, library_id, search, sort, limit):
+    from api.routes.advanced_search_routes import _postgresql_navigation
+    from repositories.catalog.browsing_repository import BrowsingRepository
+
+    def rejected(_status, code):
+        if code == 'selection_invalid':
+            return request_rejection(400, 'search_selection_invalid', 'api.err_selection_invalid')
+        return request_rejection(400, 'search_selection_missing', 'api.err_selection_changed')
+
+    try:
+        scope = dict(
+            search=search, sort=sort, limit=limit, section_id=_postgresql_section_filter(),
+            read_filter=request.args.get('read_filter', ''),
+        )
+        catalog_id = _postgresql_library_filter(library_id)
+
+        def load(**options):
+            return BrowsingRepository.list_series(session['user_id'], db_type, catalog_id, **scope, **options)
+
+        return _postgresql_navigation(action, limit, load, reject=rejected)
+    except ValueError:
+        return request_rejection(400, 'invalid_catalog_query', 'api.invalid_catalog_query')
+    except Exception as error:
+        return query_failure(error)
+
+
+def _postgresql_media_detail(db_type, library_id, series_name, representative_book_id):
+    from repositories.catalog.browsing_repository import BrowsingRepository
+
+    try:
+        anchor = parse_media_id(representative_book_id) if representative_book_id else None
+        if representative_book_id and anchor is None:
+            raise ValueError('invalid representative book')
+        if db_type in ('audiobook', 'video'):
+            from api.catalog.playable_media import private, series_metadata, series_parts
+            from repositories.catalog.playable_media_repository import get_parts, get_title
+
+            user_id = session['user_id']
+            row = get_title(user_id, db_type, item_id=anchor, library_id=_postgresql_library_filter(library_id),
+                            name=series_name, section_id=_postgresql_section_filter())
+            if row is None:
+                return request_rejection(404, 'book_not_found', 'api.err_book_not_found')
+            return private(jsonify(success=True, meta=series_metadata(row),
+                                   books=series_parts(row, get_parts(user_id, db_type, row['id']))))
+        detail = BrowsingRepository.get_series_detail(
+            session['user_id'], db_type, series_name=series_name,
+            library_id=_postgresql_library_filter(library_id), representative_book_id=anchor,
+            section_id=_postgresql_section_filter(),
+        )
+    except ValueError:
+        return request_rejection(400, 'invalid_catalog_query', 'api.invalid_catalog_query')
+    except Exception as error:
+        return query_failure(error)
+    if detail is None:
+        return request_rejection(404, 'book_not_found', 'api.err_book_not_found')
+    return jsonify(success=True, **detail)
+
 
 @media_library_routes_bp.route('/api/media/list', methods=['GET'])
 @login_required
@@ -124,6 +251,9 @@ def get_media_list():
         limit = int(request.args.get('limit', 30))
     except ValueError:
         page, limit = 1, 30
+
+    if is_postgresql_mode():
+        return _postgresql_media_list(db_type, library_id, page, limit, search_query, sort)
 
     try:
         # snapshot: the token of this list's first page keeps later pages in the same order.
@@ -172,6 +302,11 @@ def get_media_selection_range():
     ]
     if db_type not in ('general', 'adult') or any(None in anchor.values() for anchor in anchors):
         return request_rejection(400, 'search_selection_invalid', 'api.err_selection_invalid')
+    if is_postgresql_mode():
+        return _postgresql_list_navigation(
+            'selection-range', db_type, request.args.get('library_id'),
+            request.args.get('search', '').strip(), request.args.get('sort', 'asc'), 30,
+        )
     try:
         result = SeriesService.find_jump_position(
             db_type, request.args.get('library_id'), request.args.get('search', '').strip(),
@@ -216,6 +351,9 @@ def get_media_list_jump_position():
     if not target_char:
         return request_rejection(400, 'search_jump_char_required', 'api.search_jump_char_required')
 
+    if is_postgresql_mode() and db_type in ('general', 'adult'):
+        return _postgresql_list_navigation('jump', db_type, library_id, search_query, sort, limit)
+
     try:
         result = SeriesService.find_jump_position(
             db_type,
@@ -254,6 +392,28 @@ def get_media_list_totals():
     search_query = request.args.get('search', '').strip()
     genre_filters = _parse_csv_filter_values(request.args.get('genres', ''))
     tag_filters = _parse_csv_filter_values(request.args.get('tags', ''))
+    if is_postgresql_mode():
+        from repositories.catalog.library_overview import list_totals
+
+        try:
+            if db_type in ('audiobook', 'video'):
+                from api.catalog.playable_media import private
+                from repositories.catalog.playable_media_repository import title_totals
+
+                totals = title_totals(session['user_id'], db_type, _postgresql_library_filter(library_id),
+                                      search=search_query, section_id=_postgresql_section_filter())
+                return private(jsonify(success=True, **totals))
+            totals = list_totals(
+                session['user_id'], db_type, _postgresql_library_filter(library_id),
+                search=search_query, section_id=_postgresql_section_filter(),
+                read_filter=request.args.get('read_filter', ''),
+            )
+        except ValueError:
+            return request_rejection(400, 'invalid_catalog_query', 'api.invalid_catalog_query')
+        except Exception as error:
+            return query_failure(error)
+        return jsonify(success=True, **totals)
+
     try:
         totals = SeriesService.get_books_totals(
             db_type,
@@ -279,6 +439,22 @@ def get_media_all_list():
     if not check_adult_permission(db_type):
         return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
     library_id = request.args.get('library_id')
+    if is_postgresql_mode():
+        from api.catalog.catalog_stream import all_series_response
+
+        if db_type not in MEDIA_DB_TYPES:
+            return request_rejection(400, 'invalid_media_type', 'api.err_invalid_media_type')
+        library_key = (library_id or '').strip().lower()
+        try:
+            library_alias = library_key in {'', 'all', 'home', 'history', 'favorite'}
+            catalog_id = None if library_alias else _postgresql_library_filter(library_id)
+            section_id = _postgresql_section_filter()
+        except ValueError:
+            return request_rejection(400, 'invalid_catalog_query', 'api.invalid_catalog_query')
+        return all_series_response(
+            session['user_id'], db_type, catalog_id, section_id=section_id, favorite_only=library_key == 'favorite',
+        )
+
     user_id = session.get('user_id', 1)
     role = session.get('role')
     content_rating_max = session.get('content_rating_max', 18)
@@ -308,6 +484,8 @@ def get_media_detail():
     series_name = request.args.get('series', '')
     library_id  = request.args.get('library_id', 'all')
     representative_book_id = request.args.get('representative_book_id')
+    if is_postgresql_mode():
+        return _postgresql_media_detail(db_type, library_id, series_name, representative_book_id)
     user_id     = session.get('user_id', 1)
     role        = session.get('role')
 
@@ -390,13 +568,34 @@ def get_media_card_info():
         library_id = None
 
     try:
-        account = {'id': session['user_id'], 'role': session.get('role'),
-                   'content_rating_max': session.get('content_rating_max', 18)}
-        info = BookInfoService.get_card_summary(db_type, book_id=book_id, series_name=series_name,
-                                                library_id=library_id, account=account)
+        if is_postgresql_mode():
+            from repositories.catalog.browsing_repository import BrowsingRepository
+
+            if db_type not in ('general', 'adult'):
+                from repositories.catalog.playable_media_repository import get_parts, get_title
+
+                item = get_title(session['user_id'], db_type, item_id=book_id, library_id=library_id,
+                                 name=series_name)
+                info = None
+                if item:
+                    parts = get_parts(session['user_id'], db_type, item['id'])
+                    info = dict(title='' if item['hide_title'] else item['title'], book_count=len(parts),
+                                epub_count=0, total_size=sum(part['file_size'] or 0 for part in parts))
+            else:
+                info = BrowsingRepository.get_card_summary(
+                    session['user_id'], db_type, book_id=book_id, series_name=series_name.strip(),
+                    library_id=library_id, include_path=session.get('role') == 'admin',
+                )
+        else:
+            account = {'id': session['user_id'], 'role': session.get('role'),
+                       'content_rating_max': session.get('content_rating_max', 18)}
+            info = BookInfoService.get_card_summary(db_type, book_id=book_id, series_name=series_name,
+                                                    library_id=library_id, account=account)
         if not info:
             return request_rejection(404, 'card_book_not_found', 'api.err_book_not_found')
         return jsonify({'success': True, **info})
+    except ValueError:
+        return request_rejection(400, 'invalid_catalog_query', 'api.invalid_catalog_query')
     except Exception as e:
         return query_failure(e)
 
@@ -408,6 +607,21 @@ def get_media_tags():
     if not check_adult_permission(db_type):
         return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
     library_id = request.args.get('library_id')
+    if is_postgresql_mode():
+        from repositories.catalog.search_options import metadata_values
+
+        if db_type not in ('general', 'adult'):
+            return request_rejection(503, 'catalog_media_unavailable', 'api.err_internal')
+        try:
+            values = metadata_values(
+                session['user_id'], db_type, 'tags', library_id=_postgresql_library_filter(library_id),
+                section_id=_postgresql_section_filter(),
+            )
+        except ValueError:
+            return request_rejection(400, 'invalid_catalog_query', 'api.invalid_catalog_query')
+        except Exception as error:
+            return query_failure(error)
+        return jsonify(success=True, tags=values)
     
     try:
         tags = LibraryService.get_media_tags(db_type, library_id, session.get('content_rating_max', 18), user_id=session.get('user_id'))
@@ -423,6 +637,21 @@ def get_media_genres():
     if not check_adult_permission(db_type):
         return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
     library_id = request.args.get('library_id')
+    if is_postgresql_mode():
+        from repositories.catalog.search_options import metadata_values
+
+        if db_type not in ('general', 'adult'):
+            return request_rejection(503, 'catalog_media_unavailable', 'api.err_internal')
+        try:
+            values = metadata_values(
+                session['user_id'], db_type, 'genre', library_id=_postgresql_library_filter(library_id),
+                section_id=_postgresql_section_filter(),
+            )
+        except ValueError:
+            return request_rejection(400, 'invalid_catalog_query', 'api.invalid_catalog_query')
+        except Exception as error:
+            return query_failure(error)
+        return jsonify(success=True, genres=values)
     
     try:
         genres = LibraryService.get_media_genres(db_type, library_id, session.get('content_rating_max', 18), user_id=session.get('user_id'))
@@ -440,6 +669,23 @@ def get_media_history():
     if not check_adult_permission(db_type):
         return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
     user_id = session.get('user_id', 1)
+    if is_postgresql_mode():
+        from repositories.catalog.reading_history_repository import recent_history
+
+        if db_type not in ('general', 'adult'):
+            return request_rejection(503, 'catalog_media_unavailable', 'api.err_internal')
+        try:
+            history = recent_history(user_id, db_type, section_id=_postgresql_section_filter())
+        except ValueError:
+            return request_rejection(400, 'invalid_catalog_query', 'api.invalid_catalog_query')
+        except Exception as error:
+            return query_failure(error)
+        response = jsonify(success=True, books=history)
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+        return response
+
     try:
         history = ReadingHistoryService.get_history(
             db_type,
@@ -485,6 +731,19 @@ def get_media_recently_added():
     db_type = request.args.get('type', 'general')
     if not check_adult_permission(db_type):
         return jsonify({'success': False, 'error': _t('api.err_no_adult_access')}), 403
+    if is_postgresql_mode():
+        from repositories.catalog.library_overview import recently_added
+
+        if db_type not in ('general', 'adult'):
+            return request_rejection(503, 'catalog_media_unavailable', 'api.err_internal')
+        try:
+            books = recently_added(session['user_id'], db_type, section_id=_postgresql_section_filter())
+        except ValueError:
+            return request_rejection(400, 'invalid_catalog_query', 'api.invalid_catalog_query')
+        except Exception as error:
+            return query_failure(error)
+        return jsonify(success=True, books=books)
+
     try:
         user_id = session.get('user_id')
         role = session.get('role')

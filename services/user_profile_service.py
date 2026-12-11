@@ -16,6 +16,7 @@ from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 import database
 from repositories.settings_repository import SettingsRepository
 from services.settings_service import SettingsService
+from utils.db_engine import is_postgresql_mode
 
 
 PROFILE_AVATARS = {
@@ -204,11 +205,15 @@ class UserProfileService:
             activity_color = normalize_activity_color(SettingsService.get_user_value(user_id, 'READING_ACTIVITY_COLOR', '#39d353'))
         except ValueError:
             activity_color = '#39d353'
+        if is_postgresql_mode():
+            from repositories.catalog.user_repository import UserRepository
+
+            account = UserRepository.find_by_id('general', user_id)
+            display_name = account['displayname'] if account else username
+        else:
+            display_name = SettingsService.get_user_value(user_id, 'PROFILE_DISPLAY_NAME', username)
         return {
-            'display_name': normalize_display_name(
-                SettingsService.get_user_value(user_id, 'PROFILE_DISPLAY_NAME', username),
-                username,
-            ),
+            'display_name': normalize_display_name(display_name, username),
             'avatar': avatar,
             'avatar_url': custom_avatar_url(user_id) if avatar == 'custom' else '',
             'appearance': appearance,
@@ -220,11 +225,18 @@ class UserProfileService:
         display_name = normalize_display_name(display_name, username)
         requested_avatar = str(avatar or '').strip().lower()
         avatar = 'custom' if requested_avatar == 'custom' and get_custom_avatar_path(user_id).is_file() else normalize_avatar_key(requested_avatar)
-        values = [('PROFILE_DISPLAY_NAME', display_name), ('PROFILE_AVATAR', avatar)]
+        values = [('PROFILE_AVATAR', avatar)]
         if appearance is not None:
             normalized = normalize_profile_appearance(appearance)
             values.append(('PROFILE_APPEARANCE', json.dumps(normalized, ensure_ascii=False)))
-        # Save identity and customization together; never report a partially saved profile.
+        # Save identity and customization together.
+        if is_postgresql_mode():
+            from repositories.catalog.settings_repository import SettingsRepository
+
+            SettingsRepository.save_profile(user_id, display_name, values)
+            return UserProfileService.get_preferences(user_id, username)
+
+        values.insert(0, ('PROFILE_DISPLAY_NAME', display_name))
         with database.connection('general') as conn:
             cursor = conn.cursor()
             if database.is_mariadb_mode():

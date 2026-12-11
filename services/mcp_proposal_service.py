@@ -109,6 +109,20 @@ class McpProposalService:
 
     @staticmethod
     def list_pending(status=None):
+        from utils.db_engine import is_postgresql_mode
+
+        if is_postgresql_mode():
+            from repositories.catalog.connection import connection
+
+            with connection() as conn:
+                return conn.execute("""
+                    SELECT id, tool_name, target_summary AS target, payload, preview, status,
+                           created_at, decided_at, decision_note,
+                           COALESCE(payload->>'db_type', 'general') AS db_type
+                    FROM mcp_pending_changes
+                    WHERE (%s::text IS NULL OR status = %s)
+                    ORDER BY created_at DESC, id DESC LIMIT 200
+                """, (status, status)).fetchall()
         rows = McpPendingChangesRepository.list(status=status)
         for row in rows:
             row['payload'] = json.loads(row['payload']) if row.get('payload') else {}

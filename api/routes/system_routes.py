@@ -23,7 +23,10 @@ from urllib.request import Request, urlopen
 from services.settings_service import DEFAULT_DASHBOARD_THEME, SettingsService
 from services.content_rating_service import LEVEL_PORN
 from api.helpers.validation import parse_media_id
+from api.query_errors import query_failure
+from utils.db_engine import is_postgresql_mode
 from utils.http_errors import failure_response, request_rejection
+from utils.i18n import _t
 from utils.media_types import MEDIA_DB_TYPES
 from utils.time_helper import queue_scan_time_iso
 from utils.env_compat import env
@@ -40,7 +43,14 @@ _GITHUB_UPDATE_CACHE_LOCK = threading.Lock()
 @system_bp.route('/api/system/scan-activity', methods=['GET'])
 @admin_required
 def get_scan_activity_details():
-    from services.scan_activity_service import scan_activity_details
+    if is_postgresql_mode():
+        from services.catalog.scan_admin import scan_history
+        from services.catalog.scan_schedule import upcoming_scan_schedules
+
+        def scan_activity_details():
+            return {"history": scan_history(), "upcoming": upcoming_scan_schedules(), "unavailable": []}
+    else:
+        from services.scan_activity_service import scan_activity_details
     try:
         response = jsonify(success=True, **scan_activity_details())
         response.headers['Cache-Control'] = 'no-store'
@@ -52,7 +62,11 @@ def get_scan_activity_details():
 @system_bp.route('/api/system/metadata-history', methods=['GET', 'DELETE'])
 @admin_required
 def metadata_collection_history():
-    from services.metadata_collection_history import delete_history, get_history
+    postgresql = is_postgresql_mode()
+    if postgresql:
+        from services.catalog.metadata_history import delete_history, get_history
+    else:
+        from services.metadata_collection_history import delete_history, get_history
     if request.method == 'DELETE':
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
@@ -65,6 +79,10 @@ def metadata_collection_history():
             deleted = delete_history(run)
         except (OSError, sqlite3.DatabaseError) as error:
             return failure_response(error, 503, 'metadata_history_delete_failed', 'metadata_history.delete_error')
+        except Exception as error:
+            if postgresql:
+                return query_failure(error)
+            raise
         if run and not deleted:
             return request_rejection(409, 'metadata_history_not_deletable', 'metadata_history.not_deletable')
         return jsonify(success=True, deleted=deleted)
@@ -85,11 +103,16 @@ def metadata_collection_history():
         return failure_response(error, 503, 'metadata_history_unavailable', 'metadata_history.load_error')
     except sqlite3.DatabaseError as error:
         return failure_response(error, 500, 'metadata_history_read_failed', 'metadata_history.load_error')
+    except Exception as error:
+        if postgresql:
+            return query_failure(error)
+        raise
     if result is None:
         return request_rejection(404, 'metadata_history_missing', 'metadata_history.missing')
-    for row in ([result['run']] if 'run' in result else result['items']) + result.get('libraries', []):
-        if not row.get('library_name'):
-            row['library_name'] = get_library_name(row['db_type'], row['library_id']) or ''
+    if not postgresql:
+        for row in ([result['run']] if 'run' in result else result['items']) + result.get('libraries', []):
+            if not row.get('library_name'):
+                row['library_name'] = get_library_name(row['db_type'], row['library_id']) or ''
     response = jsonify(success=True, **result)
     response.cache_control.private = True
     response.cache_control.no_store = True
@@ -102,15 +125,49 @@ def metadata_collection_history():
 def library_events():
     from flask import Response
     from services.library_events import LIBRARY_EVENT_RETRY_SECONDS, STREAM_SLOTS, library_event_stream
-    from utils.redis_helper import get_redis_client
-    client = get_redis_client()
-    if client is None or not STREAM_SLOTS.acquire(blocking=False):
+
+    def unavailable():
         response = request_rejection(503, 'library_events_unavailable', 'api.library_events_unavailable')
         response.headers['Retry-After'] = str(LIBRARY_EVENT_RETRY_SECONDS)
         return response
-    response = Response(library_event_stream(client, include_health=session.get('role') == 'admin'), mimetype='text/event-stream')
+
+    postgresql = is_postgresql_mode()
+    if postgresql:
+        from services.catalog import library_events
+
+        tab = request.args.get('type')
+        if tab is not None and tab not in MEDIA_DB_TYPES:
+            return request_rejection(400, 'invalid_media_type', 'api.err_invalid_media_type')
+        if tab is not None and not check_adult_permission(tab):
+            return request_rejection(403, 'media_access_forbidden', 'api.err_no_adult_access')
+        section = request.args.get('section_id')
+        section_id = parse_media_id(section)
+        if section is not None and section_id is None:
+            return request_rejection(400, 'invalid_library_section', 'api.invalid_catalog_query')
+        if not STREAM_SLOTS.acquire(blocking=False):
+            return unavailable()
+        user_id = session['user_id']
+        try:
+            initial = library_events.library_revisions(user_id, tab=tab, section_id=section_id)
+        except Exception as error:
+            STREAM_SLOTS.release()
+            current_app.logger.warning("PostgreSQL library events unavailable (%s)", type(error).__name__)
+            return unavailable()
+        stream = library_events.library_event_stream(user_id, initial, tab=tab, section_id=section_id)
+    else:
+        from utils.redis_helper import get_redis_client
+
+        client = get_redis_client()
+        if client is None or not STREAM_SLOTS.acquire(blocking=False):
+            return unavailable()
+        stream = library_event_stream(client, include_health=session.get('role') == 'admin')
+
+    response = Response(stream, mimetype='text/event-stream')
     response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Accel-Buffering'] = 'no'
+    if postgresql:
+        response.cache_control.private = True
+        response.vary.add('Cookie')
     response.call_on_close(STREAM_SLOTS.release)
     return response
 
@@ -119,6 +176,14 @@ def library_events():
 @login_required
 def library_revisions():
     # Only opaque invalidation tokens; no titles, paths or restricted metadata.
+    if is_postgresql_mode():
+        from services.catalog.library_events import library_revisions as native_revisions
+
+        response = jsonify(success=True, revisions=native_revisions(session['user_id']))
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add('Cookie')
+        return response
     from services.series_service import _read_shared_books_cache_epoch
     response = jsonify(success=True, revisions={
         kind: str(_read_shared_books_cache_epoch(kind) or '')
@@ -224,7 +289,7 @@ def index():
         view_log_enabled=view_log_enabled, develop_mode=develop_mode, home_layout=home_layout,
         home_widget_initial_data=home_widget_initial_data,
         menu_has_categories=_menu_has_categories(),
-        stats_menu_visible=stats_menu_visible,
+        stats_menu_visible=stats_menu_visible, require_account_identity=is_postgresql_mode(),
     )
 
 
@@ -608,9 +673,18 @@ def get_db_pool_status():
     확인할 수 있게 하는 진단용 엔드포인트 - allocated가 idle/in_use 합보다 계속 커지며
     내려오지 않는다면 커넥션 반납 누수를 의심할 수 있다."""
     try:
-        pools = {}
-        for db_type in ('general', 'adult', 'audiobook', 'video'):
-            pools[db_type] = database.get_pool_stats(db_type)
+        if is_postgresql_mode():
+            from repositories.catalog.connection import get_pool
+
+            stats = get_pool().get_stats()
+            allocated = stats.get('pool_size', 0)
+            idle = stats.get('pool_available', 0)
+            pools = {'postgresql': {
+                'allocated': allocated, 'idle': idle, 'in_use': allocated - idle,
+                'max_size': stats.get('pool_max', 0), 'waiting': stats.get('requests_waiting', 0),
+            }}
+        else:
+            pools = {db_type: database.get_pool_stats(db_type) for db_type in MEDIA_DB_TYPES}
         response = jsonify(success=True, pools=pools)
         response.cache_control.private = True
         response.cache_control.no_store = True
@@ -658,6 +732,14 @@ def _failed_category_operations():
 def get_system_queue_status():
     """현재 스캐너 대기열의 상태를 조회합니다."""
     try:
+        if is_postgresql_mode():
+            from services.catalog.scan_admin import scan_queue
+
+            response = jsonify(success=True, queue=scan_queue())
+            response.cache_control.private = True
+            response.cache_control.no_store = True
+            response.vary.add('Cookie')
+            return response
         from services.scanner_queue import scanner_queue
         status = dict(scanner_queue.get_queue_status(raise_on_error=True))
 
@@ -721,8 +803,13 @@ def get_system_queue_status():
 def clear_system_queue():
     """스캐너 대기열을 일괄 삭제합니다."""
     try:
-        from services.scanner_queue import scanner_queue
-        count = scanner_queue.clear_queue(raise_on_error=True)
+        if is_postgresql_mode():
+            from services.catalog.scan_admin import cancel_scans
+
+            count = len(cancel_scans(pending_only=True))
+        else:
+            from services.scanner_queue import scanner_queue
+            count = scanner_queue.clear_queue(raise_on_error=True)
         return jsonify(success=True, message=f'대기열 {count}건이 삭제되었습니다.',
                        message_code='queue_cleared', cancelled_count=count)
     except Exception as error:
@@ -741,6 +828,18 @@ def cancel_system_queue_task():
         return request_rejection(409, 'category_operation_not_cancellable', 'api.library_operation.not_cancellable')
 
     try:
+        if is_postgresql_mode():
+            from services.catalog.scan_admin import cancel_scans
+
+            job_id = parse_media_id(task_id)
+            jobs = cancel_scans(job_id=job_id) if job_id is not None else []
+            if not jobs:
+                return jsonify(success=False, error='대기열에서 작업을 찾지 못했습니다.',
+                               error_code='queue_task_not_found'), 404
+            if jobs[0]['status'] == 'running':
+                return jsonify(success=True, message=_t('api.msg_scan_cancelling'),
+                               message_code='queue_task_cancellation_requested')
+            return jsonify(success=True, message=_t('api.msg_scan_cancelled'), message_code='queue_task_cancelled')
         from services.scanner_queue import scanner_queue
         removed = scanner_queue.cancel_pending_task(task_id, raise_on_error=True)
         if removed:
@@ -861,7 +960,8 @@ def get_about_info():
         return jsonify({'success': False, 'error': 'Login required'}), 401
 
     versions = _read_dashboard_versions()
-    runner_managed = env('UPDATE_MODE') == 'runner'
+    postgresql = is_postgresql_mode()
+    runner_managed = postgresql or env('UPDATE_MODE') == 'runner'
     if runner_managed:
         github_dashboard_ver, github_commit = None, None
     else:
@@ -880,7 +980,7 @@ def get_about_info():
 
     update = {'can_update': can_update, 'reason': update_reason}
     if runner_managed:
-        revision = env('RELEASE_COMMIT', '')
+        revision = current_app.config['RELEASE_VERSION'] if postgresql else env('RELEASE_COMMIT', '')
         if re.fullmatch(r'[0-9a-f]{40}', revision):
             update['installed_commit'] = revision
     response = jsonify({

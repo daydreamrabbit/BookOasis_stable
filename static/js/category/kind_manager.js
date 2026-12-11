@@ -41,7 +41,7 @@ function renderKindList() {
 // applyChange: 방금 저장한 변경을 유형 목록에 반영하는 함수. 다시 받은 응답이 DB가 바빠 유형을 못 읽은
 // 일부 응답이면(kinds_kept) api.js가 채운 목록은 저장 전의 것이므로, 그 목록에 변경을 직접 반영한다.
 async function refreshKinds(applyChange = null) {
-  const data = await api.fetchLibraries(state.currentLibraryType);
+  const data = await api.fetchLibraries(state.currentLibraryType, { counts: false });
   if (data && data.success) state.libraryKinds = Array.isArray(data.kinds) ? data.kinds : [];
   if (data?.success && data.kinds_kept && applyChange) {
     state.libraryKinds = applyChange(state.libraryKinds);

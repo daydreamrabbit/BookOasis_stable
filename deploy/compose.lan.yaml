@@ -1,0 +1,8 @@
+# Optional. Supply the NAS's private LAN address and allow the port only from the admin network.
+services:
+  postgres:
+    ports:
+      - target: 5432
+        published: "${KIWIKI_POSTGRES_HOST_PORT:-5432}"
+        host_ip: "${KIWIKI_POSTGRES_BIND_IP:?Set a private host address for database administration}"
+        protocol: tcp

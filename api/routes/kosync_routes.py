@@ -63,7 +63,10 @@ def kosync_push():
     if not user:
         return _reply({'message': 'Unauthorized'}, 401)
     try:
-        return _reply(kosync_service.push_progress(user['id'], request.get_json(silent=True) or {}))
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return _reply({'message': 'Invalid progress request'}, 400)
+        return _reply(kosync_service.push_progress(user['id'], payload))
     except ValueError as e:
         return _reply({'message': str(e)}, 400)
 
@@ -80,9 +83,9 @@ def kosync_pull(document):
 
 @kosync_bp.after_request
 def protect_settings_response(response):
+    response.cache_control.private = True
+    response.cache_control.no_store = True
     if request.path == '/api/kosync/settings':
-        response.cache_control.private = True
-        response.cache_control.no_store = True
         response.vary.add('Cookie')
     return response
 

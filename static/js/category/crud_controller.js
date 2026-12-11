@@ -280,10 +280,11 @@ window.addEventListener('kiwiki_language_changed', () => {
   }
 });
 
-function beginLibraryForm(form, libraryType) {
+function beginLibraryForm(form, libraryType, librarySectionId = null) {
   formRevision++;
   clearTimeout(gdriveMountRootAutoDetectTimer);
   form.dataset.libraryType = libraryType;
+  form.dataset.librarySectionId = librarySectionId ?? '';
   clearLibraryFormErrors(form);
   if (!form.dataset.errorListenerBound) {
     form.dataset.errorListenerBound = 'true';
@@ -312,7 +313,7 @@ export function triggerAddLibrary() {
     return;
   }
   form.reset();
-  beginLibraryForm(form, state.currentLibraryType);
+  beginLibraryForm(form, state.currentLibraryType, state.currentLibrarySectionId);
   document.getElementById('library-form-id').value = '';
   populateLibraryGroupSelect('');
   populateContentKindSelect('');
@@ -408,9 +409,11 @@ export function triggerAddLibrary() {
 
   if (title) {
     // 수정 모드에서 떼어 낸 번역 키를 되돌린다. 언어를 바꾸면 translateDOM이 다시 번역한다.
-    title.dataset.i18n = 'modal.add_category';
+    const folders = state.librarySectionsEnabled;
+    const label = folders ? 'settings.library_folders_add' : 'modal.add_category';
+    title.dataset.i18n = label;
     delete title.dataset.editId;
-    title.textContent = tr('modal.add_category', '서재 추가');
+    title.textContent = tr(label, folders ? '자료 폴더 추가' : '서재 추가');
   }
   console.log('[Category-CRUD] modal.style.display를 flex로 변경합니다. (이전값: ' + modal.style.display + ')');
   modal.style.display = 'flex';
@@ -563,7 +566,8 @@ export async function triggerDeleteLibrary() {
   }
   const libraryName = currentTargetLibrary.name;
   const focusSelector = sidebarFocusSelector(document.activeElement);
-  const confirmDel = confirm(i18n.t('category.delete_confirm', {name: libraryName}));
+  const confirmKey = document.getElementById('library-sections') ? 'category.hide_confirm' : 'category.delete_confirm';
+  const confirmDel = confirm(i18n.t(confirmKey, {name: libraryName}));
   if (!confirmDel) return;
 
   const formData = new FormData();
@@ -582,8 +586,7 @@ export async function triggerDeleteLibrary() {
       if (typeof window.hideGlobalLoadingSpinner === 'function') {
         window.hideGlobalLoadingSpinner();
       }
-      // The server hides the library at once and queues the delete; the scan queue shows its progress.
-      notify(i18n.t('category.delete_queued', { name: libraryName }), 'success');
+      notify(data.queued === false ? data.message : i18n.t('category.delete_queued', { name: libraryName }), 'success');
       // Deletion is a navigation boundary, including details opened from Home
       // or search where currentLibraryId is not the deleted library's ID.
       const { goBackToList } = await import('../detail/index.js');
@@ -828,6 +831,7 @@ export async function submitLibraryForm(event) {
   formData.set('use_folder_cover', useFolderCoverChecked ? '1' : '0');
   const id = formData.get('id');
   const isEdit = !!id;
+  if (!isEdit && form.dataset.librarySectionId) formData.set('section_id', form.dataset.librarySectionId);
   const contentKind = String(formData.get('content_kind') || '').trim();
   const isBookSession = libraryType === 'general' || libraryType === 'adult';
   if (isBookSession && !isSelectableLibraryKind(state.libraryKinds, contentKind, true)) {

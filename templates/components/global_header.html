@@ -14,12 +14,14 @@
                 <button type="button" data-role="sidebar-category-static" data-category-id="all">
                     <i class="fa-solid fa-grip" aria-hidden="true"></i><span data-i18n="sidebar.view_all">전체보기</span>
                 </button>
+                {% if not library_sections_enabled %}
                 <button type="button" data-role="sidebar-category-static" data-category-id="top100_comics" data-quick-book-nav>
                     <i class="fa-solid fa-trophy" aria-hidden="true"></i><span data-i18n="top100.comics_title">만화 TOP 100</span>
                 </button>
                 <button type="button" data-role="sidebar-category-static" data-category-id="top100_novel" data-quick-book-nav>
                     <i class="fa-solid fa-book-open" aria-hidden="true"></i><span data-i18n="top100.novel_title">소설 TOP 100</span>
                 </button>
+                {% endif %}
                 <button type="button" data-quick-action="new">
                     <i class="fa-regular fa-clock" aria-hidden="true"></i><span data-i18n="dashboard.new_books_title">신규 추가 도서</span>
                 </button>
@@ -29,20 +31,22 @@
                 <button type="button" data-quick-action="random">
                     <i class="fa-solid fa-shuffle" aria-hidden="true"></i><span data-i18n="header.quick_random">무작위 작품</span>
                 </button>
+                {% if not library_sections_enabled %}
                 <div id="library-type-toggle-group" class="header-nav-media-options">
                     <button type="button" class="btn-toggle active" id="btn-lib-general" data-role="library-type-toggle" data-library-type="general"><i class="fa-solid fa-book" aria-hidden="true"></i><span data-i18n="header.general_books">일반 도서</span></button>
                     <button type="button" class="btn-toggle" id="btn-lib-adult" data-role="library-type-toggle" data-library-type="adult"><i class="fa-solid fa-lock" aria-hidden="true"></i><span data-i18n="header.adult_books">성인 도서</span></button>
                     <button type="button" class="btn-toggle" id="btn-lib-audiobook" data-role="library-type-toggle" data-library-type="audiobook"><i class="fa-solid fa-headphones" aria-hidden="true"></i><span data-i18n="header.audiobooks">오디오북</span></button>
                     <button type="button" class="btn-toggle" id="btn-lib-video" data-role="library-type-toggle" data-library-type="video"><i class="fa-solid fa-circle-play" aria-hidden="true"></i><span data-i18n="header.videos">영상 강좌</span></button>
                 </div>
+                {% endif %}
                 <button type="button" data-quick-action="settings" aria-haspopup="dialog">
                     <i class="fa-solid fa-sliders" aria-hidden="true"></i><span data-i18n="header.quick_settings">간단 설정</span>
                 </button>
             </nav>
         </details>
         <button type="button" class="header-brand" data-role="mobile-brand-home" aria-label="Kiwiki 홈">
-            <img src="{{ static_asset_url('images/logo-small.svg') }}" alt="" aria-hidden="true">
-            <span>{% include "components/kiwiki_wordmark.svg" %}</span>
+            {% include "components/kiwiki_logo.svg" %}
+            {% include "components/kiwiki_symbol.svg" %}
         </button>
     </div>
 
@@ -53,6 +57,25 @@
         <span id="header-category-scan-spinner" role="img" style="color:var(--app-accent); margin-left:0.6rem; font-size:0.95rem;" title="서재 스캔 진행 중" data-i18n-title="notify.scan.running.library_scan"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i></span>
         <span id="library-total-count" style="font-size: 0.9rem; color: var(--app-text-muted); margin-left: 0.8rem; font-weight: normal; white-space: nowrap;"></span>
     </h2>
+
+    {% if library_sections_enabled %}
+    <nav id="library-sections" class="library-sections" aria-label="서재 탭" data-i18n-aria-label="header.library_sections_label"{% if session.get('role') != 'admin' %} hidden{% endif %}>
+        <div class="library-toggle-group">
+            <div class="library-sections-tabs" data-library-section-tabs></div>
+            {% if session.get('role') == 'admin' %}
+            <button type="button" class="btn-toggle library-section-add" data-library-section-add aria-haspopup="dialog" aria-controls="library-section-dialog">
+                <i class="fa-solid fa-plus" aria-hidden="true"></i><span data-i18n="settings.libraries_add">서재 추가</span>
+            </button>
+            <button type="button" class="btn-toggle library-section-manage" data-library-section-manage
+                    aria-haspopup="dialog" aria-controls="library-section-dialog" data-i18n-aria-label="header.library_section_manage"
+                    aria-label="서재 관리" data-i18n-title="header.library_section_manage" title="서재 관리" hidden>
+                <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+            </button>
+            {% endif %}
+        </div>
+        <div class="library-sections-status" role="status" data-library-section-status></div>
+    </nav>
+    {% endif %}
 
     <div class="library-search-box library-search-center">
         <button type="button" id="btn-advanced-search" aria-expanded="false" aria-controls="advanced-search-panel"><i class="fa-solid fa-sliders" aria-hidden="true"></i><span class="sr-only" data-i18n="header.quick_content_filters">콘텐츠 필터</span></button>
@@ -161,7 +184,7 @@
                         <span data-i18n="sidebar.settings">환경설정</span>
                     </button>
                 <!-- KOReader 진행 동기화(kosync): 동기화 비밀번호 설정 - static/js/kosync_settings.js -->
-                <button type="button" id="btn-kosync-settings" class="account-menu-kosync" aria-expanded="false" aria-controls="kosync-settings-panel">
+                <button type="button" id="btn-kosync-settings" class="account-menu-kosync" aria-expanded="false" aria-controls="kosync-settings-panel"{% if kosync_supported is defined and not kosync_supported %} data-kosync-supported="false"{% endif %}>
                     <i class="fa-solid fa-book-open-reader fa-fw" aria-hidden="true"></i>
                     <span data-i18n="header.kosync_title">KOReader 동기화</span>
                     <span id="kosync-status-badge" class="kosync-status-badge" data-i18n="header.kosync_on" hidden>켜짐</span>
@@ -186,4 +209,43 @@
         </div>
     </div>
 </header>
+{% if library_sections_enabled and session.get('role') == 'admin' %}
+<dialog id="library-section-dialog" class="library-modal-content library-section-dialog" aria-labelledby="library-section-dialog-title" data-library-section-dialog>
+    <div class="library-modal-header">
+        <h3 id="library-section-dialog-title" data-i18n="settings.libraries_add">서재 추가</h3>
+        <button type="button" class="header-icon" data-library-section-close aria-label="닫기" data-i18n-aria-label="common.close">
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+    </div>
+    <form data-library-section-form>
+        <div class="library-form-group">
+            <label for="library-section-name" data-i18n="header.library_section_name">서재 이름</label>
+            <input type="text" id="library-section-name" name="name" required maxlength="25" autofocus>
+        </div>
+        <div class="library-form-group" data-library-section-type-group>
+            <label for="library-section-storage-type" data-i18n="header.library_section_type">자료 종류</label>
+            <select id="library-section-storage-type" name="type">
+                <option value="general" data-i18n="header.general_books">일반 도서</option>
+                <option value="adult" data-i18n="header.adult_books">성인 도서</option>
+                {% if session.get('has_audiobook_access') == 1 %}
+                <option value="audiobook" data-i18n="header.audiobooks">오디오북</option>
+                {% endif %}
+                {% if session.get('has_video_access') == 1 %}
+                <option value="video" data-i18n="header.videos">영상 강좌</option>
+                {% endif %}
+            </select>
+        </div>
+        <div class="library-section-edit-actions" data-library-section-edit-actions hidden>
+            <button type="button" class="btn-cancel" data-library-section-move="previous" data-i18n="header.library_section_move_previous">앞으로 이동</button>
+            <button type="button" class="btn-cancel" data-library-section-move="next" data-i18n="header.library_section_move_next">뒤로 이동</button>
+            <button type="button" class="btn-cancel" data-library-section-delete data-i18n="header.library_section_delete">삭제</button>
+        </div>
+        <div role="alert" class="library-form-error" data-library-section-error></div>
+        <div class="library-modal-footer">
+            <button type="button" class="btn-cancel" data-library-section-cancel data-i18n="common.cancel">취소</button>
+            <button type="submit" class="btn-submit" data-i18n="settings.libraries_add">서재 추가</button>
+        </div>
+    </form>
+</dialog>
+{% endif %}
 {% include "components/quick_settings.html" %}

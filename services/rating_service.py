@@ -26,6 +26,7 @@ from repositories.category_lifecycle import library_writable
 from repositories.library_access import has_library_access
 from services.content_rating_service import LEVEL_18, ContentRatingService
 from services.settings_service import SettingsService
+from utils.db_engine import is_postgresql_mode
 
 RATED_TYPES = ('general', 'adult')
 KEY_PREFIXES = store.KEY_PREFIXES
@@ -93,6 +94,15 @@ def _scope(db_type, context):
         book_id = int(context.get('book_id'))
     except (TypeError, ValueError):
         book_id = 0
+    if is_postgresql_mode():
+        from repositories.catalog.browsing_repository import BrowsingRepository
+
+        detail = BrowsingRepository.get_series_detail(user_id, db_type, representative_book_id=book_id) if 0 < book_id < 2**63 else None
+        book = next((row for row in detail['books'] if row['id'] == book_id), None) if detail else None
+        if not book or book['hide_title']:
+            raise RatingRefused('rating_book_not_found', 'api.err_rating_book_not_found')
+        _check_library_context(context, book['library_id'])
+        return (book['library_id'], series_hash(book['library_id'], book['series_name'])), user_id
     book = store.find_book(db_type, book_id) if book_id > 0 else None
     # A book the reader may not open is refused exactly like a missing one, so the
     # answer never tells whether an id exists, was deleted, or which library holds it.
@@ -113,20 +123,27 @@ def _scope(db_type, context):
     # The same book and series level the detail screen and lists use.
     if not ContentRatingService.can_view_book(db_type, book['id'], max_level):
         raise not_found
-    # Checked last: by now the reader may see the book and its library anyway.
-    library_id = context.get('library_id')
-    if library_id not in (None, ''):
-        try:
-            matches = int(library_id) == int(book['library_id'])
-        except (TypeError, ValueError):
-            matches = False
-        if not matches:
-            raise RatingRefused('rating_library_mismatch', 'api.err_rating_library_mismatch')
+    _check_library_context(context, book['library_id'])
     prefix = KEY_PREFIXES[db_type] + series_hash(book['library_id'], book['series_name']) + ':'
     return prefix, user_id
 
 
+def _check_library_context(context, expected):
+    library_id = context.get('library_id')
+    if library_id not in (None, ''):
+        try:
+            matches = int(library_id) == expected
+        except (TypeError, ValueError):
+            matches = False
+        if not matches:
+            raise RatingRefused('rating_library_mismatch', 'api.err_rating_library_mismatch')
+
+
 def _summary(db_type, prefix, user_id):
+    if is_postgresql_mode():
+        from repositories.catalog.series_feedback_repository import SeriesFeedbackRepository
+
+        return {'success': True, **SeriesFeedbackRepository.rating_summary(*prefix, user_id)}
     own_key = prefix + str(user_id)
     ratings = []
     mine = None
@@ -154,6 +171,11 @@ def submit_rating(db_type, context, rating):
     if value is None:
         raise RatingRefused('invalid_rating_value', 'api.err_invalid_rating_value')
     prefix, user_id = _scope(db_type, context)
+    if is_postgresql_mode():
+        from repositories.catalog.series_feedback_repository import SeriesFeedbackRepository
+
+        SeriesFeedbackRepository.save_rating(*prefix, user_id, int(value * 2))
+        return _summary(db_type, prefix, user_id)
     key = prefix + str(user_id)
     if value == 0:
         store.delete_rating(db_type, key)
@@ -162,20 +184,37 @@ def submit_rating(db_type, context, rating):
     return _summary(db_type, prefix, user_id)
 
 
+def _validate_comment(submission):
+    raw = submission.get('text')
+    text = raw.strip() if isinstance(raw, str) else ''
+    raw_rating = submission.get('rating')
+    rating = None if isinstance(raw_rating, bool) else _rating_value(raw_rating)
+    if not text or len(text) > 2000 or rating is None:
+        raise RatingRefused('invalid_series_comment', 'detail.comment_invalid')
+    return text, rating
+
+
 def series_comments(db_type, context, submission=None, *, delete=False):
     from database import connection
 
     rating_prefix, user_id = _scope(db_type, context)
+    if is_postgresql_mode():
+        from repositories.catalog.series_feedback_repository import SeriesFeedbackRepository
+
+        if delete:
+            SeriesFeedbackRepository.remove_comment(*rating_prefix, user_id)
+        elif submission is not None:
+            text, rating = _validate_comment(submission)
+            if not SeriesFeedbackRepository.add_comment(*rating_prefix, user_id, text, int(rating * 2)):
+                raise RatingRefused('series_comment_exists', 'detail.comment_exists', 409)
+        comments = SeriesFeedbackRepository.comments(*rating_prefix)
+        return {'success': True, 'comments': comments, 'own_user_id': user_id,
+                'written': any(comment['user_id'] == user_id for comment in comments)}
     prefix = 'series_comment:' + rating_prefix.removeprefix(KEY_PREFIXES[db_type])
     if delete:
         store.delete_rating(db_type, prefix + str(user_id))
     elif submission is not None:
-        raw = submission.get('text')
-        text = raw.strip() if isinstance(raw, str) else ''
-        raw_rating = submission.get('rating')
-        rating = None if isinstance(raw_rating, bool) else _rating_value(raw_rating)
-        if not text or len(text) > 2000 or rating is None:
-            raise RatingRefused('invalid_series_comment', 'detail.comment_invalid')
+        text, rating = _validate_comment(submission)
         key = prefix + str(user_id)
         value = json.dumps({'text': text, 'rating': rating}, ensure_ascii=False)
         with connection(db_type) as conn:

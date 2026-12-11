@@ -18,10 +18,7 @@ class BrowseInputError(ValueError):
 @admin_required
 def browse_paths():
     """경로 탐색 (로컬 파일시스템 지원)"""
-    path = request.args.get('path', '').strip()
-    
-    if not path:
-        path = '.'
+    path = request.args.get('path', '.').strip()
     
     try:
         # 로컬 파일시스템 탐색만 지원

@@ -39,7 +39,7 @@ def send_reader_page(result, db_type, book_id, page, user_id, *, jpeg):
     return response
 
 
-def send_acquisition(db_type, book_id, row, *, attachment=False):
+def send_acquisition(db_type, book_id, row, *, attachment=False, record_document=True):
     path = row['file_path']
     if is_gdrive_url(path):
         from services.stream_page_service import StreamPageService
@@ -88,7 +88,7 @@ def send_acquisition(db_type, book_id, row, *, attachment=False):
     response.headers['Content-Disposition'] = f"""{disposition}; filename="{fallback_name}"; filename*=UTF-8''{quote(name, safe='')}"""
     response.headers['Accept-Ranges'] = 'bytes'
     response.headers['X-Accel-Buffering'] = 'no'
-    if not attachment and request.method == 'GET' and response.status_code in (200, 206):
+    if record_document and not attachment and request.method == 'GET' and response.status_code in (200, 206):
         from services.kosync_service import remember_document_async
         try:
             remember_document_async(db_type, book_id, path)

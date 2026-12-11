@@ -1,0 +1,103 @@
+/* Kiwiki 로고(templates/components/kiwiki_logo.svg, kiwiki_symbol.svg).
+   쉴 때는 닫힌 키위새다. 마우스를 올리거나 키보드로 초점을 주면 몸통 윗부분이 엉덩이를 축으로 들려
+   키위 단면이 보인다. 다 열린 모양은 로고 파일과 같다. 터치 기기는 누르는 동안만 열린다. */
+.kiwiki-logo,
+.kiwiki-symbol {
+    overflow: visible;
+}
+:is(.kiwiki-logo, .kiwiki-symbol) .kw-lid {
+    transform: translate(547.8px, 280px) rotate(0deg) translate(-547.8px, -280px);
+    transition: transform 260ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+:is(.kiwiki-logo, .kiwiki-symbol) .kw-face {
+    opacity: 0;
+    /* 자른 면은 닫히면 윗부분에 덮이므로 윗부분이 내려앉는 순간에 숨긴다. */
+    transition: opacity 0s linear 260ms;
+}
+:is(.kiwiki-logo, .kiwiki-symbol) .kw-seam {
+    opacity: 0;
+    /* 경계선은 틈이 좁아지면서 흐려지다 윗부분이 내려앉은 직후에 사라진다. */
+    transition: opacity 230ms cubic-bezier(0.25, 0.1, 0.25, 1) 90ms;
+}
+@media (hover: hover) {
+    .header-brand:hover :is(.kiwiki-logo, .kiwiki-symbol) .kw-lid,
+    .kiwiki-logo:hover .kw-lid,
+    .kiwiki-symbol:hover .kw-lid {
+        transform: translate(547.8px, 246px) rotate(5deg) translate(-547.8px, -280px);
+        transition: transform 420ms cubic-bezier(0.34, 1.45, 0.64, 1);
+    }
+    .header-brand:hover :is(.kiwiki-logo, .kiwiki-symbol) .kw-face,
+    .kiwiki-logo:hover .kw-face,
+    .kiwiki-symbol:hover .kw-face {
+        opacity: 1;
+        transition: opacity 0s;
+    }
+    .header-brand:hover :is(.kiwiki-logo, .kiwiki-symbol) .kw-seam,
+    .kiwiki-logo:hover .kw-seam,
+    .kiwiki-symbol:hover .kw-seam {
+        opacity: 1;
+        transition: opacity 200ms cubic-bezier(0, 0, 0.58, 1);
+    }
+}
+.header-brand:focus-visible :is(.kiwiki-logo, .kiwiki-symbol) .kw-lid,
+.header-brand:active :is(.kiwiki-logo, .kiwiki-symbol) .kw-lid,
+.kiwiki-logo:active .kw-lid,
+.kiwiki-symbol:active .kw-lid {
+    transform: translate(547.8px, 246px) rotate(5deg) translate(-547.8px, -280px);
+    transition: transform 420ms cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+.header-brand:focus-visible :is(.kiwiki-logo, .kiwiki-symbol) .kw-face,
+.header-brand:active :is(.kiwiki-logo, .kiwiki-symbol) .kw-face,
+.kiwiki-logo:active .kw-face,
+.kiwiki-symbol:active .kw-face {
+    opacity: 1;
+    transition: opacity 0s;
+}
+.header-brand:focus-visible :is(.kiwiki-logo, .kiwiki-symbol) .kw-seam,
+.header-brand:active :is(.kiwiki-logo, .kiwiki-symbol) .kw-seam,
+.kiwiki-logo:active .kw-seam,
+.kiwiki-symbol:active .kw-seam {
+    opacity: 1;
+    transition: opacity 200ms cubic-bezier(0, 0, 0.58, 1);
+}
+/* 움직임 줄이기: 열고 닫기는 그대로 하되 움직이지 않고 바로 바뀐다. */
+@media (prefers-reduced-motion: reduce) {
+    :is(.kiwiki-logo, .kiwiki-symbol) .kw-lid,
+    :is(.kiwiki-logo, .kiwiki-symbol) .kw-face,
+    :is(.kiwiki-logo, .kiwiki-symbol) .kw-seam {
+        transition: none !important;
+    }
+}
+
+/* 메인 대시보드 머리글(templates/components/global_header.html의 .header-brand).
+   새와 글자를 한 장(kiwiki_logo.svg)에 담아 둘 사이 간격을 그림 안에서 정한다. 글자 크기는 예전과 같다.
+   app_header.css의 '.header-brand svg { width: 4.2rem; max-width: 100%; }'보다 이 규칙이 우선한다. */
+.header-brand .kiwiki-logo,
+.header-brand .kiwiki-symbol {
+    display: block;
+    flex: none;
+    width: auto;
+    max-width: none;
+    height: 1.95rem;
+}
+.header-brand .kiwiki-symbol {
+    display: none;
+}
+/* 머리글이 글자를 숨기는 폭(app_header.css의 1200px·560px 구간)에서는 새만 보인다. */
+@media (max-width: 1200px) and (min-width: 561px) {
+    .header-brand .kiwiki-logo {
+        display: none;
+    }
+    .header-brand .kiwiki-symbol {
+        display: block;
+    }
+}
+
+/* 모바일 사이드바 서랍 머리글(templates/components/tab_media_library.html의 .mobile-sidebar-drawer-brand) */
+.mobile-sidebar-drawer-brand .kiwiki-logo {
+    display: block;
+    flex: none;
+    width: auto;
+    max-width: none;
+    height: 2.15rem;
+}

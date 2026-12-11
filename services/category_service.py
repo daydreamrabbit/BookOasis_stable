@@ -4,6 +4,7 @@ import threading
 import database
 from repositories.category_repository import CategoryRepository
 from utils.bounded_cache import BoundedCache
+from utils.db_engine import is_postgresql_mode
 from utils.library_errors import LibraryFormError
 from utils.media_types import DEFAULT_LIBRARY_KINDS, UNSPECIFIED_LIBRARY_KIND
 from utils.i18n import _t
@@ -260,6 +261,14 @@ MUSIC_LIBRARY_KIND = 'music'
 COVER_ASPECT_RATIOS = ('4:3', '16:9', '1:1')
 
 
+def _registration_repository():
+    if is_postgresql_mode():
+        from repositories.catalog.category_repository import CategoryRepository as PostgresCategories
+
+        return PostgresCategories
+    return CategoryRepository
+
+
 class CategoryService:
     # 설치 직후 항상 제공되는 기본 작품 유형. 사용자 정의 유형과 기존 설치의
     # 레거시 유형은 아래 목록에 없더라도 library_kinds에 등록돼 있으면 허용한다.
@@ -267,7 +276,7 @@ class CategoryService:
 
     @staticmethod
     def get_library_kinds(db_type):
-        return CategoryRepository.get_library_kinds(db_type)
+        return _registration_repository().get_library_kinds(db_type)
 
     @staticmethod
     def is_music_library(library_id):
@@ -296,26 +305,26 @@ class CategoryService:
         if not LIBRARY_KIND_CODE_PATTERN.match(clean_code) or clean_code == UNSPECIFIED_LIBRARY_KIND:
             raise LibraryFormError('library_kind_code_invalid', 'api.library_kind.invalid_code')
         clean_name = CategoryService._clean_library_kind_name(name)
-        existing = CategoryRepository.get_library_kinds(db_type)
+        existing = CategoryService.get_library_kinds(db_type)
         if any(kind['code'] == clean_code for kind in existing):
             raise LibraryFormError('library_kind_duplicate', 'api.library_kind.duplicate')
         if any(kind['name'] == clean_name for kind in existing):
             raise LibraryFormError('library_kind_duplicate', 'api.library_kind.duplicate')
-        CategoryRepository.add_library_kind(db_type, clean_code, clean_name)
+        _registration_repository().add_library_kind(db_type, clean_code, clean_name)
         return clean_code
 
     @staticmethod
     def edit_library_kind(db_type, code, name):
         clean_code = str(code or '').strip().lower()
         clean_name = CategoryService._clean_library_kind_name(name)
-        existing = CategoryRepository.get_library_kinds(db_type)
+        existing = CategoryService.get_library_kinds(db_type)
         if any(kind['name'] == clean_name and kind['code'] != clean_code for kind in existing):
             raise LibraryFormError('library_kind_duplicate', 'api.library_kind.duplicate')
-        CategoryRepository.edit_library_kind(db_type, clean_code, clean_name)
+        _registration_repository().edit_library_kind(db_type, clean_code, clean_name)
 
     @staticmethod
     def delete_library_kind(db_type, code):
-        CategoryRepository.delete_library_kind(db_type, str(code or '').strip().lower())
+        _registration_repository().delete_library_kind(db_type, str(code or '').strip().lower())
 
     @staticmethod
     def ensure_library_kind(db_type, code, name=None):
@@ -324,7 +333,7 @@ class CategoryService:
         clean_code = str(code or '').strip().lower()
         if clean_code in ('', UNSPECIFIED_LIBRARY_KIND) or not LIBRARY_KIND_CODE_PATTERN.match(clean_code):
             return UNSPECIFIED_LIBRARY_KIND
-        existing = CategoryRepository.get_library_kinds(db_type)
+        existing = CategoryService.get_library_kinds(db_type)
         if any(kind['code'] == clean_code for kind in existing):
             return clean_code
         base_name = str(name or '').strip()[:MAX_LIBRARY_KIND_NAME_LENGTH] or clean_code
@@ -332,7 +341,7 @@ class CategoryService:
         unique_name = base_name
         if unique_name in used_names:
             unique_name = f"{base_name[:MAX_LIBRARY_KIND_NAME_LENGTH - len(clean_code) - 3]} ({clean_code})"
-        CategoryRepository.add_library_kind(db_type, clean_code, unique_name)
+        _registration_repository().add_library_kind(db_type, clean_code, unique_name)
         return clean_code
 
     @staticmethod
@@ -346,15 +355,15 @@ class CategoryService:
         value = str(content_kind).strip().lower()
         if value in ('', UNSPECIFIED_LIBRARY_KIND):
             return UNSPECIFIED_LIBRARY_KIND
-        if value in CategoryService.LIBRARY_CONTENT_KINDS:
+        if not is_postgresql_mode() and value in CategoryService.LIBRARY_CONTENT_KINDS:
             return value
-        if not any(kind['code'] == value for kind in CategoryRepository.get_library_kinds(db_type)):
+        if not any(kind['code'] == value for kind in CategoryService.get_library_kinds(db_type)):
             raise LibraryFormError('invalid_content_kind', 'api.library_mutation.invalid_content_kind')
         return value
 
     @staticmethod
     def get_library_groups(db_type):
-        return CategoryRepository.get_library_groups(db_type)
+        return _registration_repository().get_library_groups(db_type)
 
     @staticmethod
     def add_library_group(db_type, name):
@@ -363,7 +372,7 @@ class CategoryService:
             raise ValueError('그룹 이름은 비워둘 수 없습니다.')
         if len(clean_name) > 25:
             raise ValueError('그룹 이름은 25자를 초과할 수 없습니다.')
-        return CategoryRepository.add_library_group(db_type, clean_name)
+        return _registration_repository().add_library_group(db_type, clean_name)
 
     @staticmethod
     def edit_library_group(db_type, group_id, name):
@@ -372,18 +381,18 @@ class CategoryService:
             raise ValueError('그룹 이름은 비워둘 수 없습니다.')
         if len(clean_name) > 25:
             raise ValueError('그룹 이름은 25자를 초과할 수 없습니다.')
-        CategoryRepository.edit_library_group(db_type, group_id, clean_name)
+        _registration_repository().edit_library_group(db_type, group_id, clean_name)
 
     @staticmethod
     def delete_library_group(db_type, group_id):
-        CategoryRepository.delete_library_group(db_type, group_id)
+        _registration_repository().delete_library_group(db_type, group_id)
 
     @staticmethod
     def move_library_groups(db_type, items):
         if not isinstance(items, list) or not items:
             raise ValueError('이동할 그룹 정보가 없습니다.')
 
-        existing_ids = {int(group['id']) for group in CategoryRepository.get_library_groups(db_type)}
+        existing_ids = {int(group['id']) for group in CategoryService.get_library_groups(db_type)}
         normalized = []
         seen_ids = set()
         for sort_order, item in enumerate(items, start=1):
@@ -398,7 +407,7 @@ class CategoryService:
 
         if seen_ids != existing_ids:
             raise ValueError('모든 그룹의 이동 정보가 필요합니다.')
-        CategoryRepository.move_library_groups(db_type, normalized)
+        _registration_repository().move_library_groups(db_type, normalized)
 
     @staticmethod
     def get_plugin_group_assignments(db_type):
@@ -440,11 +449,16 @@ class CategoryService:
         CategoryRepository.assign_plugin_groups(db_type, normalized)
 
     @staticmethod
-    def get_libraries(db_type, user_id=None, role=None, *, kinds=None, content_rating_max=None, include_counts=True):
+    def get_libraries(db_type, user_id=None, role=None, *, kinds=None, content_rating_max=None,
+                      include_counts=True, section_id=None):
+        if is_postgresql_mode() and include_counts:
+            raise NotImplementedError('PostgreSQL library badge counts need series rating parity')
+        repository = _registration_repository()
+        scope = {"section_id": section_id} if is_postgresql_mode() and section_id is not None else {}
         if user_id:
-            rows = CategoryRepository.get_libraries_by_user_permissions(db_type, user_id)
+            rows = repository.get_libraries_by_user_permissions(db_type, user_id, **scope)
         else:
-            rows = CategoryRepository.get_all_libraries(db_type)
+            rows = repository.get_all_libraries(db_type, **scope)
 
         totals_by_library = {}
         if include_counts and rows:
@@ -468,6 +482,7 @@ class CategoryService:
             'id': r['id'],
             'name': r['name'],
             'physical_path': r['physical_path'],
+            **({'section_id': r['section_id']} if r.get('section_id') is not None else {}),
             **({
                 'series_count': totals_by_library.get(int(r['id']), {}).get('series_count', 0),
                 'book_count': totals_by_library.get(int(r['id']), {}).get('book_count', 0),
@@ -491,12 +506,18 @@ class CategoryService:
         } for r in rows]
 
     @staticmethod
-    def move_libraries(db_type, items):
+    def get_library_by_id(db_type, library_id):
+        return _registration_repository().get_library_by_id(db_type, library_id)
+
+    @staticmethod
+    def move_libraries(db_type, items, *, section_id=None):
         if not isinstance(items, list) or not items:
             raise ValueError('이동할 카테고리 정보가 없습니다.')
 
-        existing_ids = {int(library['id']) for library in CategoryRepository.get_all_libraries(db_type)}
-        valid_group_ids = {int(group['id']) for group in CategoryRepository.get_library_groups(db_type)}
+        repository = _registration_repository()
+        scope = {'section_id': section_id} if is_postgresql_mode() and section_id is not None else {}
+        existing_ids = {int(library['id']) for library in repository.get_all_libraries(db_type, **scope)}
+        valid_group_ids = {int(group['id']) for group in repository.get_library_groups(db_type)}
         normalized = []
         seen_ids = set()
         group_positions = {}
@@ -526,7 +547,7 @@ class CategoryService:
 
         if seen_ids != existing_ids:
             raise ValueError('모든 카테고리의 이동 정보가 필요합니다.')
-        CategoryRepository.move_libraries(db_type, normalized)
+        repository.move_libraries(db_type, normalized, **scope)
 
     @staticmethod
     def _normalize_group_id(db_type, group_id):
@@ -536,7 +557,7 @@ class CategoryService:
             normalized = int(group_id)
         except (TypeError, ValueError):
             raise LibraryFormError('invalid_group_id', 'api.library_group.invalid_id') from None
-        valid_ids = {int(group['id']) for group in CategoryRepository.get_library_groups(db_type)}
+        valid_ids = {int(group['id']) for group in CategoryService.get_library_groups(db_type)}
         if normalized not in valid_ids:
             raise LibraryFormError('library_group_not_found', 'api.library_group.not_found')
         return normalized
@@ -571,7 +592,7 @@ class CategoryService:
             raise LibraryFormError('gdrive_mount_required', 'api.library_mutation.gdrive_mount_required')
 
     @staticmethod
-    def add_library(db_type, name, physical_path, is_remote=0, rclone_rc_url=None, icon='fa-book', color='#94a3b8', hide_cover=0, group_id=None, gdrive_copy_remote=None, gdrive_view_local_mirror_path=None, cover_aspect_ratio='4:3', hide_title=0, content_kind=None, use_folder_cover=0, grant_existing_users=False):
+    def add_library(db_type, name, physical_path, is_remote=0, rclone_rc_url=None, icon='fa-book', color='#94a3b8', hide_cover=0, group_id=None, gdrive_copy_remote=None, gdrive_view_local_mirror_path=None, cover_aspect_ratio='4:3', hide_title=0, content_kind=None, use_folder_cover=0, grant_existing_users=False, *, initial_scan_requested_by=None, section_id=None):
         name = str(name or '').strip()
         if not name:
             raise ValueError('카테고리 이름은 비워둘 수 없습니다.')
@@ -583,16 +604,21 @@ class CategoryService:
         cover_aspect_ratio = CategoryService._normalize_cover_aspect_ratio(cover_aspect_ratio)
         content_kind = CategoryService._normalize_content_kind(db_type, content_kind)
         use_folder_cover = 1 if str(use_folder_cover).strip().lower() in ('1', 'true', 'on', 'yes') else 0
-        return CategoryRepository.add_library(
+        initial_scan = {}
+        if is_postgresql_mode():
+            initial_scan["initial_scan_requested_by"] = initial_scan_requested_by
+            initial_scan["section_id"] = section_id
+        return _registration_repository().add_library(
             db_type, name, physical_path, is_remote, rclone_rc_url, icon, color,
             hide_cover, group_id, gdrive_copy_remote, gdrive_view_local_mirror_path,
             cover_aspect_ratio, hide_title, content_kind,
             use_folder_cover=use_folder_cover,
             grant_existing_users=grant_existing_users,
+            **initial_scan,
         )
 
     @staticmethod
-    def edit_library(db_type, library_id, name, physical_path, is_remote=0, rclone_rc_url=None, icon='fa-book', color='#94a3b8', hide_cover=0, group_id=None, gdrive_copy_remote=None, gdrive_view_local_mirror_path=None, cover_aspect_ratio='4:3', hide_title=0, content_kind=None, use_folder_cover=0):
+    def edit_library(db_type, library_id, name, physical_path, is_remote=0, rclone_rc_url=None, icon='fa-book', color='#94a3b8', hide_cover=0, group_id=None, gdrive_copy_remote=None, gdrive_view_local_mirror_path=None, cover_aspect_ratio='4:3', hide_title=0, content_kind=None, use_folder_cover=0, *, rescan_requested_by=None):
         name = str(name or '').strip()
         if not name:
             raise ValueError('카테고리 이름은 비워둘 수 없습니다.')
@@ -605,6 +631,13 @@ class CategoryService:
         # content_kind를 넘기지 않으면(None) 기존 속성을 유지한다.
         content_kind = CategoryService._normalize_content_kind(db_type, content_kind, keep_when_missing=True)
         use_folder_cover = 1 if str(use_folder_cover).strip().lower() in ('1', 'true', 'on', 'yes') else 0
+        if is_postgresql_mode():
+            return _registration_repository().edit_library(
+                db_type, library_id, name, physical_path, is_remote, rclone_rc_url, icon, color,
+                hide_cover, group_id, gdrive_copy_remote, gdrive_view_local_mirror_path,
+                cover_aspect_ratio, hide_title, content_kind, use_folder_cover=use_folder_cover,
+                rescan_requested_by=rescan_requested_by,
+            )
         from utils.category_operation_lock import operation_guard
         # Under the category lock, so a delete or move cannot mark the library between
         # this check and the write.
@@ -620,6 +653,8 @@ class CategoryService:
     def delete_library(db_type, library_id):
         """Mark the library for deletion and queue the steps that remove it. Returns whether the step
         was queued now; if not, the queue recovery check adds it."""
+        if is_postgresql_mode():
+            return _registration_repository().delete_library(db_type, library_id)
         from repositories import category_lifecycle as lifecycle
         library = CategoryRepository.get_library_by_id(db_type, library_id)
         if not library:
